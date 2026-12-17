@@ -1,0 +1,190 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1000 560" width="1000" height="560" role="img" aria-labelledby="title desc">
+  <title id="title">From commit to production</title>
+  <desc id="desc">Every commit is pushed to the dev branch. CI runs on two self-hosted runners, a Mac mini that is always on and a gaming PC when it is on; either one takes the run, which scans for secrets and runs lint, types and every test. Vercel builds dev into two dev copies behind its login, on the Neon trial branch and Stripe's test mode. A release happens only when the owner asks: after a checklist (CI green, both dev copies checked by script, migrations additive and applied to production first), main is fast-forwarded to dev; a pre-push hook refuses main without a green run. Vercel then builds main into production: the public site with live Stripe and the coach app with live data. Each is checked by script, and any failure is rolled back at once. A failed build never goes live, and the database is never rolled back, so every migration goes first and must work with the code already live.</desc>
+  <defs>
+    <style>
+      text { font-family: -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; }
+      .h1 { font-size: 17px; font-weight: 600; fill: #111827; }
+      .zone { font-size: 10.5px; font-weight: 700; letter-spacing: 1.2px; }
+      .zone-s { font-size: 11px; fill: #6b7280; }
+      .t { font-size: 13px; font-weight: 600; fill: #1f2937; }
+      .s { font-size: 11px; fill: #6b7280; }
+      .lbl { font-size: 11px; fill: #64748b; }
+      .lbl-h { font-size: 11px; font-weight: 600; fill: #c2384f; }
+      .pill-t { font-size: 12px; fill: #9f2a3e; }
+      .halo { fill: #ffffff; stroke: #ffffff; stroke-width: 4px; stroke-linejoin: round; }
+      .body { font-size: 12px; fill: #4b5563; }
+      .body-h { font-size: 12px; font-weight: 600; fill: #c2384f; }
+      .wire { fill: none; stroke: #94a3b8; stroke-width: 1.5; }
+      .wire-h { fill: none; stroke: #d6455d; stroke-width: 2; }
+      .ico { fill: none; stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+    </style>
+    <filter id="shadow" x="-10%" y="-20%" width="120%" height="150%">
+      <feGaussianBlur in="SourceAlpha" stdDeviation="2.5"/>
+      <feOffset dy="2" result="blur"/>
+      <feComponentTransfer><feFuncA type="linear" slope="0.10"/></feComponentTransfer>
+      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M1,1.5 L9,5 L1,8.5 Z" fill="#94a3b8"/>
+    </marker>
+    <marker id="arrow-start" viewBox="0 0 10 10" refX="1" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M9,1.5 L1,5 L9,8.5 Z" fill="#94a3b8"/>
+    </marker>
+    <marker id="arrow-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M1,1.5 L9,5 L1,8.5 Z" fill="#d6455d"/>
+    </marker>
+
+    <!-- icons, drawn in a 16 x 16 box centred on 0,0 -->
+    <g id="i-person"><circle cx="0" cy="-3" r="3.2"/><path d="M-6.5,7 C-6.5,2.2 6.5,2.2 6.5,7"/></g>
+    <g id="i-lock"><rect x="-5.5" y="-1.5" width="11" height="8.5" rx="1.6"/><path d="M-3.5,-1.5 V-3.8 A3.5,3.5 0 0 1 3.5,-3.8 V-1.5 M0,2 V3.5"/></g>
+    <g id="i-shield"><path d="M0,-7 L6,-4.6 V0.4 C6,3.9 3.4,6.2 0,7.2 C-3.4,6.2 -6,3.9 -6,0.4 V-4.6 Z M-2.6,0.2 L-0.6,2.2 L2.8,-1.4"/></g>
+    <g id="i-window"><rect x="-7" y="-6" width="14" height="12" rx="2"/><path d="M-7,-2.5 H7"/><path d="M-4.5,-4.3 h0.1 M-2.5,-4.3 h0.1"/></g>
+    <g id="i-layout"><rect x="-7" y="-6" width="14" height="12" rx="2"/><path d="M-7,-2.5 H7 M-2.5,-2.5 V6"/></g>
+    <g id="i-clock"><circle r="6.5"/><path d="M0,-3.6 V0 L2.6,2"/></g>
+    <g id="i-trash"><path d="M-6,-4.5 H6 M-2.5,-4.5 V-6.5 H2.5 V-4.5 M-4.5,-4.5 L-3.8,6.5 H3.8 L4.5,-4.5 M-1.3,-1.5 V3.5 M1.3,-1.5 V3.5"/></g>
+    <g id="i-db"><ellipse cx="0" cy="-4.5" rx="6.5" ry="2.4"/><path d="M-6.5,-4.5 V4.5 A6.5,2.4 0 0 0 6.5,4.5 V-4.5 M-6.5,0 A6.5,2.4 0 0 0 6.5,0"/></g>
+    <g id="i-card"><rect x="-7" y="-5" width="14" height="10" rx="1.8"/><path d="M-7,-1.6 H7 M-4.5,2.4 H-1.5"/></g>
+    <g id="i-image"><rect x="-7" y="-6" width="14" height="12" rx="2"/><circle cx="-2.6" cy="-2.2" r="1.3"/><path d="M-7,4 L-2,-0.6 L1.8,2.8 L3.8,1.2 L7,4"/></g>
+    <g id="i-folder"><path d="M-7,-5.5 H-2.2 L-0.2,-3.3 H7 V5.5 H-7 Z"/></g>
+    <g id="i-grid"><rect x="-6.5" y="-6" width="13" height="12" rx="1.5"/><path d="M-6.5,-2 H6.5 M-6.5,2 H6.5 M-2,-6 V6"/></g>
+    <g id="i-gear"><circle r="2.6"/><path d="M0,-7 V-4.6 M0,7 V4.6 M-7,0 H-4.6 M7,0 H4.6 M-4.95,-4.95 L-3.25,-3.25 M4.95,4.95 L3.25,3.25 M-4.95,4.95 L-3.25,3.25 M4.95,-4.95 L3.25,-3.25"/><circle r="4.6"/></g>
+    <g id="i-commit"><circle r="2.6"/><path d="M-7.5,0 H-2.6 M2.6,0 H7.5"/></g>
+    <g id="i-server"><rect x="-7" y="-6" width="14" height="5" rx="1.2"/><rect x="-7" y="1" width="14" height="5" rx="1.2"/><path d="M-4,-3.5 h0.1 M-4,3.5 h0.1"/></g>
+    <g id="i-check"><circle r="6.5"/><path d="M-3,0.2 L-0.8,2.5 L3.2,-2"/></g>
+    <g id="i-x"><circle r="6.5"/><path d="M-2.4,-2.4 L2.4,2.4 M2.4,-2.4 L-2.4,2.4"/></g>
+    <g id="i-globe"><circle r="6.5"/><path d="M-6.5,0 H6.5 M0,-6.5 C-3,-3 -3,3 0,6.5 C3,3 3,-3 0,-6.5"/></g>
+    <g id="i-ff"><path d="M-6.5,-5 L-0.5,0 L-6.5,5 Z M0.5,-5 L6.5,0 L0.5,5 Z"/></g>
+    <g id="i-list"><path d="M-2,-4.5 H7 M-2,0 H7 M-2,4.5 H7 M-6,-4.5 h0.1 M-6,0 h0.1 M-6,4.5 h0.1"/></g>
+    <g id="i-refresh"><path d="M5.6,-2.4 A6,6 0 1 0 6,1.8 M6.2,-6.4 V-2.2 H2"/></g>
+    <g id="i-flask"><path d="M-2.6,-7 H2.6 M-1.6,-7 V-2 L-6,6.2 H6 L1.6,-2 V-7 M-3.9,2.4 H3.9"/></g>
+    <g id="i-chat"><path d="M-6.5,-5.5 H6.5 V3 H-1 L-4.5,6.2 V3 H-6.5 Z"/></g>
+    <g id="i-stop"><path d="M-2.9,-7 H2.9 L7,-2.9 V2.9 L2.9,7 H-2.9 L-7,2.9 V-2.9 Z M-3.5,0 H3.5"/></g>
+  </defs>
+
+  <!-- background card, so the diagram stays legible on dark pages -->
+  <rect x="0.5" y="0.5" width="999" height="559" rx="16" fill="#ffffff" stroke="#e5e7eb"/>
+  <text class="h1" x="32" y="44">From commit to production</text>
+
+  <!-- zones -->
+  <rect x="24" y="72" width="160" height="208" rx="14" fill="#f6f7f9" stroke="#e3e7ec"/>
+  <text class="zone" x="40" y="96" fill="#64748b">BRANCH</text>
+  <rect x="208" y="72" width="512" height="208" rx="14" fill="#f4f7fd" stroke="#dde6f6"/>
+  <text class="zone" x="224" y="96" fill="#3b6fd8">CI</text>
+  <text class="zone-s" x="249" y="96">every push to dev</text>
+  <rect x="744" y="72" width="232" height="208" rx="14" fill="#fdf1f3" stroke="#f3c6cf"/>
+  <text class="zone" x="760" y="96" fill="#d6455d">RELEASE</text>
+  <text class="zone-s" x="828" y="96">when the owner asks</text>
+  <rect x="224" y="104" width="256" height="160" rx="12" fill="#fbfcff" stroke="#c3d3f1" stroke-dasharray="5 4"/>
+  <text class="zone" x="240" y="128" fill="#3b6fd8">SELF-HOSTED RUNNERS</text>
+  <rect x="24" y="304" width="440" height="168" rx="14" fill="#f3faf9" stroke="#d2ebe7"/>
+  <text class="zone" x="40" y="328" fill="#0f8a7e">DEV COPIES</text>
+  <text class="zone-s" x="133" y="328">Vercel builds dev, behind its login</text>
+  <rect x="488" y="304" width="488" height="168" rx="14" fill="#fcf8ef" stroke="#f0e3c6"/>
+  <text class="zone" x="504" y="328" fill="#b7791f">PRODUCTION</text>
+  <text class="zone-s" x="597" y="328">Vercel builds main</text>
+
+  <!-- connectors -->
+  <path class="wire" d="M168,176 C204,176 204,166 234,166" marker-end="url(#arrow)"/>
+  <path class="wire" d="M168,176 C204,176 204,222 234,222" marker-end="url(#arrow)"/>
+  <path class="wire" d="M464,166 C482,166 482,176 498,176" marker-end="url(#arrow)"/>
+  <path class="wire" d="M464,222 C482,222 482,176 498,176" marker-end="url(#arrow)"/>
+  <path class="wire" d="M704,176 H754" marker-end="url(#arrow)"/>
+  <path class="wire" d="M604,212 V230" stroke-dasharray="3 3"/>
+  <path class="wire" d="M104,204 V302" marker-end="url(#arrow)"/>
+  <text class="halo lbl" x="112" y="294">every push to dev</text>
+  <text class="lbl" x="112" y="294">every push to dev</text>
+  <path class="wire" d="M940,220 V346" marker-end="url(#arrow)"/>
+  <text class="halo lbl" x="932" y="296" text-anchor="end">fast-forward main</text>
+  <text class="lbl" x="932" y="296" text-anchor="end">fast-forward main</text>
+
+  <!-- branch and CI -->
+  <g transform="translate(40,148)" filter="url(#shadow)">
+    <rect width="128" height="56" rx="10" fill="#ffffff" stroke="#e5e7eb"/>
+  </g>
+  <rect x="52" y="162" width="28" height="28" rx="7" fill="#eceff3"/>
+  <use xlink:href="#i-commit" class="ico" stroke="#64748b" transform="translate(66,176)"/>
+  <text class="t" x="90" y="172">Commit</text>
+  <text class="s" x="90" y="187">pushed to dev</text>
+  <g transform="translate(240,142)" filter="url(#shadow)">
+    <rect width="224" height="48" rx="10" fill="#ffffff" stroke="#e5e7eb"/>
+  </g>
+  <rect x="252" y="152" width="28" height="28" rx="7" fill="#e8effc"/>
+  <use xlink:href="#i-server" class="ico" stroke="#3b6fd8" transform="translate(266,166)"/>
+  <text class="t" x="290" y="162">Mac mini</text>
+  <text class="s" x="290" y="177">always on</text>
+  <g transform="translate(240,198)" filter="url(#shadow)">
+    <rect width="224" height="48" rx="10" fill="#ffffff" stroke="#e5e7eb"/>
+  </g>
+  <rect x="252" y="208" width="28" height="28" rx="7" fill="#e8effc"/>
+  <use xlink:href="#i-server" class="ico" stroke="#3b6fd8" transform="translate(266,222)"/>
+  <text class="t" x="290" y="218">Gaming PC</text>
+  <text class="s" x="290" y="233">when it's on; either takes the run</text>
+  <g transform="translate(504,140)" filter="url(#shadow)">
+    <rect width="200" height="72" rx="10" fill="#ffffff" stroke="#e5e7eb"/>
+  </g>
+  <rect x="516" y="162" width="28" height="28" rx="7" fill="#e8effc"/>
+  <use xlink:href="#i-check" class="ico" stroke="#3b6fd8" transform="translate(530,176)"/>
+  <text class="t" x="554" y="166">Green run</text>
+  <text class="s" x="554" y="181">secret scan, lint, types</text>
+  <text class="s" x="554" y="195">and every test</text>
+  <rect x="504" y="230" width="200" height="26" rx="13" fill="#fdf1f3" stroke="#d6455d"/>
+  <use xlink:href="#i-x" class="ico" stroke="#d6455d" transform="translate(520,243) scale(0.75)"/>
+  <text class="lbl-h" x="533" y="247">Red: the hook refuses main</text>
+
+  <!-- release -->
+  <g transform="translate(760,132)" filter="url(#shadow)">
+    <rect width="200" height="88" rx="10" fill="#ffffff" stroke="#f0b8c3"/>
+  </g>
+  <rect x="772" y="162" width="28" height="28" rx="7" fill="#fbe3e8"/>
+  <use xlink:href="#i-list" class="ico" stroke="#d6455d" transform="translate(786,176)"/>
+  <text class="t" x="810" y="159">Release checklist</text>
+  <text class="s" x="810" y="174">CI green, dev copies</text>
+  <text class="s" x="810" y="188">checked, migrations</text>
+  <text class="s" x="810" y="202">applied first</text>
+  <text class="s" x="760" y="248">A pre-push hook refuses main</text>
+  <text class="s" x="760" y="263">without a green run.</text>
+
+  <!-- dev copies -->
+  <g transform="translate(40,352)" filter="url(#shadow)">
+    <rect width="200" height="72" rx="10" fill="#ffffff" stroke="#e5e7eb"/>
+  </g>
+  <rect x="52" y="374" width="28" height="28" rx="7" fill="#e1f3f0"/>
+  <use xlink:href="#i-globe" class="ico" stroke="#0f8a7e" transform="translate(66,388)"/>
+  <text class="t" x="90" y="378">Public site</text>
+  <text class="s" x="90" y="393">Neon trial branch,</text>
+  <text class="s" x="90" y="407">Stripe test mode</text>
+  <g transform="translate(256,352)" filter="url(#shadow)">
+    <rect width="192" height="72" rx="10" fill="#ffffff" stroke="#e5e7eb"/>
+  </g>
+  <rect x="268" y="374" width="28" height="28" rx="7" fill="#e1f3f0"/>
+  <use xlink:href="#i-layout" class="ico" stroke="#0f8a7e" transform="translate(282,388)"/>
+  <text class="t" x="306" y="378">Coach app</text>
+  <text class="s" x="306" y="393">Neon trial branch,</text>
+  <text class="s" x="306" y="407">inbox off</text>
+  <text class="s" x="40" y="452">Checked by script before every release.</text>
+
+  <!-- production -->
+  <g transform="translate(504,352)" filter="url(#shadow)">
+    <rect width="216" height="72" rx="10" fill="#ffffff" stroke="#e5e7eb"/>
+  </g>
+  <rect x="516" y="374" width="28" height="28" rx="7" fill="#f8ecd3"/>
+  <use xlink:href="#i-globe" class="ico" stroke="#b7791f" transform="translate(530,388)"/>
+  <text class="t" x="554" y="378">Public site</text>
+  <text class="s" x="554" y="393">live Stripe,</text>
+  <text class="s" x="554" y="407">daily purge</text>
+  <g transform="translate(736,352)" filter="url(#shadow)">
+    <rect width="224" height="72" rx="10" fill="#ffffff" stroke="#e5e7eb"/>
+  </g>
+  <rect x="748" y="374" width="28" height="28" rx="7" fill="#f8ecd3"/>
+  <use xlink:href="#i-layout" class="ico" stroke="#b7791f" transform="translate(762,388)"/>
+  <text class="t" x="786" y="378">Coach app</text>
+  <text class="s" x="786" y="393">live data, inbox on,</text>
+  <text class="s" x="786" y="407">cron every 15 minutes</text>
+  <text class="s" x="504" y="452">Checked by script after each release; a failure is rolled back at once.</text>
+
+  <!-- the rule -->
+  <rect x="160" y="496" width="680" height="36" rx="18" fill="#fdf1f3" stroke="#d6455d"/>
+  <use xlink:href="#i-db" class="ico" stroke="#d6455d" transform="translate(184,514) scale(0.85)"/>
+  <text class="pill-t" x="202" y="518">A failed build never goes live. The database never rolls back: migrations go first and must suit the live code.</text>
+</svg>

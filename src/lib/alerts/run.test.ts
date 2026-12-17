@@ -1,0 +1,574 @@
+import { eq } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/pglite";
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { applyMigrations } from "../../db/migrate-sql";
+import * as schema from "../../db/schema";
+import { testPg } from "../../db/test-pg";
+import type { Db } from "../../db/types";
+import { recordSignIn } from "../auth/session-epoch";
+import { recordWrongCode } from "../auth/wrong-code";
+import { GoogleNotConnected, GoogleTokenExpired } from "../sheets/google-api";
+import { runAlerts } from "./run";
+import { ALERTS_CHECK_FAILED, type AlertEmail, googleAlertSender, testAlertEmail } from "./send";
+import { alertsFailure, getAlertsState, patchAlertsState, setAlertsEnabled } from "./state";
+
+// Fictional clients and made-up ids only.
+const ORIGIN = "https://coach.example.test";
+const MON_3PM = new Date("2026-11-23T15:00:00Z"); // Monday; the noon deadline has passed
+const STATUS_KEY = "checkin_inbox_status";
+
+describe("runAlerts", () => {
+  const pg = testPg();
+  const db = drizzle(pg, { schema }) as unknown as Db;
+  let sent: AlertEmail[];
+  let failWith: Error | null;
+  const send = async (email: AlertEmail) => {
+    if (failWith) throw failWith;
+    sent.push(email);
+  };
+  const run = (now: Date) => runAlerts({ db, now, send, origin: ORIGIN });
+  const sentKeys = async () => (await db.select().from(schema.coachAlertsSent)).map((r) => r.key).sort();
+
+  /** An active client on a Monday schedule (UTC, due by noon, unless `o` says other days) whose export reaches `coveredUntil`. */
+  async function client(name: string, coveredUntil: Date | null = null, o: { days?: number[]; perDay?: number } = {}): Promise<string> {
+    const [c] = await db.insert(schema.clients).values({ displayName: name, timezone: "UTC", status: "active", exportCoveredUntil: coveredUntil }).returning();
+    await db.insert(schema.checkinSchedules).values({ clientId: c.id, effectiveFrom: "2026-11-01", days: o.days ?? [1], mainWeekday: 1, perDay: o.perDay ?? 1 });
+    return c.id;
+  }
+  const checkin = (clientId: string, receivedAt: Date) => db.insert(schema.checkins).values({ clientId, receivedAt, week: 1, body: "" });
+  async function audit(action: string, at: Date, o: { entity?: string; entityId?: string | null; meta?: Record<string, unknown> } = {}): Promise<string> {
+    const [row] = await db
+      .insert(schema.auditLog)
+      .values({ action, at, entity: o.entity ?? "client", entityId: o.entityId ?? null, meta: o.meta ?? {} })
+      .returning();
+    return row.id;
+  }
+  async function intake(clientId: string, at: Date): Promise<string> {
+    const co = { name: "Payer Example", email: "payer@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "monthly" as const, months: 1, amountCents: 1, currency: "USD" };
+    const [checkout] = await db.insert(schema.checkouts).values({ ...co, clientId, status: "paid" }).returning();
+    const [row] = await db
+      .insert(schema.intakes)
+      .values({ checkoutId: checkout.id, clientId, formVersion: 1, answers: {}, checkinWeekday: 1, waiverVersion: 1, waiverSha256: "0".repeat(64), signedName: "Payer Example", signedAt: at, submittedAt: at })
+      .returning();
+    return row.id;
+  }
+  const inbox = (value: Record<string, unknown>) =>
+    db
+      .insert(schema.siteSettings)
+      .values({ key: STATUS_KEY, value: { imported: 0, waiting: 0, reasons: [], otherFiles: 0, purged: 0, stoppedEarly: false, retries: {}, lastOkAt: null, message: null, ...value } })
+      .onConflictDoUpdate({ target: schema.siteSettings.key, set: { value: { imported: 0, waiting: 0, reasons: [], otherFiles: 0, purged: 0, stoppedEarly: false, retries: {}, lastOkAt: null, message: null, ...value } } });
+
+  beforeAll(async () => {
+    await applyMigrations((s) => pg.exec(s));
+  });
+
+  beforeEach(async () => {
+    sent = [];
+    failWith = null;
+    await db.delete(schema.coachAlertsSent);
+    await db.delete(schema.coachSettings);
+    await db.delete(schema.siteSettings);
+    await db.delete(schema.auditLog);
+    await db.delete(schema.checkouts);
+    await db.delete(schema.clients);
+    await db.delete(schema.questions);
+  });
+
+  afterAll(async () => {
+    await pg.close();
+  });
+
+  it("records what is already there on the first run without sending, then sends a later item once", async () => {
+    const overdue = await client("Jordan Fictional", new Date("2026-11-23T13:00:00Z"));
+    const paid = await audit("checkout.paid", new Date(MON_3PM.getTime() - 10 * 60_000), { entity: "checkout", meta: { clientId: overdue } });
+    const first = await intake(overdue, new Date("2026-11-20T09:00:00Z"));
+
+    expect(await run(MON_3PM)).toEqual({ outcome: "baseline", items: 3 });
+    expect(sent).toEqual([]);
+    expect(await sentKeys()).toEqual([`audit:${paid}`, `checkin:${overdue}:2026-11-23:overdue`, `intake:${first}`].sort());
+    expect(await getAlertsState(db)).toMatchObject({ baselinedAt: MON_3PM.toISOString(), auditCursor: MON_3PM.toISOString(), lastSentAt: null });
+
+    // The next pass: nothing new.
+    const t1 = new Date(MON_3PM.getTime() + 15 * 60_000);
+    expect(await run(t1)).toEqual({ outcome: "nothing", items: 0 });
+
+    // A new intake arrives: one email, and not again.
+    const riley = await client("Riley Example", null);
+    const second = await intake(riley, new Date(t1.getTime() + 60_000));
+    const t2 = new Date(t1.getTime() + 15 * 60_000);
+    expect(await run(t2)).toEqual({ outcome: "sent", items: 1 });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].subject).toBe("777 coach: 1 new thing");
+    expect(sent[0].body.split("\n")[0]).toBe(`Mon 23 Nov  Riley Example: new intake  ${ORIGIN}/app?client=${riley}#intake`);
+    expect(await sentKeys()).toContain(`intake:${second}`);
+    expect(await getAlertsState(db)).toMatchObject({ lastSentAt: t2.toISOString(), lastSentCount: 1, lastError: null });
+    expect(await run(new Date(t2.getTime() + 15 * 60_000))).toEqual({ outcome: "nothing", items: 0 });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("alerts again when an overdue day becomes missed", async () => {
+    const id = await client("Jordan Fictional", new Date("2026-11-23T13:00:00Z"));
+    expect(await run(new Date("2026-11-20T15:00:00Z"))).toMatchObject({ outcome: "baseline" });
+    expect(await run(MON_3PM)).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body.split("\n")[0]).toBe(`Mon 23 Nov  Jordan Fictional: check-in overdue  ${ORIGIN}/app?client=${id}`);
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toMatchObject({ outcome: "nothing" });
+
+    // An export now covers the whole day: missed, a new key for the same day.
+    await db.update(schema.clients).set({ exportCoveredUntil: new Date("2026-11-24T00:30:00Z") });
+    const tue = new Date("2026-11-24T01:00:00Z");
+    expect(await run(tue)).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[1].body.split("\n")[0]).toBe(`Mon 23 Nov  Jordan Fictional: missed their check-in  ${ORIGIN}/app?client=${id}`);
+    // The 16th was already missed at the baseline (the export covers it), so it was recorded then.
+    expect(await sentKeys()).toEqual([`checkin:${id}:2026-11-16:missed`, `checkin:${id}:2026-11-23:missed`, `checkin:${id}:2026-11-23:overdue`]);
+    expect(await run(new Date(tue.getTime() + 15 * 60_000))).toMatchObject({ outcome: "nothing" });
+  });
+
+  it("looks back an hour before the cursor for late-committed rows, and does not resend one already sent", async () => {
+    const id = await client("Riley Example");
+    await db.delete(schema.checkinSchedules); // no check-in alerts in this test
+    const old = await audit("billing.lapsed", new Date(MON_3PM.getTime() - 5 * 60_000), { entityId: id });
+    expect(await run(MON_3PM)).toEqual({ outcome: "baseline", items: 1 });
+
+    const t1 = new Date(MON_3PM.getTime() + 15 * 60_000);
+    const fresh = await audit("subscription.status", new Date(MON_3PM.getTime() + 5 * 60_000), { entityId: id, meta: { from: "active", to: "past_due", endsOn: null } });
+    expect(await run(t1)).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body).toContain(`Riley Example: payment past due  ${ORIGIN}/app?client=${id}#billing`);
+    expect((await getAlertsState(db)).auditCursor).toBe(new Date(MON_3PM.getTime() + 5 * 60_000).toISOString());
+
+    // A row whose transaction began before the cursor but committed after the last pass; and one too old to look at.
+    const late = await audit("checkout.payment_failed", new Date(MON_3PM.getTime() - 40 * 60_000), { entity: "checkout" });
+    await audit("checkout.payment_failed", new Date(MON_3PM.getTime() - 2 * 3_600_000), { entity: "checkout" });
+    expect(await run(new Date(t1.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[1].body.split("\n")[0]).toBe(`Mon 23 Nov  A new sign-up's bank payment failed  ${ORIGIN}/app/pipeline`);
+    expect(await sentKeys()).toEqual([`audit:${fresh}`, `audit:${late}`, `audit:${old}`].sort());
+  });
+
+  it("lists a payment for a checkout already deleted with no name, linking to the Pipeline", async () => {
+    const id = await client("Riley Example");
+    await db.delete(schema.checkinSchedules); // no check-in alerts in this test
+    await run(MON_3PM);
+    // The checkout reference is the entity, never a client's id, even one that happens to match.
+    const lost = await audit("checkout.lost", new Date(MON_3PM.getTime() + 60_000), {
+      entity: "checkout",
+      entityId: id,
+      meta: { session: "cs_test_lost", mode: "payment", paymentStatus: "paid" },
+    });
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body.split("\n")[0]).toBe(`Mon 23 Nov  A sign-up's checkout was already deleted when Stripe reported it paid: look up session cs_test_lost in Stripe  ${ORIGIN}/app/pipeline`);
+    expect(sent[0].body).not.toContain("Riley");
+    expect(await sentKeys()).toContain(`audit:${lost}`);
+  });
+
+  it("names a removed client by a fixed phrase and ignores a subscription becoming active", async () => {
+    await run(MON_3PM);
+    await audit("billing.lapsed", new Date(MON_3PM.getTime() + 60_000), { entityId: "00000000-0000-4000-8000-0000000000aa" });
+    await audit("subscription.status", new Date(MON_3PM.getTime() + 60_000), { entityId: "00000000-0000-4000-8000-0000000000aa", meta: { from: "past_due", to: "active" } });
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body.split("\n")[0]).toBe(`Mon 23 Nov  A client (since removed): renewal payment failed  ${ORIGIN}/app`);
+  });
+
+  it("alerts once per inbox problem, clears when the inbox is fine, and alerts again for a later problem", async () => {
+    await run(new Date("2026-11-23T10:00:00Z")); // baseline, inbox fine
+    const at = (m: number) => new Date(MON_3PM.getTime() + m * 60_000);
+    await inbox({ state: "ok", waiting: 1, checkedAt: at(0).toISOString() });
+    expect(await run(at(0))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body.split("\n")[0]).toBe(`Mon 23 Nov  Check-in inbox: 1 export did not import yet  ${ORIGIN}/app/settings`);
+    // Still waiting (now 2) on later passes: the same problem, no new alert.
+    await inbox({ state: "ok", waiting: 2, checkedAt: at(15).toISOString() });
+    expect(await run(at(15))).toEqual({ outcome: "nothing", items: 0 });
+    expect((await getAlertsState(db)).inboxEpisodes).toEqual({ waiting: at(0).toISOString() });
+    // A different problem is a new one.
+    await inbox({ state: "signin_expired", checkedAt: at(30).toISOString() });
+    expect(await run(at(30))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[1].body).toContain("Check-in inbox: Google needs reconnecting");
+    // Fine again: the episode clears, and the next problem of the first kind alerts again.
+    await inbox({ state: "ok", waiting: 0, checkedAt: at(45).toISOString() });
+    expect(await run(at(45))).toEqual({ outcome: "nothing", items: 0 });
+    expect((await getAlertsState(db)).inboxEpisodes).toEqual({});
+    await inbox({ state: "ok", waiting: 1, checkedAt: at(60).toISOString() });
+    expect(await run(at(60))).toEqual({ outcome: "sent", items: 1 });
+    expect(await sentKeys()).toEqual([`inbox:signin_expired:${at(30).toISOString()}`, `inbox:waiting:${at(0).toISOString()}`, `inbox:waiting:${at(60).toISOString()}`]);
+  });
+
+  it("records nothing on a failed send and sends the same items next pass", async () => {
+    const id = await client("Jordan Fictional");
+    await db.delete(schema.checkinSchedules);
+    await run(MON_3PM);
+    const row = await audit("checkout.paid", new Date(MON_3PM.getTime() + 60_000), { entity: "checkout", meta: { clientId: id } });
+    const t1 = new Date(MON_3PM.getTime() + 15 * 60_000);
+    failWith = new Error("Gmail refused the alert (500 INTERNAL).");
+    expect(await run(t1)).toEqual({ outcome: "failed", items: 1 });
+    expect(await sentKeys()).toEqual([]);
+    const failedState = await getAlertsState(db);
+    expect(failedState).toMatchObject({ auditCursor: MON_3PM.toISOString(), lastSentAt: null, lastError: { at: t1.toISOString(), message: "Gmail refused the alert (500 INTERNAL)" } });
+    expect(alertsFailure(failedState)).toBe("Gmail refused the alert (500 INTERNAL)");
+
+    // Google not connected: a fixed message.
+    failWith = new GoogleNotConnected();
+    const t2 = new Date(t1.getTime() + 15 * 60_000);
+    expect(await run(t2)).toEqual({ outcome: "failed", items: 1 });
+    expect((await getAlertsState(db)).lastError).toEqual({ at: t2.toISOString(), message: "Google needs reconnecting" });
+
+    failWith = null;
+    const t3 = new Date(t2.getTime() + 15 * 60_000);
+    expect(await run(t3)).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body).toContain(`Jordan Fictional: new paid client  ${ORIGIN}/app?client=${id}#billing`);
+    expect(await sentKeys()).toEqual([`audit:${row}`]);
+    const ok = await getAlertsState(db);
+    expect(ok).toMatchObject({ lastSentAt: t3.toISOString(), lastError: null });
+    expect(alertsFailure(ok)).toBeNull();
+  });
+
+  it("records without sending while off, so turning alerts back on sends only what is newer", async () => {
+    const id = await client("Jordan Fictional");
+    await db.delete(schema.checkinSchedules);
+    await run(MON_3PM);
+    await setAlertsEnabled(db, false, MON_3PM);
+    const whileOff = await audit("checkout.paid", new Date(MON_3PM.getTime() + 60_000), { entity: "checkout", meta: { clientId: id } });
+    const t1 = new Date(MON_3PM.getTime() + 15 * 60_000);
+    expect(await run(t1)).toEqual({ outcome: "off", items: 1 });
+    expect(sent).toEqual([]);
+    expect(await sentKeys()).toEqual([`audit:${whileOff}`]);
+
+    await setAlertsEnabled(db, true, t1);
+    expect(await run(new Date(t1.getTime() + 15 * 60_000))).toEqual({ outcome: "nothing", items: 0 });
+    expect(sent).toEqual([]);
+    const auditRows = await db.select().from(schema.auditLog);
+    expect(auditRows.filter((r) => r.action === "settings.alerts").map((r) => r.meta)).toEqual([{ enabled: false }, { enabled: true }]);
+  });
+
+  it("keeps the enabled switch when a pass saves its state, and reads a damaged state as defaults", async () => {
+    await db.insert(schema.coachSettings).values({ key: "alerts", value: "not an object" });
+    expect(await getAlertsState(db)).toEqual({ enabled: true, baselinedAt: null, auditCursor: null, inboxEpisodes: {}, lastSentAt: null, lastSentCount: 0, lastError: null });
+    await setAlertsEnabled(db, false, MON_3PM);
+    await run(MON_3PM);
+    expect(await getAlertsState(db)).toMatchObject({ enabled: false, baselinedAt: MON_3PM.toISOString() });
+  });
+
+  it("the real sender refuses before any Google call when Google is not connected or cannot send email", async () => {
+    const sender = googleAlertSender(db);
+    await expect(sender(testAlertEmail())).rejects.toBeInstanceOf(GoogleNotConnected);
+    const conn = { v: 1, email: "coach.inbox@example.com", permissionId: "perm-0001", scopes: ["https://www.googleapis.com/auth/drive"], connectedAt: MON_3PM.toISOString(), token: {} };
+    await db.insert(schema.coachSettings).values({ key: "google_oauth", value: conn });
+    await expect(sender(testAlertEmail())).rejects.toThrow("cannot send email");
+    await expect(sender(testAlertEmail())).rejects.toBeInstanceOf(GoogleTokenExpired);
+  });
+
+  it("dates events in the phone's time zone and prunes sent keys after 180 days", async () => {
+    await db.insert(schema.siteSettings).values({ key: "checkin_import", value: { phoneTimeZone: "Pacific/Auckland", dateOrder: "DMY", coachNames: ["Coach"] } });
+    await run(MON_3PM);
+    const longAgo = new Date(MON_3PM.getTime() - 181 * 86_400_000);
+    await db.insert(schema.coachAlertsSent).values([
+      { key: "audit:old", sentAt: longAgo },
+      { key: "checkin:old", sentAt: longAgo },
+      { key: "intake:old", sentAt: longAgo },
+      { key: "inbox:waiting:old", sentAt: longAgo },
+    ]);
+    // 23 Nov 11:00 PM UTC is already Tuesday in Auckland.
+    await audit("checkout.payment_failed", new Date("2026-11-23T23:00:00Z"), { entity: "checkout" });
+    expect(await run(new Date("2026-11-23T23:10:00Z"))).toMatchObject({ outcome: "sent" });
+    expect(sent[0].body.split("\n")[0]).toMatch(/^Tue 24 Nov {2}A new sign-up/);
+    // Check-in, payment and ended inbox keys go; intake keys stay, so a long-unread intake never alerts twice.
+    const keys = await sentKeys();
+    expect(keys).not.toContain("audit:old");
+    expect(keys).not.toContain("checkin:old");
+    expect(keys).not.toContain("inbox:waiting:old");
+    expect(keys).toContain("intake:old");
+  });
+  it("names every open day on a multi-day schedule, not only the one the dashboard shows", async () => {
+    // Thursday the 19th is already missed at the baseline, so recorded then.
+    const id = await client("Jordan Fictional", new Date("2026-11-23T00:30:00Z"), { days: [1, 4] });
+    expect(await run(new Date("2026-11-23T09:00:00Z"))).toMatchObject({ outcome: "baseline", items: 1 });
+    await db.update(schema.clients).set({ exportCoveredUntil: new Date("2026-11-24T00:30:00Z") });
+    expect(await run(new Date("2026-11-24T10:00:00Z"))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body.split("\n")[0]).toBe(`Mon 23 Nov  Jordan Fictional: missed their check-in  ${ORIGIN}/app?client=${id}`);
+    // Thursday is overdue while the dashboard still shows Monday's miss: Thursday alerts too.
+    await db.update(schema.clients).set({ exportCoveredUntil: new Date("2026-11-26T13:00:00Z") });
+    expect(await run(new Date("2026-11-26T15:00:00Z"))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[1].body.split("\n")[0]).toBe(`Thu 26 Nov  Jordan Fictional: check-in overdue  ${ORIGIN}/app?client=${id}`);
+  });
+
+  it("names an incomplete day behind a missed one", async () => {
+    const id = await client("Riley Example", null, { days: [1, 4], perDay: 2 });
+    await run(new Date("2026-11-23T09:00:00Z"));
+    await checkin(id, new Date("2026-11-26T10:00:00Z"));
+    await db.update(schema.clients).set({ exportCoveredUntil: new Date("2026-11-27T08:00:00Z") });
+    expect(await run(new Date("2026-11-27T09:00:00Z"))).toEqual({ outcome: "sent", items: 2 });
+    expect(sent[0].body.split("\n").slice(0, 2)).toEqual([
+      `Mon 23 Nov  Riley Example: missed their check-in  ${ORIGIN}/app?client=${id}`,
+      `Thu 26 Nov  Riley Example: check-in incomplete  ${ORIGIN}/app?client=${id}`,
+    ]);
+    expect(await sentKeys()).toEqual([`checkin:${id}:2026-11-23:missed`, `checkin:${id}:2026-11-26:incomplete`]);
+  });
+
+  it("puts every missed day one export shows into one email", async () => {
+    const id = await client("Sam Daily", null, { days: [0, 1, 2, 3, 4, 5, 6] });
+    await run(new Date("2026-11-22T09:00:00Z"));
+    for (const d of ["2026-11-22", "2026-11-24", "2026-11-26", "2026-11-28"]) await checkin(id, new Date(`${d}T09:00:00Z`));
+    await db.update(schema.clients).set({ exportCoveredUntil: new Date("2026-11-29T08:00:00Z") });
+    expect(await run(new Date("2026-11-29T10:00:00Z"))).toEqual({ outcome: "sent", items: 3 });
+    expect(sent).toHaveLength(1);
+    expect(sent[0].subject).toBe("777 coach: 3 new things");
+    expect(sent[0].body.split("\n").slice(0, 3).map((l) => l.slice(0, 10))).toEqual(["Mon 23 Nov", "Wed 25 Nov", "Fri 27 Nov"]);
+  });
+
+  it("keeps a waiting episode through another problem, and does not start one on a pass that stopped early", async () => {
+    await run(new Date("2026-11-23T10:00:00Z"));
+    const at = (m: number) => new Date(MON_3PM.getTime() + m * 60_000);
+    const pass = async (m: number, value: Record<string, unknown>) => {
+      await inbox({ state: "ok", checkedAt: at(m).toISOString(), ...value });
+      return run(at(m));
+    };
+    expect(await pass(0, { waiting: 1 })).toEqual({ outcome: "sent", items: 1 });
+    expect(await pass(15, { state: "error", waiting: 1 })).toEqual({ outcome: "sent", items: 1 });
+    expect((await getAlertsState(db)).inboxEpisodes).toEqual({ waiting: at(0).toISOString(), error: at(15).toISOString() });
+    // Fine again with the same export still waiting: the error clears, the waiting problem is the same one.
+    expect(await pass(30, { waiting: 1 })).toEqual({ outcome: "nothing", items: 0 });
+    expect((await getAlertsState(db)).inboxEpisodes).toEqual({ waiting: at(0).toISOString() });
+    // An early stop keeps a waiting problem already going...
+    expect(await pass(45, { waiting: 1, stoppedEarly: true })).toEqual({ outcome: "nothing", items: 0 });
+    expect((await getAlertsState(db)).inboxEpisodes).toEqual({ waiting: at(0).toISOString() });
+    // ...but starts none: exports it left for time were not tried.
+    expect(await pass(60, { waiting: 0 })).toEqual({ outcome: "nothing", items: 0 });
+    expect(await pass(75, { waiting: 2, stoppedEarly: true })).toEqual({ outcome: "nothing", items: 0 });
+    expect((await getAlertsState(db)).inboxEpisodes).toEqual({});
+    expect(await pass(90, { waiting: 1 })).toEqual({ outcome: "sent", items: 1 });
+    expect(sent).toHaveLength(3);
+  });
+
+  it("leaves the keys unrecorded when the send worked but saving them failed, so the next pass sends again", async () => {
+    const id = await client("Jordan Fictional");
+    await db.delete(schema.checkinSchedules);
+    await run(MON_3PM);
+    await audit("checkout.paid", new Date(MON_3PM.getTime() + 60_000), { entity: "checkout", meta: { clientId: id } });
+    const failing = new Proxy(db, {
+      get(target, key) {
+        if (key === "transaction") return () => Promise.reject(new Error("database gone"));
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    const t1 = new Date(MON_3PM.getTime() + 15 * 60_000);
+    await expect(runAlerts({ db: failing, now: t1, send, origin: ORIGIN })).rejects.toThrow("database gone");
+    expect(sent).toHaveLength(1);
+    expect(await sentKeys()).toEqual([]);
+    expect(await run(new Date(t1.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent).toHaveLength(2);
+  });
+
+  it("shows no failure while alerts are off, and turning them on drops the old one", async () => {
+    await run(MON_3PM);
+    await audit("checkout.payment_failed", new Date(MON_3PM.getTime() + 60_000), { entity: "checkout" });
+    failWith = new Error("Gmail refused the alert (500 INTERNAL).");
+    await run(new Date(MON_3PM.getTime() + 15 * 60_000));
+    expect(alertsFailure(await getAlertsState(db))).toBe("Gmail refused the alert (500 INTERNAL)");
+    // A pass with nothing new keeps it.
+    failWith = null;
+    await db.delete(schema.auditLog);
+    expect(await run(new Date(MON_3PM.getTime() + 30 * 60_000))).toMatchObject({ outcome: "nothing" });
+    expect(alertsFailure(await getAlertsState(db))).not.toBeNull();
+    // Saving with alerts already on keeps it too.
+    await setAlertsEnabled(db, true, MON_3PM);
+    expect(alertsFailure(await getAlertsState(db))).not.toBeNull();
+    await setAlertsEnabled(db, false, MON_3PM);
+    expect(alertsFailure(await getAlertsState(db))).toBeNull();
+    await setAlertsEnabled(db, true, MON_3PM);
+    expect(await getAlertsState(db)).toMatchObject({ enabled: true, lastError: null });
+  });
+
+  it("drops a failure of the check itself on the next run that completes", async () => {
+    await run(MON_3PM);
+    const t1 = new Date(MON_3PM.getTime() + 15 * 60_000);
+    await patchAlertsState(db, { lastError: { at: MON_3PM.toISOString(), message: ALERTS_CHECK_FAILED } }, MON_3PM);
+    expect(alertsFailure(await getAlertsState(db))).toBe(ALERTS_CHECK_FAILED);
+    expect(await run(t1)).toEqual({ outcome: "nothing", items: 0 });
+    expect((await getAlertsState(db)).lastError).toBeNull();
+  });
+
+  it("keeps the key of an inbox problem still going past 180 days, and prunes ended ones", async () => {
+    const since = new Date(MON_3PM.getTime() - 200 * 86_400_000).toISOString();
+    await run(MON_3PM);
+    await patchAlertsState(db, { inboxEpisodes: { waiting: since } }, MON_3PM);
+    await db.insert(schema.coachAlertsSent).values([
+      { key: `inbox:waiting:${since}`, sentAt: new Date(since) },
+      { key: "inbox:error:ended", sentAt: new Date(since) },
+    ]);
+    await inbox({ state: "ok", waiting: 1, checkedAt: MON_3PM.toISOString() });
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "nothing", items: 0 });
+    expect(await sentKeys()).toEqual([`inbox:waiting:${since}`]);
+  });
+  it("names each new sign-in with its time, once", async () => {
+    await run(MON_3PM);
+    await recordSignIn(db, new Date("2026-11-23T15:04:00Z"));
+    const t1 = new Date(MON_3PM.getTime() + 15 * 60_000);
+    expect(await run(t1)).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body.split("\n")[0]).toBe(
+      `Mon 23 Nov, 15:04  New sign-in to the coach dashboard. If it was not you, use Sign out everywhere on Settings and change the password  ${ORIGIN}/app/settings#sessions`,
+    );
+    expect(await run(new Date(t1.getTime() + 15 * 60_000))).toEqual({ outcome: "nothing", items: 0 });
+  });
+
+  it("alerts once when right-password, wrong-code attempts reach three, saying how many and since when", async () => {
+    await run(MON_3PM);
+    const first = new Date("2026-11-23T15:01:00Z");
+    await recordWrongCode(db, first);
+    await recordWrongCode(db, new Date("2026-11-23T15:02:00Z"));
+    const t1 = new Date(MON_3PM.getTime() + 15 * 60_000);
+    expect(await run(t1)).toEqual({ outcome: "nothing", items: 0 });
+    await recordWrongCode(db, new Date("2026-11-23T15:20:00Z"));
+    await recordWrongCode(db, new Date("2026-11-23T15:21:00Z"));
+    const t2 = new Date(t1.getTime() + 15 * 60_000);
+    expect(await run(t2)).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body.split("\n")[0]).toBe(
+      `Mon 23 Nov, 15:01  Sign-in: 4 attempts since then had the right password but a wrong code. Someone knows the password: change it  ${ORIGIN}/app/settings#sessions`,
+    );
+    expect(await sentKeys()).toContain(`signin:wrong-code:${first.toISOString()}`);
+    // More in the same episode do not alert again.
+    await recordWrongCode(db, new Date("2026-11-23T15:40:00Z"));
+    expect(await run(new Date(t2.getTime() + 15 * 60_000))).toEqual({ outcome: "nothing", items: 0 });
+    // After a quiet day a new episode starts, and alerts again at three.
+    const later = new Date("2026-11-25T09:00:00Z");
+    for (let i = 0; i < 3; i++) await recordWrongCode(db, new Date(later.getTime() + i * 60_000));
+    expect(await run(new Date(later.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[1].body.split("\n")[0]).toMatch(/^Wed 25 Nov, 09:00 {2}Sign-in: 3 attempts since then/);
+  });
+
+  it("keeps a sign-in alert for the next pass when the send fails", async () => {
+    await run(MON_3PM);
+    for (let i = 0; i < 3; i++) await recordWrongCode(db, new Date(MON_3PM.getTime() + i * 60_000));
+    failWith = new Error("Gmail refused the alert (500).");
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "failed", items: 1 });
+    expect(await sentKeys()).toEqual([]);
+    failWith = null;
+    expect(await run(new Date(MON_3PM.getTime() + 30 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+  });
+
+  describe("clients due for deletion", () => {
+    const ended = async (name: string, coachingEndedOn: string) =>
+      (await db.insert(schema.clients).values({ displayName: name, timezone: "UTC", status: "archived", coachingEndedOn }).returning())[0].id;
+    const pass = (n: number) => new Date(MON_3PM.getTime() + n * 15 * 60_000);
+
+    it("names each client once, with what is due and a link to Delete this person", async () => {
+      await run(MON_3PM);
+      const id = await ended("Jordan Fictional", "2025-11-01");
+      const idle = (
+        await db.insert(schema.clients).values({ displayName: "Riley Example", timezone: "UTC", status: "active", createdAt: new Date("2025-06-01T12:00:00Z") }).returning()
+      )[0].id;
+      expect(await run(pass(1))).toEqual({ outcome: "sent", items: 2 });
+      expect(sent[0].body.split("\n").slice(0, 2)).toEqual([
+        `Mon 23 Nov  Riley Example: due for deletion, no activity since 1 Jun 2025 (check coaching has ended)  ${ORIGIN}/app/clients/${idle}/checkins/settings#delete`,
+        `Mon 23 Nov  Jordan Fictional: due for deletion, coaching ended 1 Nov 2025  ${ORIGIN}/app/clients/${id}/checkins/settings#delete`,
+      ]);
+      expect(await sentKeys()).toEqual([`retention:${id}:ended:2025-11-01`, `retention:${idle}:inactive:2025-06-01`].sort());
+      expect(await run(pass(2))).toEqual({ outcome: "nothing", items: 0 });
+      expect(sent).toHaveLength(1);
+    });
+
+    it("records without sending on the first run and while off", async () => {
+      const first = await ended("Jordan Fictional", "2025-11-01");
+      expect(await run(MON_3PM)).toEqual({ outcome: "baseline", items: 1 });
+      await setAlertsEnabled(db, false, MON_3PM);
+      const second = await ended("Riley Example", "2025-10-01");
+      expect(await run(pass(1))).toEqual({ outcome: "off", items: 1 });
+      await setAlertsEnabled(db, true, pass(1));
+      expect(await run(pass(2))).toEqual({ outcome: "nothing", items: 0 });
+      expect(sent).toEqual([]);
+      expect(await sentKeys()).toEqual([`retention:${first}:ended:2025-11-01`, `retention:${second}:ended:2025-10-01`].sort());
+    });
+
+    it("keeps a still-due client's key past 180 days, alerts again for a later end, and drops keys once the client is deleted", async () => {
+      await run(MON_3PM);
+      const id = await ended("Jordan Fictional", "2025-01-05");
+      await db.insert(schema.coachAlertsSent).values({ key: `retention:${id}:ended:2025-01-05`, sentAt: new Date(MON_3PM.getTime() - 300 * 86_400_000) });
+      expect(await run(pass(1))).toEqual({ outcome: "nothing", items: 0 });
+      expect(await sentKeys()).toEqual([`retention:${id}:ended:2025-01-05`]);
+
+      // Back for a while and ended again: a new date, so a new alert.
+      await db.update(schema.clients).set({ coachingEndedOn: "2025-09-01" });
+      expect(await run(pass(2))).toEqual({ outcome: "sent", items: 1 });
+      expect(sent[0].body.split("\n")[0]).toContain("coaching ended 1 Sept 2025");
+
+      // Deleting one client drops only their keys: another client still due keeps theirs.
+      const other = await ended("Riley Example", "2025-02-01");
+      await db.insert(schema.coachAlertsSent).values({ key: `retention:${other}:ended:2025-02-01`, sentAt: MON_3PM });
+      await db.delete(schema.clients).where(eq(schema.clients.id, id));
+      await db.insert(schema.coachAlertsSent).values({ key: "intake:kept", sentAt: MON_3PM });
+      expect(await run(pass(3))).toEqual({ outcome: "nothing", items: 0 });
+      expect(await sentKeys()).toEqual(["intake:kept", `retention:${other}:ended:2025-02-01`]);
+    });
+  });
+
+  describe("questions from the site", () => {
+    const pass = (n: number) => new Date(MON_3PM.getTime() + n * 15 * 60_000);
+    const ask = async (name: string, at: Date, answeredAt: Date | null = null) =>
+      (await db.insert(schema.questions).values({ name, email: "asker@example.com", body: "A private question text", createdAt: at, answeredAt }).returning())[0].id;
+
+    it("names the asker once, never the question or the email, and skips one already answered", async () => {
+      await run(MON_3PM);
+      const id = await ask("Riley Example", new Date(MON_3PM.getTime() + 60_000));
+      await ask("Jordan Fictional", new Date(MON_3PM.getTime() + 60_000), new Date(MON_3PM.getTime() + 120_000));
+      expect(await run(pass(1))).toEqual({ outcome: "sent", items: 1 });
+      expect(sent[0].body.split("\n")[0]).toBe(`Mon 23 Nov  Riley Example: asked a question  ${ORIGIN}/app/questions`);
+      expect(sent[0].body).not.toMatch(/private question|asker@example\.com/);
+      expect(await sentKeys()).toEqual([`question:${id}`]);
+      expect(await run(pass(2))).toEqual({ outcome: "nothing", items: 0 });
+      expect(sent).toHaveLength(1);
+    });
+
+    it("looks at the newest 50 unanswered questions in a pass, listed oldest first", async () => {
+      await run(MON_3PM);
+      await db.insert(schema.questions).values(
+        Array.from({ length: 60 }, (_, i) => ({ name: `Asker ${i}`, email: "asker@example.com", body: "Q", createdAt: new Date(MON_3PM.getTime() + (i + 1) * 1000) })),
+      );
+      expect(await run(pass(1))).toEqual({ outcome: "sent", items: 50 });
+      const lines = sent[0].body.split("\n").slice(0, 50);
+      expect(lines[0]).toContain("Asker 10: asked a question");
+      expect(lines[49]).toContain("Asker 59: asked a question");
+      // Answering the newest lets older ones into the next pass.
+      await db.update(schema.questions).set({ answeredAt: pass(1) }).where(eq(schema.questions.name, "Asker 59"));
+      expect(await run(pass(2))).toEqual({ outcome: "sent", items: 1 });
+      expect(sent[1].body.split("\n")[0]).toContain("Asker 9: asked a question");
+    });
+
+    it("keeps a question's key past 180 days while it exists, and drops it once the question is deleted", async () => {
+      await run(MON_3PM);
+      const id = await ask("Riley Example", new Date(MON_3PM.getTime() - 200 * 86_400_000));
+      await db.insert(schema.coachAlertsSent).values({ key: `question:${id}`, sentAt: new Date(MON_3PM.getTime() - 200 * 86_400_000) });
+      expect(await run(pass(1))).toEqual({ outcome: "nothing", items: 0 });
+      expect(await sentKeys()).toEqual([`question:${id}`]);
+      await db.delete(schema.questions).where(eq(schema.questions.id, id));
+      expect(await run(pass(2))).toEqual({ outcome: "nothing", items: 0 });
+      expect(await sentKeys()).toEqual([]);
+    });
+  });
+
+  describe("waitlist entries", () => {
+    const pass = (n: number) => new Date(MON_3PM.getTime() + n * 15 * 60_000);
+    const join = async (name: string, withIntake: boolean) => {
+      const at = new Date(MON_3PM.getTime() + 60_000);
+      const [row] = await db
+        .insert(schema.checkouts)
+        .values({ name, email: "waiter@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "monthly", months: 1, amountCents: 15000, currency: "USD", status: "waitlist", intakeNeeded: true, waitlistedAt: at })
+        .returning();
+      if (withIntake) {
+        await db.insert(schema.intakes).values({ checkoutId: row.id, formVersion: 1, answers: { health: "A private answer" }, checkinWeekday: 1, waiverVersion: 1, waiverSha256: "x", signedName: name, signedAt: at, submittedAt: at });
+      }
+      return row.id;
+    };
+
+    it("names the waitlister once their intake is in, never the answers or the email, and never as a new intake", async () => {
+      await run(MON_3PM);
+      const id = await join("Jordan Example", true);
+      await join("Unstarted Example", false);
+      expect(await run(pass(1))).toEqual({ outcome: "sent", items: 1 });
+      expect(sent[0].body.split("\n")[0]).toBe(`Mon 23 Nov  Jordan Example: joined the waitlist  ${ORIGIN}/app/questions#waitlist`);
+      expect(sent[0].body).not.toMatch(/private answer|waiter@example\.com|new intake/);
+      expect(await sentKeys()).toEqual([`waitlist:${id}`]);
+      expect(await run(pass(2))).toEqual({ outcome: "nothing", items: 0 });
+      // Its key goes once the entry is deleted.
+      await db.delete(schema.checkouts).where(eq(schema.checkouts.id, id));
+      await run(pass(3));
+      expect(await sentKeys()).toEqual([]);
+    });
+  });
+});

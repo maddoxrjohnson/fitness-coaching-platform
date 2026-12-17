@@ -1,0 +1,300 @@
+import { sql } from "drizzle-orm";
+import { drizzle } from "drizzle-orm/pglite";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import * as schema from "../../db/schema";
+import { applyMigrations } from "../../db/migrate-sql";
+import { testPg } from "../../db/test-pg";
+
+let db: ReturnType<typeof drizzle<typeof schema>>;
+const create = vi.fn(async () => ({ id: "cs_test_action", url: "https://checkout.stripe.example/c/pay/cs_test_action" }));
+const redirect = vi.fn((url: string) => {
+  throw new Error(`redirect:${url}`);
+});
+vi.mock("@/db/client", () => ({ getDb: async () => db }));
+// The client address is a test-net one, set per test where the per-address limits matter.
+let ip = "192.0.2.1";
+let ipCount = 0;
+vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "localhost:3000", "x-real-ip": ip }) }));
+vi.mock("next/navigation", () => ({ redirect: (url: string) => redirect(url) }));
+const configured = vi.fn(() => true);
+vi.mock("@/lib/billing/stripe", () => ({
+  stripeConfigured: () => configured(),
+  getStripe: () => ({ checkout: { sessions: { create } } }),
+}));
+
+const HUMAN = { isHuman: true, isBot: false, isVerifiedBot: false, bypassed: false };
+const checkBotId = vi.fn(async () => HUMAN);
+vi.mock("botid/server", () => ({ checkBotId: () => checkBotId() }));
+
+const { startCheckoutAction } = await import("./actions");
+const { saveMaxClients } = await import("@/lib/site/capacity-store");
+
+// Fictional payer only.
+function form(over: Record<string, string> = {}): FormData {
+  const f = new FormData();
+  const fields = { name: "Avery Test", email: "avery@example.com", phone: "(555) 555-0100", timezone: "America/Chicago", agree: "on", plan: "upfront", months: "3", ...over };
+  for (const [k, v] of Object.entries(fields)) f.set(k, v);
+  return f;
+}
+
+beforeAll(async () => {
+  const pg = testPg();
+  await applyMigrations((s) => pg.exec(s));
+  db = drizzle(pg, { schema });
+});
+
+beforeEach(async () => {
+  create.mockClear();
+  redirect.mockClear();
+  configured.mockReturnValue(true);
+  checkBotId.mockReset();
+  checkBotId.mockResolvedValue(HUMAN);
+  // A fresh address each test, so the per-address limits never carry over.
+  ip = `192.0.2.${++ipCount}`;
+  await db.delete(schema.checkouts);
+});
+
+describe("startCheckoutAction", () => {
+  it("in the demo, never calls Stripe or keeps the details", async () => {
+    vi.stubEnv("DATABASE_URL", "");
+    expect(await startCheckoutAction({ status: "idle" }, form())).toEqual({ status: "demo" });
+    expect(create).not.toHaveBeenCalled();
+    expect(await db.select().from(schema.checkouts)).toHaveLength(0);
+  });
+
+  it("outside the demo, saves the checkout and sends the visitor to Stripe's page", async () => {
+    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+    vi.stubEnv("SITE_URL", "");
+    await expect(startCheckoutAction({ status: "idle" }, form())).rejects.toThrow("redirect:https://checkout.stripe.example/c/pay/cs_test_action");
+    expect(create).toHaveBeenCalledTimes(1);
+    expect(create.mock.calls[0]).toMatchObject([{ mode: "payment", success_url: expect.stringMatching(/^http:\/\/localhost:3000\/intake\?t=[A-Za-z0-9_-]{43}$/) }, { idempotencyKey: expect.any(String) }]);
+    expect(await db.select().from(schema.checkouts)).toEqual([expect.objectContaining({ amountCents: 37500, stripeSessionId: "cs_test_action" })]);
+  });
+
+  it("refuses a bot that fills the hidden field, and a plan not on offer", async () => {
+    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+    expect(await startCheckoutAction({ status: "idle" }, form({ company_url_2: "x" }))).toMatchObject({ status: "error" });
+    expect(await startCheckoutAction({ status: "idle" }, form({ months: "5" }))).toMatchObject({ status: "error", errors: { plan: expect.any(String) } });
+    expect(create).not.toHaveBeenCalled();
+  });
+
+  describe("returns the unavailable message, logging nothing that was typed", () => {
+    const UNAVAILABLE = { status: "error", message: expect.stringMatching(/^Payments are not available/), errors: {} };
+
+    it("when Stripe is not configured", async () => {
+      vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+      configured.mockReturnValue(false);
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(await startCheckoutAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
+      expect(log).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      log.mockRestore();
+    });
+
+    it("when there is no origin for Stripe's return links", async () => {
+      vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+      vi.stubEnv("SITE_URL", "not a url");
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(await startCheckoutAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
+      expect(log).not.toHaveBeenCalled();
+      expect(create).not.toHaveBeenCalled();
+      log.mockRestore();
+    });
+
+    it("when Stripe throws, logging only the error's name and code", async () => {
+      vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+      vi.stubEnv("SITE_URL", "");
+      create.mockRejectedValueOnce(Object.assign(new TypeError("Invalid email: avery@example.com"), { code: "email_invalid" }));
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(await startCheckoutAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
+      expect(log).toHaveBeenCalledTimes(1);
+      expect(log.mock.calls[0]).toEqual(["checkout failed", { error: "TypeError", code: "email_invalid" }]);
+      expect(redirect).not.toHaveBeenCalled();
+      log.mockRestore();
+    });
+  });
+
+  describe("BotID", () => {
+    const UNAVAILABLE = { status: "error", message: expect.stringMatching(/^Payments are not available/), errors: {} };
+
+    it("lets a human through to Stripe after one check", async () => {
+      vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+      vi.stubEnv("SITE_URL", "");
+      await expect(startCheckoutAction({ status: "idle" }, form())).rejects.toThrow("redirect:");
+      expect(checkBotId).toHaveBeenCalledTimes(1);
+      expect(create).toHaveBeenCalledTimes(1);
+    });
+
+    it("refuses a bot with the usual message before any Stripe call or saved checkout, logging a count only", async () => {
+      vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+      vi.stubEnv("SITE_URL", "");
+      checkBotId.mockResolvedValueOnce({ isHuman: false, isBot: true, isVerifiedBot: false, bypassed: false });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      expect(await startCheckoutAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
+      expect(warn.mock.calls).toEqual([["checkout refused: bot"]]);
+      expect(create).not.toHaveBeenCalled();
+      expect(await db.select().from(schema.checkouts)).toHaveLength(0);
+      warn.mockRestore();
+    });
+
+    it("fails closed when the check throws, logging only the error's name", async () => {
+      vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+      vi.stubEnv("SITE_URL", "");
+      checkBotId.mockRejectedValueOnce(new Error("VERCEL_OIDC_TOKEN is not set"));
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      expect(await startCheckoutAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
+      expect(log.mock.calls).toEqual([["checkout bot check failed", { error: "Error" }]]);
+      expect(create).not.toHaveBeenCalled();
+      expect(await db.select().from(schema.checkouts)).toHaveLength(0);
+      log.mockRestore();
+    });
+
+    it("is never called for invalid input, the honeypot or the demo", async () => {
+      vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+      await startCheckoutAction({ status: "idle" }, form({ email: "not an email" }));
+      await startCheckoutAction({ status: "idle" }, form({ company_url_2: "x" }));
+      vi.stubEnv("DATABASE_URL", "");
+      expect(await startCheckoutAction({ status: "idle" }, form())).toEqual({ status: "demo" });
+      expect(checkBotId).not.toHaveBeenCalled();
+    });
+  });
+
+  describe("per-address limits", () => {
+    const TOO_MANY = { status: "error", message: expect.stringMatching(/^Too many/), errors: {} };
+    const BOT = { isHuman: false, isBot: true, isVerifiedBot: false, bypassed: false };
+    let warn: ReturnType<typeof vi.spyOn>;
+
+    beforeEach(() => {
+      vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+      vi.stubEnv("SITE_URL", "");
+      warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+    afterEach(() => warn.mockRestore());
+
+    it("counts posts the bot check refuses: the 11th from one address is refused before the check", async () => {
+      checkBotId.mockResolvedValue(BOT);
+      for (let i = 0; i < 10; i++) expect(await startCheckoutAction({ status: "idle" }, form())).toMatchObject({ message: expect.stringMatching(/^Payments/) });
+      expect(await startCheckoutAction({ status: "idle" }, form())).toEqual(TOO_MANY);
+      expect(checkBotId).toHaveBeenCalledTimes(10);
+    });
+
+    it("lets no more than 10 of a burst of concurrent posts from one address reach Stripe", async () => {
+      // Each session needs its own id: checkouts keep one per row.
+      let n = 0;
+      create.mockImplementation(async () => ({ id: `cs_test_burst_${++n}`, url: `https://checkout.stripe.example/c/pay/cs_test_burst_${n}` }));
+      let results: PromiseSettledResult<unknown>[];
+      try {
+        results = await Promise.allSettled(Array.from({ length: 15 }, () => startCheckoutAction({ status: "idle" }, form())));
+      } finally {
+        create.mockImplementation(async () => ({ id: "cs_test_action", url: "https://checkout.stripe.example/c/pay/cs_test_action" }));
+      }
+      expect(create).toHaveBeenCalledTimes(10);
+      expect(results.filter((r) => r.status === "rejected")).toHaveLength(10); // the redirects to Stripe
+      expect(results.filter((r) => r.status === "fulfilled").map((r) => (r as PromiseFulfilledResult<unknown>).value)).toEqual(Array(5).fill(TOO_MANY));
+    });
+
+    it("counts an IPv6 address as its /64", async () => {
+      checkBotId.mockResolvedValue(BOT);
+      ip = "2001:db8:1:2::a";
+      for (let i = 0; i < 10; i++) await startCheckoutAction({ status: "idle" }, form());
+      ip = "2001:db8:1:2:ffff::b";
+      expect(await startCheckoutAction({ status: "idle" }, form())).toEqual(TOO_MANY);
+      ip = "2001:db8:1:3::a";
+      expect(await startCheckoutAction({ status: "idle" }, form())).not.toEqual(TOO_MANY);
+    });
+
+    it("never blocks a fresh address, however many others are locked", async () => {
+      // More than the old overall caps (300 sent on, 2000 invalid an hour): 31 addresses each locked by 10 posts the
+      // bot check refuses, and 60 more each locked by 40 invalid tries.
+      checkBotId.mockResolvedValue(BOT);
+      for (let i = 0; i < 31; i++) {
+        ip = `198.51.100.${i}`;
+        for (let j = 0; j < 10; j++) await startCheckoutAction({ status: "idle" }, form());
+      }
+      for (let i = 0; i < 60; i++) {
+        ip = `203.0.113.${i}`;
+        for (let j = 0; j < 40; j++) await startCheckoutAction({ status: "idle" }, form({ months: "5" }));
+      }
+      expect(await startCheckoutAction({ status: "idle" }, form({ months: "5" }))).toEqual(TOO_MANY);
+      checkBotId.mockResolvedValue(HUMAN);
+      ip = "192.0.2.250";
+      await expect(startCheckoutAction({ status: "idle" }, form())).rejects.toThrow("redirect:");
+      expect(create).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  describe("while the spots are full", () => {
+    beforeEach(async () => {
+      vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+      vi.stubEnv("SITE_URL", "");
+      await db.delete(schema.clients);
+      await db.delete(schema.siteSettings);
+      await saveMaxClients(db, 1);
+      await db.insert(schema.clients).values({ displayName: "Client Test", email: "client@example.com", timezone: "UTC", status: "active" });
+    });
+    afterEach(async () => {
+      await db.delete(schema.clients);
+      await db.delete(schema.siteSettings);
+    });
+
+    it("saves a waitlist entry with no Stripe session and sends the visitor to its intake form, whatever the page showed", async () => {
+      for (const waitlist of ["1", ""]) {
+        await expect(startCheckoutAction({ status: "idle" }, form({ waitlist }))).rejects.toThrow(/^redirect:\/intake\?t=[A-Za-z0-9_-]{43}$/);
+      }
+      expect(create).not.toHaveBeenCalled();
+      expect(checkBotId).toHaveBeenCalledTimes(2);
+      // The second post replaced the first, unfinished entry under the same email.
+      const rows = await db.select().from(schema.checkouts);
+      expect(rows).toEqual([expect.objectContaining({ status: "waitlist", stripeSessionId: null, intakeNeeded: true, amountCents: 37500, waitlistedAt: expect.any(Date) })]);
+    });
+
+    it("saves no second entry for an email already queued with its intake, and says they are on the waitlist", async () => {
+      await expect(startCheckoutAction({ status: "idle" }, form({ waitlist: "1" }))).rejects.toThrow("redirect:/intake?t=");
+      const [row] = await db.select({ id: schema.checkouts.id }).from(schema.checkouts);
+      await db.insert(schema.intakes).values({ checkoutId: row.id, formVersion: 1, answers: {}, checkinWeekday: 1, waiverVersion: 1, waiverSha256: "x", signedName: "Avery Test", signedAt: new Date() });
+      expect(await startCheckoutAction({ status: "idle" }, form({ email: "AVERY@example.com", waitlist: "1" }))).toEqual({ status: "waitlisted" });
+      expect(await db.select({ id: schema.checkouts.id }).from(schema.checkouts)).toHaveLength(1);
+      expect(create).not.toHaveBeenCalled();
+    });
+
+    it("lets a client already taking a spot pay, whatever the email's case", async () => {
+      await expect(startCheckoutAction({ status: "idle" }, form({ email: "Client@Example.com", waitlist: "1" }))).rejects.toThrow("redirect:https://checkout.stripe.example/");
+      expect(create).toHaveBeenCalledTimes(1);
+      expect(await db.select({ status: schema.checkouts.status }).from(schema.checkouts)).toEqual([{ status: "open" }]);
+    });
+
+    it("says a spot just opened when the page showed the waitlist but the site is no longer full", async () => {
+      await saveMaxClients(db, 2);
+      expect(await startCheckoutAction({ status: "idle" }, form({ waitlist: "1" }))).toEqual({ status: "error", message: "A spot just opened. Reload the page to pay.", errors: {} });
+      expect(create).not.toHaveBeenCalled();
+      expect(await db.select().from(schema.checkouts)).toHaveLength(0);
+    });
+
+    it("refuses when whether it is full cannot be read", async () => {
+      await saveMaxClients(db, 2);
+      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      await db.execute(sql`alter function site_capacity() rename to site_capacity_away`);
+      try {
+        expect(await startCheckoutAction({ status: "idle" }, form())).toEqual({ status: "error", message: expect.stringMatching(/^Payments are not available/), errors: {} });
+      } finally {
+        await db.execute(sql`alter function site_capacity_away() rename to site_capacity`);
+        log.mockRestore();
+      }
+      expect(create).not.toHaveBeenCalled();
+      expect(await db.select().from(schema.checkouts)).toHaveLength(0);
+    });
+  });
+
+  it("refuses on the coach-only copy before any database or Stripe work, even posted to an open path", async () => {
+    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+    vi.stubEnv("COACH_ONLY", "1");
+    try {
+      expect(await startCheckoutAction({ status: "idle" }, form())).toEqual({ status: "error", message: expect.stringMatching(/not available/), errors: {} });
+      expect(create).not.toHaveBeenCalled();
+      expect(configured).not.toHaveBeenCalled();
+      expect(await db.select().from(schema.checkouts)).toHaveLength(0);
+    } finally {
+      vi.stubEnv("COACH_ONLY", "");
+    }
+  });
+});

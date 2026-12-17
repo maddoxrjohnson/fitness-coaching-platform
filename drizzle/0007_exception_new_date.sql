@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "schedule_exceptions_client_new_uq" ON "schedule_exceptions" USING btree ("client_id","new_date");

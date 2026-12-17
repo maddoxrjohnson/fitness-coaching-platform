@@ -1,0 +1,2 @@
+ALTER TABLE "imported_plan_log" DROP CONSTRAINT "imported_plan_log_from_week_ck";--> statement-breakpoint
+ALTER TABLE "imported_plan_log" ADD CONSTRAINT "imported_plan_log_from_week_ck" CHECK ("imported_plan_log"."from_week" >= 1);

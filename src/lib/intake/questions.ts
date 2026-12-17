@@ -1,0 +1,86 @@
+/**
+ * The intake form, version 1: the questions from the coach's "Coaching Inquiry" Google Form, in its order, plus lagging
+ * muscle groups and the weekly check-in day. Name and email come from checkout. A changed question set becomes
+ * version 2; each intake keeps the version it was answered under, so old answers still read against their questions.
+ */
+
+export const INTAKE_FORM_VERSION = 1;
+
+/** Long answers are capped here, short ones at SHORT_MAX. */
+export const LONG_MAX = 2000;
+export const SHORT_MAX = 40;
+
+export type Option = { value: string; label: string };
+
+type Base = { id: string; label: string; hint?: string; required: boolean };
+
+export type Question =
+  | (Base & { kind: "long" | "short" })
+  /** One of `options` (radio buttons). */
+  | (Base & { kind: "choice"; options: Option[] })
+  /** Any of `options` (checkboxes). */
+  | (Base & { kind: "multi"; options: Option[] });
+
+/** Monday first, as people read a week; the values are 0 = Sunday ... 6 = Saturday, as in checkin_schedules. */
+export const WEEKDAYS: Option[] = [
+  { value: "1", label: "Monday" },
+  { value: "2", label: "Tuesday" },
+  { value: "3", label: "Wednesday" },
+  { value: "4", label: "Thursday" },
+  { value: "5", label: "Friday" },
+  { value: "6", label: "Saturday" },
+  { value: "0", label: "Sunday" },
+];
+
+const numbers = (from: number, to: number): Option[] =>
+  Array.from({ length: to - from + 1 }, (_, i) => ({ value: String(from + i), label: String(from + i) }));
+
+/** The id of the check-in day question, whose answer also seeds the check-in schedule. */
+export const CHECKIN_DAY = "checkinDay";
+
+export const QUESTIONS_V1: readonly Question[] = [
+  { id: "about", kind: "long", label: "About yourself, your training history and your current schedule", required: false },
+  { id: "goal", kind: "long", label: "Your current goal in the gym", hint: "For example muscle gain or fat loss.", required: true },
+  { id: "meals", kind: "choice", label: "Meals per day you prefer", hint: "I'd recommend 4-5.", options: numbers(1, 6), required: false },
+  {
+    id: "protein",
+    kind: "long",
+    label: "Your top five protein sources, ranked",
+    hint: "For example chicken, beef, turkey, egg whites, whey, fish. Include any I left out.",
+    required: false,
+  },
+  {
+    id: "carbs",
+    kind: "long",
+    label: "Your top five carb sources, ranked",
+    hint: "For example rice, potatoes, sweet potatoes, oats, cream of rice, bread, cereal.",
+    required: false,
+  },
+  {
+    id: "fats",
+    kind: "long",
+    label: "Your top five fat sources, ranked",
+    hint: "For example avocado, nut butters, cheeses, olive oil, coconut oil, whole eggs, dark chocolate.",
+    required: false,
+  },
+  { id: "fruits", kind: "long", label: "Your top five fruits, ranked", required: false },
+  { id: "liftDays", kind: "choice", label: "Days per week you want to lift", options: numbers(3, 6), required: false },
+  { id: "restDays", kind: "multi", label: "Days of the week you do not want to work out", options: WEEKDAYS, required: false },
+  { id: "lagging", kind: "long", label: "Lagging muscle groups to prioritize", required: false },
+  { id: "height", kind: "short", label: "Height", required: true },
+  { id: "weight", kind: "short", label: "Current weight", hint: "Any units, for example 185 lb.", required: true },
+  {
+    id: "health",
+    kind: "long",
+    label: "Food allergies, pre-existing conditions or anything else I should know",
+    hint: "\"None\" is fine.",
+    required: true,
+  },
+  { id: CHECKIN_DAY, kind: "choice", label: "Preferred weekly check-in day", options: WEEKDAYS, required: true },
+  { id: "questions", kind: "long", label: "Any questions about the process?", required: false },
+];
+
+/** The questions for a form version, or null for a version this code does not know. */
+export function questionsFor(version: number): readonly Question[] | null {
+  return version === 1 ? QUESTIONS_V1 : null;
+}

@@ -1,0 +1,1 @@
+ALTER TABLE "clients" ADD COLUMN "review_acks" jsonb DEFAULT '[]'::jsonb NOT NULL;

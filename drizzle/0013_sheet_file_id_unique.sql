@@ -1,0 +1,1 @@
+CREATE UNIQUE INDEX "clients_sheet_file_id_uq" ON "clients" USING btree ("sheet_file_id");

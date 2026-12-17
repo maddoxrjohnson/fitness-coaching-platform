@@ -1,0 +1,2214 @@
+@import "tailwindcss";
+@import "../../brand/tokens.css";
+
+/* Colours, type, space and motion come from brand/tokens.css. See brand/brand-guide.md. */
+:root {
+  --font-display: var(--font-exo2), "Arial Black", system-ui, sans-serif;
+  --font-text: var(--font-rubik), system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* The public site's one content width and side gutter: every section and the footer line up on it. */
+  --site-max: 1152px;
+  --site-gutter: clamp(16px, 5vw, 72px);
+}
+
+@theme inline {
+  --font-sans: var(--font-text);
+}
+
+html {
+  background: var(--color-bg);
+  scrollbar-color: var(--color-border-control) var(--color-bg);
+  scroll-behavior: smooth;
+}
+/* Until the page has loaded, a link's target is jumped to, not scrolled to (MOTION_GATE in motion.ts says why). */
+html.ld {
+  scroll-behavior: auto;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-text);
+  line-height: var(--leading-body);
+}
+
+::selection {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+input,
+textarea {
+  caret-color: var(--color-text);
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* ---------- form marks (brand guide, "Plan editor marks") ---------- */
+
+/* The ! shape, cut out of the disc so it reads on every surface. */
+:root {
+  --mark-error-shape: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='m'%3E%3Ccircle cx='8' cy='8' r='6.2' fill='white'/%3E%3Cpath d='M8 4.6v4.2' stroke='black' stroke-width='1.9' stroke-linecap='round'/%3E%3Ccircle cx='8' cy='11.3' r='1.1' fill='black'/%3E%3C/mask%3E%3Ccircle cx='8' cy='8' r='6.2' mask='url(%23m)'/%3E%3C/svg%3E");
+}
+
+/* Error text: the ! beside it, level with the first line when the message wraps. The lists are the plan editor's
+   save-time warnings, not errors: red, but without the !. */
+.dash-err,
+.apply-err {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-weight: var(--font-weight-medium);
+}
+.dash-err::before,
+.apply-err::before {
+  content: "";
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: max(0px, calc((1lh - 16px) / 2));
+  background-color: currentColor;
+  -webkit-mask: var(--mark-error-shape) center / contain no-repeat;
+  mask: var(--mark-error-shape) center / contain no-repeat;
+}
+:is(ul, ol):is(.dash-err, .apply-err) {
+  display: block;
+  font-weight: inherit;
+}
+:is(ul, ol):is(.dash-err, .apply-err)::before {
+  content: none;
+}
+@media (forced-colors: active) {
+  .dash-err::before,
+  .apply-err::before {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+}
+
+/* ---------- public site ---------- */
+
+/* tokens.css re-points the role tokens on these three classes; this paints them. */
+.surface-felt,
+.surface-panel,
+.surface-paper {
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.display {
+  font-family: var(--font-display);
+  font-weight: var(--font-weight-display);
+  font-style: var(--font-style-display);
+  letter-spacing: var(--tracking-display);
+  line-height: var(--leading-display);
+  text-wrap: balance;
+}
+.display-lg {
+  font-size: var(--text-display-lg);
+}
+.display-md {
+  font-size: var(--text-display-md);
+}
+.display-sm {
+  font-size: var(--text-display-sm);
+  letter-spacing: var(--tracking-display-sm);
+  line-height: 1.1;
+}
+
+.site-wrap {
+  width: 100%;
+  max-width: calc(var(--site-max) + 2 * var(--site-gutter));
+  margin-inline: auto;
+  padding-inline: var(--site-gutter);
+}
+
+.site-header {
+  display: flex;
+  flex-wrap: wrap; /* one row normally; wraps rather than scrolling sideways at large text sizes */
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-4);
+}
+.site-header > a {
+  flex: none;
+}
+@media (min-width: 760px) {
+  .site-header {
+    padding-block: var(--space-5);
+  }
+}
+.site-logo {
+  display: block;
+  width: auto;
+  height: 44px;
+}
+.site-footer {
+  padding-block: var(--space-6);
+}
+.site-footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.site-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-5);
+}
+
+/* Privacy and terms: long text at a readable width. */
+.legal-page {
+  padding: 0 var(--site-gutter) clamp(64px, 10vw, 128px);
+}
+/* Same edge as the footer's .site-wrap on every page. */
+.legal-page > .site-header,
+.sign-in > .site-header {
+  max-width: var(--site-max);
+  margin-inline: auto;
+}
+.legal {
+  max-width: 68ch;
+  margin: clamp(32px, 6vw, 72px) auto 0;
+  font-size: var(--text-body-lg);
+  overflow-wrap: anywhere;
+}
+.legal h2 {
+  margin: var(--space-8) 0 var(--space-3);
+  font-size: var(--text-title);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--leading-title);
+}
+.legal p,
+.legal ul {
+  margin: 0 0 var(--space-4);
+}
+.legal ul {
+  padding-left: 1.25em;
+  list-style: disc;
+}
+.legal li + li {
+  margin-top: var(--space-2);
+}
+.legal a {
+  color: var(--color-link);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.legal .legal-updated {
+  margin-top: var(--space-4);
+  color: var(--color-text-muted);
+  font-size: var(--text-body);
+}
+
+/* Price "/ month" in Rubik inside an Exo 2 price (home receipts and checkout). */
+.price-per {
+  font-family: var(--font-text);
+  font-style: normal;
+  font-size: var(--text-body-sm);
+  font-weight: var(--font-weight-medium);
+  letter-spacing: normal;
+  color: var(--color-text-muted);
+}
+
+/* The form pages' submit buttons (ask, sign-in, checkout, intake). */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: var(--radius-pill);
+  font-weight: var(--font-weight-semibold);
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background var(--duration-base) var(--ease-out),
+    color var(--duration-base) var(--ease-out);
+}
+.pill:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.pill-primary {
+  height: 56px;
+  padding: 0 32px;
+  font-size: var(--text-body-lg);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+.pill-primary:hover {
+  background: var(--color-primary-hover);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .pill {
+    transition: none;
+  }
+}
+
+/* ---------- home page (brand guide, "Public site") ---------- */
+
+/* The page is black, its content on a 12-column grid; faint lines mark the columns behind the ruled cells. */
+.home {
+  --wrap-max: 1320px;
+  --wrap-pad: max(5vw, 16px);
+  overflow-x: clip;
+  background-image: linear-gradient(90deg, var(--color-rule-faint) 1px, transparent 1px);
+  background-size: calc((min(100vw, var(--wrap-max)) - 2 * var(--wrap-pad)) / 12) 100%;
+  background-position: max(var(--wrap-pad), calc((100vw - var(--wrap-max)) / 2 + var(--wrap-pad))) 0;
+}
+/* In-page links land below the sticky header. */
+html:has(.home) {
+  scroll-padding-top: 84px;
+}
+.wrap {
+  width: 100%;
+  max-width: var(--wrap-max);
+  margin-inline: auto;
+  padding-inline: var(--wrap-pad);
+}
+
+/* Labels: Rubik 600, 13 px capitals. */
+.eyebrow {
+  margin: 0 0 18px;
+  font: var(--font-weight-semibold) 13px/1.2 var(--font-text);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+.lbl {
+  display: flex;
+  gap: 12px;
+  margin: 0 0 clamp(18px, 2.4vw, 32px);
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+/* The site's display sizes. */
+.display-hero {
+  font-size: var(--text-display-hero);
+  line-height: var(--leading-display-hero);
+  letter-spacing: var(--tracking-display-site);
+}
+.display-section {
+  font-size: var(--text-display-section);
+  line-height: var(--leading-display-section);
+  letter-spacing: var(--tracking-display-site);
+}
+.display-word {
+  font-size: var(--text-display-word);
+  line-height: var(--leading-display-word);
+  letter-spacing: var(--tracking-display-site);
+}
+.display-step {
+  font-size: var(--text-display-step);
+  line-height: var(--leading-display);
+  letter-spacing: var(--tracking-display-site);
+}
+.display-price {
+  font-size: var(--text-display-price);
+  line-height: var(--leading-display-price);
+  letter-spacing: var(--tracking-display-site);
+}
+
+/* Buttons: 50 px tall, 6 px corners. Primary is the surface's own (green on black, near-black on paper). */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 50px;
+  padding: 0 24px;
+  border: 1.5px solid currentColor;
+  border-radius: var(--radius-button);
+  color: var(--color-text);
+  font: var(--font-weight-semibold) 16px/1 var(--font-text);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.btn-p {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  border-color: var(--color-primary);
+}
+/* Secondary: the paper's felt green (the receipts' longer length). */
+.btn-s {
+  background: var(--color-secondary);
+  color: var(--color-on-secondary);
+  border-color: var(--color-secondary);
+}
+@media (hover: hover) and (pointer: fine) {
+  .btn-p:hover,
+  .btn-s:hover {
+    filter: brightness(0.9);
+  }
+}
+/* The arrow: the second copy waits outside the box for the hover. */
+.arw {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  overflow: hidden;
+}
+.arw i {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.arw i + i {
+  transform: translate(-120%, 120%);
+}
+.tick {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--color-primary);
+}
+.text-link {
+  color: var(--color-link);
+  font-weight: var(--font-weight-medium);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* The hosted demo's notice above every page: one thin line in the site's panel colours (the class sits with
+   .surface-panel) that scrolls away under the sticky header. */
+.demo-banner {
+  padding: 6px 16px;
+  text-align: center;
+  font-size: var(--text-caption);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--leading-body);
+  color: var(--color-text-muted);
+  border-bottom: 1px solid var(--color-border);
+}
+.demo-banner p {
+  margin: 0;
+}
+.demo-banner a {
+  color: var(--color-link);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+/* With the notice above it, a full-height page fills what is left of the screen rather than scrolling by its height. */
+body:has(> .demo-banner) {
+  display: flex;
+  flex-direction: column;
+  min-height: 100svh;
+}
+body:has(> .demo-banner) > :is(.sign-in, .dash) {
+  flex: 1 0 auto;
+  min-height: 0;
+}
+
+/* Header: sticky, black, 76 px, a rule below. */
+.hd {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
+}
+.hd-in {
+  display: flex;
+  flex-wrap: wrap; /* one row normally; wraps rather than scrolling sideways at large text sizes */
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 76px;
+}
+.hd-in > a {
+  flex: none;
+}
+.hd-nav {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+}
+.nl {
+  color: var(--color-text);
+  font-weight: var(--font-weight-medium);
+  text-decoration: underline transparent;
+  text-underline-offset: 6px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .nl:hover {
+    text-decoration-color: currentColor;
+  }
+}
+/* Phones: the wordmark and Apply only, the wordmark 40 px tall. */
+@media (max-width: 760px) {
+  .nl {
+    display: none;
+  }
+  .hd .site-logo {
+    height: 40px;
+  }
+}
+/* The card-hand wordmark is 5.1 times as wide as it is tall, so under 380 px it is 36 px tall (184 px; the guide's
+   minimum is 32) and Apply drops its arrow, or the two would wrap at 320 px. */
+@media (max-width: 379.98px) {
+  .hd .site-logo {
+    height: 36px;
+  }
+  .hd .btn {
+    padding-inline: 18px;
+  }
+  .hd .arw {
+    display: none;
+  }
+}
+
+/* The ruled grid: 1 px lines, every cell full width at 900 px and below. */
+.g {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  border-top: 1px solid var(--color-border);
+  border-left: 1px solid var(--color-border);
+}
+.c {
+  padding: clamp(18px, 2.2vw, 32px);
+  border-right: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+.s12 {
+  grid-column: span 12;
+}
+.s8 {
+  grid-column: span 8;
+}
+.s7 {
+  grid-column: span 7;
+}
+.s5 {
+  grid-column: span 5;
+}
+.s4 {
+  grid-column: span 4;
+}
+@media (max-width: 900px) {
+  .g .c {
+    grid-column: 1 / -1;
+  }
+}
+
+/* A photo cell: the photo fills it in full colour (never tinted), text over it under a black gradient. */
+.cin {
+  position: relative;
+  display: grid;
+  align-items: end;
+  padding: 0;
+  overflow: hidden;
+  isolation: isolate;
+}
+.cin > .cimg {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.cin::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+.cin .lbl {
+  position: absolute;
+  top: clamp(18px, 2.2vw, 32px);
+  left: clamp(18px, 2.2vw, 32px);
+  right: clamp(18px, 2.2vw, 32px);
+  color: var(--color-text-soft);
+}
+.cin-in {
+  padding: clamp(20px, 3vw, 44px);
+}
+/* The chip has a rule-coloured edge: over the hero's dark lower gradient its black alone would vanish. */
+.ph-cap {
+  position: absolute;
+  right: 14px;
+  bottom: 12px;
+  z-index: 1;
+  padding: 6px 8px;
+  border: 1px solid var(--color-border);
+  background: var(--color-bg);
+  color: var(--color-text);
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+}
+@media (max-width: 900px) {
+  .cin .ph-cap {
+    top: 56px;
+    bottom: auto;
+  }
+}
+
+/* First screen: the training photo right-aligned at 64%, the headline over its dark left side. Its height is in --sv,
+   one svh frozen in px (StableViewport.tsx), so an in-app browser resizing the page mid-scroll never moves what is
+   below; 1svh until the script runs. */
+.hero {
+  padding-top: clamp(16px, 2vw, 28px);
+}
+.hero-cin {
+  min-height: min(86 * var(--sv, 1svh), 840px);
+}
+.hero-cin > .cimg {
+  left: auto;
+  width: 64%;
+  object-position: 50% 18%;
+}
+.hero-cin::after {
+  background:
+    linear-gradient(90deg, var(--color-bg) 36%, color-mix(in srgb, var(--color-bg) 50%, transparent) 48%, transparent 70%),
+    linear-gradient(0deg, color-mix(in srgb, var(--color-bg) 80%, transparent) 0%, transparent 30%);
+}
+.hero-cin h1 {
+  max-width: 6.5ch;
+}
+@media (max-width: 900px) {
+  .hero-cin {
+    min-height: min(92 * var(--sv, 1svh), 760px);
+  }
+  .hero-cin > .cimg {
+    width: 100%;
+    height: 72%;
+  }
+  .hero-cin::after {
+    background: linear-gradient(
+      0deg,
+      var(--color-bg) 30%,
+      color-mix(in srgb, var(--color-bg) 20%, transparent) 62%,
+      color-mix(in srgb, var(--color-bg) 55%, transparent) 100%
+    );
+  }
+}
+.lede {
+  max-width: 42ch;
+  font-size: 18px;
+  color: var(--color-text-soft);
+}
+.cred {
+  font-weight: var(--font-weight-semibold);
+}
+.ctas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-top: 28px;
+}
+.fact {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 17px;
+  font-weight: var(--font-weight-semibold);
+}
+
+/* The tape: what the coaching covers, in one strip between green dots (still; the motion moves it). */
+.tape {
+  overflow: hidden;
+  padding-block: 14px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+.mq-t {
+  display: flex;
+  width: max-content;
+}
+.mq-s,
+.mq-c {
+  display: flex;
+  align-items: center;
+}
+.mq-i {
+  padding-inline: 22px;
+}
+.mq-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-primary);
+}
+
+/* The method: four chapters, each a big word, its headline and line, and its own paper slip on a felt spot.
+   Side by side above 900 px, stacked below. */
+.story {
+  overflow: clip;
+}
+.lay8 {
+  padding-block: clamp(56px, 8vw, 110px);
+}
+.bw > li {
+  padding: clamp(28px, 4vw, 48px) 0;
+  border-top: 1px solid var(--color-border);
+}
+.bw-d h3 {
+  margin: 18px 0 12px;
+}
+.bw-d p {
+  max-width: 44ch;
+  font-size: 18px;
+  color: var(--color-text-soft);
+}
+/* Only where the header's links are hidden. Just after the section (outside the phone hold), so it takes over the
+   method's bottom padding. */
+.story-about {
+  display: none;
+  padding-top: clamp(28px, 4vw, 48px);
+  border-top: 1px solid var(--color-border);
+}
+@media (max-width: 760px) {
+  .story .lay8 {
+    padding-bottom: 0;
+  }
+  .story-about {
+    display: block;
+    padding-bottom: clamp(56px, 8vw, 110px);
+  }
+}
+.obj-s {
+  position: relative;
+  margin: 28px 0 0;
+  padding: 28px 0;
+  isolation: isolate;
+}
+/* After .surface-felt, so the gradient replaces its flat paint. */
+.obj-spot {
+  position: absolute;
+  z-index: -1;
+  top: 50%;
+  left: 50%;
+  width: min(110%, 560px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 50% 40%, var(--color-surface), var(--color-bg) 62%, var(--color-spot-edge));
+}
+@media (min-width: 900.02px) {
+  .bw > li {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+    column-gap: clamp(32px, 5vw, 80px);
+    align-items: start;
+  }
+  .bw > li > .obj-s {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    margin: 0;
+  }
+}
+
+/* Paper objects: the slips and the receipts, with a zigzag top and bottom edge and a long soft shadow. */
+.pap,
+.rc {
+  position: relative;
+  box-shadow: 0 40px 70px -30px rgb(0 0 0 / 0.7);
+  font-variant-numeric: tabular-nums;
+}
+.pap::before,
+.pap::after,
+.rc::before,
+.rc::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 8px;
+}
+/* Each tile is one paper tooth: a 90-degree wedge from the tile's outer edge, its base on the paper. The strips
+   overlap the paper by 1 px (inside its padding), so no seam shows when the paper is turned. */
+.pap::before,
+.rc::before {
+  top: -7px;
+  background: conic-gradient(from 135deg at 50% 0, var(--color-bg) 90deg, transparent 0) 0 0 / 16px 8px repeat-x;
+}
+.pap::after,
+.rc::after {
+  bottom: -7px;
+  background: conic-gradient(from -45deg at 50% 100%, var(--color-bg) 90deg, transparent 0) 0 0 / 16px 8px repeat-x;
+}
+.pap {
+  width: min(100%, 430px);
+  margin: 0 auto;
+  padding: 26px 28px;
+  transform: rotate(-2deg);
+}
+.o-h,
+.rc-h {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1.5px dashed var(--color-text);
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.ex {
+  padding: 0 9px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-pill);
+  font: var(--font-weight-medium) 13px/1.6 var(--font-text);
+  white-space: nowrap;
+  opacity: 0.75;
+}
+.o-rows {
+  width: 100%;
+  border-collapse: collapse;
+}
+.o-rows th {
+  padding: 11px 0;
+  font-weight: var(--font-weight-medium);
+  text-align: left;
+}
+.o-rows td {
+  padding: 11px 0;
+  font-weight: var(--font-weight-bold);
+  text-align: right;
+  vertical-align: top;
+  white-space: nowrap;
+}
+.o-rows tr + tr {
+  border-top: 1px solid var(--color-border);
+}
+/* The held slip's meal rows sit closer, so the four of them clear its totals strip. */
+.pap-pin .o-rows tbody th,
+.pap-pin .o-rows tbody td {
+  padding: 5px 0;
+}
+.o-cap {
+  padding: 14px 0 4px;
+  font: var(--font-weight-display) var(--font-style-display) 24px/1 var(--font-display);
+  text-align: left;
+}
+.pcf {
+  display: block;
+  font-size: 13px;
+  font-weight: var(--font-weight-regular);
+  color: var(--color-text-muted);
+}
+.o-dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.o-dl dt {
+  color: var(--color-text-muted);
+}
+.o-dl dd {
+  font-weight: var(--font-weight-bold);
+  text-align: right;
+}
+/* The Nutrition slip's "Day targets" line, over its meal; the numbers drop under the label on the narrowest phones. */
+.o-tg {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin: 12px 0 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 13px;
+}
+.o-tg span {
+  color: var(--color-text-muted);
+}
+.o-tg b {
+  font-weight: var(--font-weight-bold);
+  white-space: nowrap;
+}
+/* The check-in photos as prints on the slip. */
+.o-pr {
+  display: flex;
+  gap: 14px;
+  margin: 16px 0 6px;
+}
+.o-pr .pr {
+  width: calc(50% - 7px);
+  max-width: 150px;
+  height: auto;
+  aspect-ratio: 3 / 4;
+  padding: 8px 8px 26px;
+  /* The prints' white frame: --color-print, set on .surface-paper (brand guide, Colour). */
+  background: var(--color-print);
+  object-fit: cover;
+  box-shadow: 0 20px 40px -20px rgb(0 0 0 / 0.8);
+}
+.o-pr > :first-child {
+  transform: rotate(-3deg);
+}
+.o-pr > :last-child {
+  transform: rotate(2.5deg);
+}
+.chg {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 14px 0 0;
+  font-weight: var(--font-weight-semibold);
+}
+.chg + .chg {
+  margin-top: 6px;
+}
+.ch {
+  white-space: nowrap;
+}
+.ch del {
+  color: var(--color-text-muted);
+  text-decoration-thickness: 2px;
+}
+.ch ins {
+  color: var(--color-link);
+  font: var(--font-weight-display) var(--font-style-display) 24px/1 var(--font-display);
+  text-decoration: none;
+}
+/* The totals strip. */
+.o-st {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1.5px dashed var(--color-text);
+}
+.o-sl {
+  margin: 0 0 8px;
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+.o-sv {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  justify-content: space-between;
+  gap: 8px;
+}
+.o-sv span {
+  display: grid;
+}
+.o-sv b {
+  font: var(--font-weight-display) var(--font-style-display) clamp(30px, 3vw, 40px)/1 var(--font-display);
+  letter-spacing: -0.02em;
+}
+.o-sv small {
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+/* Very narrow phones: the four totals in two rows, so the strip never runs past the slip. Stacked slips only: the
+   held slip on phones is a fixed drawing, scaled to fit. */
+@media (max-width: 379.98px) {
+  .obj-s .o-sv {
+    grid-template-columns: repeat(2, auto);
+    row-gap: 10px;
+  }
+}
+/* A small black object on the paper (.surface-panel), so its green is the panel's. */
+.stamp {
+  position: absolute;
+  top: -16px;
+  right: 18px;
+  padding: 9px 12px;
+  color: var(--color-primary);
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transform: rotate(5deg);
+}
+
+/* The held method's own parts, the one slip that steps through the chapters and the arrow (and on phones the row of
+   step names and the step's measure), show only while held (large screens and phones with motion, below). */
+.st-r,
+.bw-ar,
+.bw-row,
+.ph-len {
+  display: none;
+}
+.pcf b {
+  font-weight: inherit;
+}
+
+/* About and the FAQ open with a 2 px line over the grid. */
+.sec {
+  padding-top: clamp(56px, 8vw, 110px);
+}
+.ln-x {
+  position: relative;
+  height: 2px;
+  margin-bottom: -1px;
+  background: var(--color-text);
+}
+.about-cin {
+  display: block;
+}
+.about-cin > .cimg {
+  position: relative;
+  inset: auto;
+  height: auto;
+  max-height: 92vh;
+  aspect-ratio: 3 / 2;
+}
+.about-cin::after {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-bg) 75%, transparent) 0%, transparent 42%);
+}
+.about-cin .cin-in {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+@media (max-width: 900px) {
+  .about-cin .cin-in {
+    position: static;
+    background: var(--color-bg);
+  }
+  .about-cin::after {
+    display: none;
+  }
+}
+.bio {
+  max-width: 760px;
+  margin-top: 14px;
+  font-size: 18px;
+  color: var(--color-text-soft);
+}
+
+/* Pricing: a felt field outside the grid, two paper receipts with printed prices (they never count or roll). */
+.price4 {
+  padding-block: clamp(80px, 11vw, 150px);
+}
+.price-full {
+  max-width: 56ch;
+  margin-top: 24px;
+  font-size: 18px;
+}
+.rcpts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(28px, 5vw, 80px);
+  align-items: start;
+  margin-top: clamp(40px, 6vw, 72px);
+}
+.rc {
+  padding: 26px 28px 30px;
+}
+.rc:first-child {
+  transform: rotate(-1.4deg);
+}
+.rc + .rc {
+  margin-top: 32px;
+  transform: rotate(1.2deg);
+}
+.rc-h h3 {
+  font: inherit;
+}
+/* Red on black only: the flag is a black pill with red text, even on a receipt. */
+.flag {
+  flex: none;
+  padding: 8px 12px;
+  border-radius: var(--radius-pill);
+  color: var(--color-accent);
+  white-space: nowrap;
+}
+/* The number never breaks; "/ month" drops below it when a large price fills the receipt. */
+.pr-n {
+  margin-top: 20px;
+}
+.pr-num {
+  white-space: nowrap;
+}
+.rc .price-per {
+  font-size: 18px;
+}
+.note {
+  max-width: 34ch;
+  margin-top: 14px;
+  color: var(--color-text-muted);
+}
+.btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 26px;
+}
+.rc-ft {
+  margin-top: 22px;
+  padding-top: 14px;
+  border-top: 1.5px dashed var(--color-text);
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-link);
+}
+.incl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px 24px;
+  margin-top: 56px;
+  padding-top: 28px;
+  border-top: 1px solid var(--color-border);
+  font-weight: var(--font-weight-medium);
+}
+.incl li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+/* Small ticks on the felt are the brand green (brand guide, Colour). */
+.incl .tick {
+  margin-top: 3px;
+  color: var(--color-brand-green);
+}
+@media (max-width: 900px) {
+  .incl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 760px) {
+  .rcpts {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .rc + .rc {
+    margin-top: 0;
+  }
+}
+
+/* FAQ: native expandable rows, numbered 01 to 05, a chevron at the right. */
+.faq {
+  border-top: 1px solid var(--color-border);
+  counter-reset: q;
+}
+.faq details {
+  border-bottom: 1px solid var(--color-border);
+}
+.faq summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 22px 0;
+  font-size: clamp(18px, 1.6vw, 22px);
+  font-weight: var(--font-weight-semibold);
+  list-style: none;
+  cursor: pointer;
+}
+.faq summary::-webkit-details-marker {
+  display: none;
+}
+/* The number is decoration; the question is the name. */
+.faq summary::before {
+  counter-increment: q;
+  content: counter(q, decimal-leading-zero); /* fallback for browsers without alt text in content */
+  content: counter(q, decimal-leading-zero) / "";
+  flex: none;
+  width: 40px;
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+}
+.faq summary::after {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-3px) rotate(45deg);
+}
+.faq details[open] summary::after {
+  transform: translateY(3px) rotate(-135deg);
+}
+.faq-a {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  max-width: 64ch;
+  padding: 0 0 22px 40px;
+}
+.faq-photos {
+  display: flex;
+  justify-self: stretch; /* full width, so the photos' 50% has a width to take */
+  gap: 10px;
+}
+.cph {
+  display: block;
+  width: min(120px, calc(50% - 5px));
+  height: auto;
+  aspect-ratio: 3 / 4;
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+/* Footer: the wordmark in a cell (24 px above and below it), then the links. */
+.ft {
+  padding-bottom: 40px;
+}
+.c.ft-logo-c {
+  padding-block: 24px;
+}
+.ft-logo {
+  display: block;
+  width: min(327px, 100%);
+  height: auto;
+}
+
+/* ---------- home page: motion (brand guide, "Motion") ---------- */
+
+/* The tape's stop button sits over the strip's right end, so showing it moves nothing. It shows only with the motion. */
+.tape-row {
+  position: relative;
+}
+.tape-btn {
+  display: none;
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 1px;
+  padding: 0 16px;
+  border-left: 1px solid var(--color-border);
+  background: var(--color-bg);
+  color: var(--color-text-muted);
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  cursor: pointer;
+}
+.tape-btn:focus-visible {
+  outline-offset: -3px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .tape-btn:hover {
+    color: var(--color-text);
+  }
+}
+/* The header can hide with reduced motion too, just without the slide. */
+.hd.up {
+  transform: translateY(-100%);
+}
+/* While the method's phone hold is pinned it would cover the slip's top, so it stays away even on the way up; keyboard
+   focus in it (.kb, HidingHeader.tsx) still brings it back. */
+.ph-pin .hd:not(.kb) {
+  transform: translateY(-100%);
+}
+/* The header's links sit inside the page's 84 px scroll-padding; without this, focusing one (Tab) makes the browser
+   scroll the page up to clear a padding the sticky header can never leave. */
+.hd a {
+  scroll-margin-top: -84px;
+}
+/* Lenis scrolls the page itself; the browser's smooth scroll would fight it. */
+html.lenis {
+  scroll-behavior: auto;
+}
+
+/* Everything below moves only under html.m (set by the root layout's head script), and never with reduced motion. The
+   reveals' hidden starting states (.pre) are added by their components, only for blocks still below the screen. */
+@media screen and (prefers-reduced-motion: no-preference) {
+  .m .hd {
+    transition: transform var(--duration-slow) var(--ease-out);
+  }
+
+  /* Headline words rise inside masks; the padding keeps the italic's overhang inside the clip, the margin gives it
+     back. overflow: clip, not hidden, so the mask is no scroll container for view(). */
+  .m .w {
+    display: inline-block;
+    overflow: clip;
+    overflow-clip-margin: 0;
+    padding: 0.08em 0.14em 0.16em 0.04em;
+    margin: -0.08em -0.14em -0.16em -0.04em;
+    vertical-align: top;
+  }
+  .m .wi {
+    display: inline-block;
+  }
+
+  /* On load. */
+  .m .hero-cin > .cimg {
+    animation: m-lit var(--duration-photo) var(--ease-out) both;
+  }
+  .m .hero .wi {
+    animation: m-rise var(--duration-reveal) var(--ease-out) both;
+    animation-delay: calc(150ms + var(--i) * var(--stagger-word));
+  }
+  .m .hero .lede,
+  .m .hero .cred,
+  .m .hero .ctas,
+  .m .hero .fact {
+    animation: m-fade 800ms var(--ease-out) both;
+  }
+  .m .hero .lede {
+    animation-delay: 520ms;
+  }
+  .m .hero .cred {
+    animation-delay: 620ms;
+  }
+  .m .hero .ctas {
+    animation-delay: 720ms;
+  }
+  .m .hero .fact:nth-child(1) {
+    animation-delay: 900ms;
+  }
+  .m .hero .fact:nth-child(2) {
+    animation-delay: 980ms;
+  }
+  .m .hero .fact:nth-child(3) {
+    animation-delay: 1060ms;
+  }
+
+  /* The tape: the strip is doubled, so half its width is one loop. */
+  .m .mq-t {
+    animation: m-tape var(--duration-tape) linear infinite;
+  }
+  .m .tape-row.paused .mq-t {
+    animation-play-state: paused;
+  }
+  .m .tape-btn {
+    display: block;
+  }
+
+  /* Pricing: once, 8% into the screen. The receipts take their tilt as they land. */
+  .m [data-r].pre {
+    opacity: 0;
+    transform: translateY(22px);
+  }
+  .m [data-r].in {
+    transition:
+      opacity 900ms var(--ease-out),
+      transform 900ms var(--ease-out);
+    transition-delay: calc(var(--s, 0) * 80ms);
+  }
+  .m .split.pre .wi {
+    transform: translateY(112%);
+  }
+  .m .split.in .wi {
+    transition: transform 950ms var(--ease-out) calc(var(--i) * var(--stagger-word-scroll));
+  }
+
+  /* About and the FAQ: scroll-linked, reversing on the way back up. */
+  @supports (animation-timeline: view()) {
+    .m .sd {
+      animation: m-fade linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 26%;
+    }
+    .m .sd-w .wi {
+      animation: m-rise linear both;
+      animation-timeline: view();
+      animation-range: entry calc(var(--i) * 4%) cover calc(24% + var(--i) * 3%);
+    }
+    .m .ln-x {
+      transform-origin: left;
+      animation: m-draw linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 30%;
+    }
+    /* From the photo's top at the screen's bottom to its top at the screen's top, measured on its cell. The cell clips
+       rather than hides its overflow: hidden would make it the scroller view() measures the headline's words against. */
+    .m .about-cin {
+      overflow: clip;
+      view-timeline: --about-photo;
+    }
+    .m .about-cin > .cimg {
+      animation: m-zoom linear both;
+      animation-timeline: --about-photo;
+      animation-range: entry 0% exit 0%;
+    }
+  }
+  /* Without view() they play once as they arrive (Reveal.tsx); the lines are simply drawn and the photo is still. */
+  .m .sd.pre {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  .m .sd.in {
+    transition:
+      opacity 800ms var(--ease-out),
+      transform 800ms var(--ease-out);
+  }
+  .m .sd-w.pre .wi {
+    transform: translateY(112%);
+  }
+  .m .sd-w.in .wi {
+    transition: transform var(--duration-reveal) var(--ease-out) calc(var(--i) * var(--stagger-word-scroll));
+  }
+
+  /* The method's meal count: rows not yet counting wait at 30%, and the stamp lands once the totals are in. */
+  .m .o-rows tbody tr {
+    transition: opacity 300ms ease;
+  }
+  .m .o-rows tbody tr.off {
+    opacity: 0.3;
+  }
+  .m .stamp {
+    transition: opacity 400ms ease;
+  }
+  .m .obj-s.cnt .stamp {
+    opacity: 0;
+  }
+
+  /* The method, held (large screens): the section is a screen plus three steps of 66vh, its content sticks, and the
+     chapters step through one slip on the right. Decided here, not by script, so the page has its final layout from
+     the first paint and the browser's own hash scroll and scroll restoration land right. HeldStory.tsx runs the
+     states on the same condition (HELD_MEDIA, with html.m). */
+  @media (min-width: 1000px) and (min-height: 700px) {
+    .m .story {
+      height: calc(100vh + 3 * 66vh);
+    }
+    .m .pin {
+      position: sticky;
+      top: 0;
+      display: grid;
+      align-items: center;
+      height: 100vh;
+    }
+    .m .st-g {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+      gap: clamp(32px, 5vw, 80px);
+      align-items: center;
+      padding-block: 0;
+    }
+    .m .st-r {
+      display: block;
+    }
+    .m .bw-box {
+      position: relative;
+    }
+    .m .bw {
+      position: relative;
+      padding: 0 0 230px 64px;
+    }
+    .m .bw > li {
+      display: block;
+      padding: 0;
+      border: 0;
+    }
+    .m .bw-w {
+      font-size: min(6.4vw, 10.5vh, 108px);
+      color: var(--color-text-faint);
+      transition: color 400ms ease;
+    }
+    .m .bw > li.on .bw-w {
+      color: var(--color-text);
+    }
+    /* Inactive chapter text is hidden by opacity and position only, so screen readers still reach all four. */
+    .m .bw-d {
+      position: absolute;
+      left: 64px;
+      right: 0;
+      bottom: 0;
+      height: 214px;
+      opacity: 0;
+      transform: translateY(14px);
+      pointer-events: none;
+      transition:
+        opacity 350ms ease,
+        transform 500ms var(--ease-out);
+    }
+    /* The four share one slot; only the one on show takes the pointer and selection. */
+    .m .bw > li.on .bw-d {
+      opacity: 1;
+      transform: none;
+      pointer-events: auto;
+      transition-delay: 100ms;
+    }
+    /* Each chapter's own slip stays in the accessibility tree, with its final numbers, clipped out of sight. */
+    .m .bw .obj-s {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .m .bw-ar {
+      display: block;
+      position: absolute;
+      top: 0;
+      left: 0;
+      color: var(--color-primary);
+      /* Beside Sign up before the script measures (the first word's half height less half the arrow), so it doesn't slide in on load. */
+      transform: translateY(calc(min(6.4vw, 10.5vh, 108px) * var(--leading-display-word) / 2 - 12px));
+      transition: transform 550ms var(--ease-out);
+    }
+    .m .obj {
+      position: relative;
+      display: grid;
+      place-items: center;
+      height: min(80vh, 660px);
+      margin: 0;
+    }
+    .m .spot {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: min(44vw, 620px);
+      aspect-ratio: 1;
+      margin: calc(min(44vw, 620px) / -2) 0 0 calc(min(44vw, 620px) / -2);
+      border-radius: 50%;
+      background: radial-gradient(circle at 50% 40%, var(--color-surface), var(--color-bg) 62%, var(--color-spot-edge));
+      transition: transform 1.1s var(--ease-out);
+    }
+    .m .pap-pin {
+      height: min(74vh, 600px);
+      transition: transform 1s var(--ease-out);
+    }
+    .m .pl {
+      position: absolute;
+      top: 26px;
+      left: 28px;
+      right: 28px;
+      opacity: 0;
+      transform: translateY(18px);
+      transition:
+        opacity 350ms ease,
+        transform var(--duration-state) var(--ease-out);
+    }
+    .m .pl.on {
+      opacity: 1;
+      transform: none;
+      transition-delay: 180ms;
+    }
+    .m .pap-pin .o-st {
+      position: absolute;
+      left: 28px;
+      right: 28px;
+      bottom: 26px;
+      transition: opacity 400ms ease;
+    }
+    .m .pap-pin .o-st.off {
+      opacity: 0;
+    }
+    .m .obj .stamp {
+      opacity: 0;
+    }
+    /* The stamp belongs to Nutrition, once its count is done. */
+    .m .obj.counted[data-s="1"] .stamp {
+      opacity: 1;
+    }
+    .m .obj[data-s="0"] .pap-pin {
+      transform: rotate(-3deg) translateY(10px);
+    }
+    .m .obj[data-s="0"] .spot {
+      transform: translate(-7%, 5%) scale(0.9);
+    }
+    .m .obj[data-s="1"] .pap-pin {
+      transform: rotate(2deg);
+    }
+    .m .obj[data-s="1"] .spot {
+      transform: translate(6%, -3%) scale(0.94);
+    }
+    .m .obj[data-s="2"] .pap-pin {
+      transform: rotate(-1deg) scale(1.02);
+    }
+    .m .obj[data-s="2"] .spot {
+      transform: translate(-5%, 4%) scale(1);
+    }
+    .m .obj[data-s="3"] .pap-pin {
+      transform: rotate(-1.6deg);
+    }
+    .m .obj[data-s="3"] .spot {
+      transform: translate(-4%, -4%) scale(1);
+    }
+  }
+
+  /* The method, held on phones (brand guide, "Held on phones"): the section is a screen plus four steps of 75svh, its
+     content sticks, the slip on its spot fills the top row and the step names, headline and line sit under it. Every
+     height is in --sv, one svh frozen in px before first paint (the head script, MOTION_GATE in motion.ts) and changed
+     only on a new width, a lower height or a much taller one (StableViewport.tsx, svAdopt; 1svh if it never ran, the
+     same size). svh alone keeps Safari's address bar from moving it, but an in-app browser (Instagram's) resizes the
+     whole page as its bars hide, and the section's 4.75 screens then pushed everything below it back mid-flick. Held
+     only on html.sv-tall, a frozen height of at least 600 px, decided again only on a new width or a desktop resize
+     (freezeSv): a live min-height would flip a short phone between held and stacked as the bars move. HeldStory.tsx
+     runs the states on the same condition (PHONE_MEDIA with svh, html.sv-tall and html.m). */
+  @supports (height: 100svh) {
+    @media (max-width: 999.98px) {
+      .m.sv-tall .story {
+        position: relative;
+        height: calc((100 + 4 * 75) * var(--sv, 1svh));
+        /* /#how-it-works lands on the hold itself, not 84 px above it. */
+        scroll-margin-top: -84px;
+      }
+      /* The step in px, measured by HeldStory.tsx. */
+      .m.sv-tall .ph-len {
+        display: block;
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 1px;
+        height: calc(75 * var(--sv, 1svh));
+        visibility: hidden;
+      }
+      .m.sv-tall .pin {
+        position: sticky;
+        top: 0;
+        height: calc(100 * var(--sv, 1svh));
+      }
+      .m.sv-tall .st-g {
+        display: grid;
+        grid-template-rows: minmax(0, 1fr) auto;
+        height: 100%;
+        /* 20 px on top, so the stamp above the turned slip stays on the screen. */
+        padding-block: 20px 18px;
+      }
+      .m.sv-tall .st-r {
+        display: block;
+        grid-row: 1;
+        min-height: 0;
+      }
+      .m.sv-tall .st-l {
+        grid-row: 2;
+      }
+      /* The label and the big words stay for screen readers, clipped; the row of names repeats them, for the eye. */
+      .m.sv-tall .story .eyebrow,
+      .m.sv-tall .bw-w,
+      .m.sv-tall .bw .obj-s {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: -1px;
+        padding: 0;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+      .m.sv-tall .bw-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 4px;
+        margin: 6px 0 14px;
+        padding: 0 0 9px;
+        border-bottom: 1px solid var(--color-border);
+        list-style: none;
+      }
+      .m.sv-tall .bw-row li {
+        position: relative;
+        font: var(--font-weight-display) var(--font-style-display) clamp(15px, 4.6vw, 22px) / 1 var(--font-display);
+        letter-spacing: -0.01em;
+        white-space: nowrap;
+        color: var(--color-text-muted);
+        transition: color 400ms ease;
+      }
+      .m.sv-tall .bw-row li.on {
+        color: var(--color-text);
+      }
+      .m.sv-tall .bw-row li::after {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: -10px;
+        height: 2px;
+        background: var(--color-primary);
+        transform: scaleX(0);
+        transform-origin: left;
+        transition: transform 550ms var(--ease-out);
+      }
+      .m.sv-tall .bw-row li.on::after {
+        transform: none;
+      }
+      /* The four steps' text in one slot, as tall as the tallest; inactive ones hidden by opacity only. */
+      .m.sv-tall .bw {
+        display: grid;
+      }
+      .m.sv-tall .bw > li {
+        display: block;
+        grid-area: 1 / 1;
+        padding: 0;
+        border: 0;
+      }
+      .m.sv-tall .bw-d {
+        opacity: 0;
+        transform: translateY(14px);
+        pointer-events: none;
+        transition:
+          opacity 350ms ease,
+          transform 500ms var(--ease-out);
+      }
+      .m.sv-tall .bw > li.on .bw-d {
+        opacity: 1;
+        transform: none;
+        pointer-events: auto;
+        transition-delay: 100ms;
+      }
+      .m.sv-tall .bw-d h3 {
+        margin: 0 0 8px;
+        font-size: clamp(24px, 7vw, 30px);
+      }
+      .m.sv-tall .bw-d p {
+        font-size: 16px;
+        line-height: 1.45;
+      }
+      /* The slip is drawn at 340 x 500 and scaled by --k to fit its row (HeldStory.tsx; 0.7 until it measures). */
+      .m.sv-tall .obj {
+        --k: 0.7;
+        position: relative;
+        height: 100%;
+        margin: 0;
+      }
+      .m.sv-tall .spot {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        /* A fixed box scaled like the slip, so measuring --k never moves it. */
+        width: 430px;
+        aspect-ratio: 1;
+        margin: -215px 0 0 -215px;
+        scale: var(--k);
+        border-radius: 50%;
+        background: radial-gradient(circle at 50% 40%, var(--color-surface), var(--color-bg) 62%, var(--color-spot-edge));
+        transition: transform 1.1s var(--ease-out);
+      }
+      .m.sv-tall .pap-pin {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 340px;
+        height: 500px;
+        margin: -250px 0 0 -170px;
+        scale: var(--k);
+        transition: transform 1s var(--ease-out);
+      }
+      .m.sv-tall .pl {
+        position: absolute;
+        top: 22px;
+        left: 22px;
+        right: 22px;
+        opacity: 0;
+        transform: translateY(18px);
+        transition:
+          opacity 350ms ease,
+          transform var(--duration-state) var(--ease-out);
+      }
+      .m.sv-tall .pl.on {
+        opacity: 1;
+        transform: none;
+        transition-delay: 180ms;
+      }
+      .m.sv-tall .pap-pin .o-st {
+        position: absolute;
+        left: 22px;
+        right: 22px;
+        bottom: 22px;
+        transition: opacity 400ms ease;
+      }
+      .m.sv-tall .pap-pin .o-st.off {
+        opacity: 0;
+      }
+      .m.sv-tall .obj .stamp {
+        opacity: 0;
+      }
+      .m.sv-tall .obj.counted[data-s="1"] .stamp {
+        opacity: 1;
+      }
+      /* The same turns and shifts as on large screens. */
+      .m.sv-tall .obj[data-s="0"] .pap-pin {
+        transform: rotate(-3deg) translateY(10px);
+      }
+      .m.sv-tall .obj[data-s="0"] .spot {
+        transform: translate(-7%, 5%) scale(0.9);
+      }
+      .m.sv-tall .obj[data-s="1"] .pap-pin {
+        transform: rotate(2deg);
+      }
+      .m.sv-tall .obj[data-s="1"] .spot {
+        transform: translate(6%, -3%) scale(0.94);
+      }
+      .m.sv-tall .obj[data-s="2"] .pap-pin {
+        transform: rotate(-1deg) scale(1.02);
+      }
+      .m.sv-tall .obj[data-s="2"] .spot {
+        transform: translate(-5%, 4%) scale(1);
+      }
+      .m.sv-tall .obj[data-s="3"] .pap-pin {
+        transform: rotate(-1.6deg);
+      }
+      .m.sv-tall .obj[data-s="3"] .spot {
+        transform: translate(-4%, -4%) scale(1);
+      }
+    }
+  }
+
+  /* FAQ: the chevron turns; the answer opens without a height animation. */
+  .m .faq summary::after {
+    transition: transform var(--duration-slow) var(--ease-out);
+  }
+}
+
+/* Hovers: only with a mouse or trackpad. */
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  /* A mouse over the strip pauses it (the button is the control everywhere else). */
+  .m .tape:hover .mq-t {
+    animation-play-state: paused;
+  }
+  .m .btn {
+    transition:
+      color var(--duration-base) ease,
+      background-color var(--duration-base) ease,
+      border-color var(--duration-base) ease,
+      filter var(--duration-base) ease;
+  }
+  /* The arrow slides out and the parked copy slides in. */
+  .m .arw i {
+    transition: transform var(--duration-slow) var(--ease-out);
+  }
+  .m .btn:hover .arw i:first-child {
+    transform: translate(120%, -120%);
+  }
+  .m .btn:hover .arw i + i {
+    transform: none;
+  }
+  /* Nav links draw their underline from the left. */
+  .m .nl {
+    position: relative;
+  }
+  .m .nl:hover {
+    text-decoration-color: transparent;
+  }
+  .m .nl::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -6px;
+    height: 1.5px;
+    background: currentColor;
+    transform: scaleX(0);
+    transform-origin: right;
+    transition: transform var(--duration-slow) var(--ease-out);
+  }
+  .m .nl:hover::after {
+    transform: scaleX(1);
+    transform-origin: left;
+  }
+}
+
+@keyframes m-lit {
+  from {
+    transform: scale(1.1);
+    opacity: 0.2;
+  }
+}
+@keyframes m-rise {
+  from {
+    transform: translateY(112%);
+  }
+}
+@keyframes m-fade {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+@keyframes m-tape {
+  to {
+    transform: translateX(-50%);
+  }
+}
+@keyframes m-draw {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes m-zoom {
+  from {
+    transform: scale(1.14);
+  }
+}
+
+/* ---------- forms on black panels (apply, sign-in) ---------- */
+.apply-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 48px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  color: var(--color-text);
+  padding: 12px 14px;
+  font: inherit;
+  font-size: var(--text-body);
+}
+/* An invalid field's border is 2px: its 1px border plus a 1px inset ring, so the field never changes size. */
+.apply-input[aria-invalid="true"] {
+  border-color: var(--color-error);
+  box-shadow: inset 0 0 0 1px var(--color-error);
+}
+/* The question box on /ask: taller than a one-line field, and only ever resized taller. */
+textarea.apply-input {
+  min-height: 160px;
+  resize: vertical;
+}
+.apply-err {
+  color: var(--color-error);
+  font-size: var(--text-body-sm);
+}
+
+.sign-in {
+  min-height: 100svh;
+  padding: 0 var(--site-gutter) var(--space-8);
+}
+.sign-in-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-5);
+  max-width: 440px;
+  margin: var(--space-7) auto 0;
+  padding: var(--space-6);
+  border-radius: var(--radius-card);
+}
+/* The intake form is long; a little wider than sign-in and checkout. */
+.intake-panel {
+  max-width: 640px;
+}
+
+/* ---------- coach dashboard ---------- */
+
+.status-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px 5px 8px;
+  border-radius: var(--radius-pill);
+  font-family: var(--font-text);
+  font-size: var(--text-caption);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1;
+  white-space: nowrap;
+}
+.status-badge svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.logo-on-light {
+  display: none;
+}
+:root[data-theme="light"] .logo-on-light {
+  display: block;
+}
+:root[data-theme="light"] .logo-on-dark {
+  display: none;
+}
+
+
+.dash {
+  min-height: 100svh;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: var(--text-body-sm);
+  line-height: var(--leading-table);
+}
+.dash-display {
+  font-family: var(--font-text);
+  font-weight: var(--font-weight-bold);
+}
+.dash-muted {
+  color: var(--color-text-muted);
+}
+.dash-top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  flex-wrap: wrap;
+  padding: var(--space-4) clamp(16px, 3vw, 28px);
+}
+.dash-panel {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+}
+.dash-badge {
+  border: 1px solid var(--color-border-control);
+  color: var(--color-text-muted);
+  border-radius: var(--radius-pill);
+  padding: 3px 12px;
+  font-size: var(--text-caption);
+}
+.dash-shell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 28px;
+  padding: 8px clamp(16px, 3vw, 28px) 40px;
+  align-items: flex-start;
+}
+.dash-side {
+  flex: 1 1 340px;
+  max-width: 400px;
+  min-width: 0;
+}
+.dash-main {
+  flex: 999 1 580px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  padding: clamp(16px, 3vw, 28px);
+}
+.dash-group {
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-muted);
+  font-size: var(--text-caption);
+  margin: 0 0 8px 4px;
+}
+.dash-list {
+  list-style: none;
+  margin: 0 0 20px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dash-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  box-sizing: border-box;
+  padding: 10px 14px;
+  border-radius: var(--radius-control);
+  border: 1px solid transparent;
+  color: var(--color-text);
+  text-decoration: none;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+.dash-row:hover {
+  background: var(--color-surface-hover);
+}
+.dash-row.is-active {
+  border-color: var(--color-border-control);
+  background: var(--color-surface-hover);
+}
+.dash-avatar {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--color-surface-hover);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+}
+.is-active .dash-avatar {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+.dash-btn {
+  height: 44px;
+  padding: 0 20px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-body-sm);
+  font-weight: var(--font-weight-semibold);
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+.dash-btn:disabled,
+.dash-btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+.dash-btn-primary {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  border: 0;
+}
+.dash-btn-primary:hover:not(:disabled) {
+  background: var(--color-primary-hover);
+}
+.dash-btn-ghost {
+  background: transparent;
+  color: var(--color-text);
+  border: 1px solid var(--color-border-control);
+  font-weight: var(--font-weight-medium);
+}
+.dash-btn-ghost:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+/* deletes for good; the error colour, outlined so it reads in both themes */
+.dash-btn-danger {
+  background: transparent;
+  color: var(--color-error);
+  border: 1px solid var(--color-error);
+}
+.dash-btn-danger:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+.dash-hr {
+  height: 1px;
+  background: var(--color-border);
+  border: 0;
+  margin: 0;
+}
+.dash-photos {
+  position: relative;
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  background: var(--color-bg);
+}
+.dash-photo {
+  aspect-ratio: 4 / 3;
+  display: flex;
+  align-items: flex-end;
+  padding: 14px;
+  font-size: var(--text-caption);
+  font-weight: var(--font-weight-semibold);
+}
+.dash-timeline {
+  position: relative;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.dash-timeline::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--color-border-control);
+}
+.dash-dot {
+  position: absolute;
+  left: -22px;
+  top: 7px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--color-border-control);
+}
+.dash-dot.is-new {
+  background: var(--color-primary);
+}
+.dash-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 38px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  color: var(--color-text);
+  padding: 0 10px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+/* A textarea's height comes from its rows (or a min-height class), not the one-line inputs' 38px. */
+textarea.dash-input {
+  height: auto;
+  padding: 8px 10px;
+}
+/* Edited since the last save: the tint and a 3px left edge (the edge carries the meaning, brand guide "Plan editor marks"). */
+.dash-input[data-changed="true"] {
+  background-color: var(--color-changed);
+  box-shadow: inset 3px 0 0 var(--color-changed-edge);
+}
+/* 2px error border, drawn as border plus inset ring so the field keeps its size (as .apply-input) */
+.dash-input[aria-invalid="true"] {
+  border-color: var(--color-error);
+  box-shadow: inset 0 0 0 1px var(--color-error);
+}
+/* Both marks: the 2px error border on top, the edge just inside it. */
+.dash-input[data-changed="true"][aria-invalid="true"] {
+  box-shadow: inset 0 0 0 1px var(--color-error), inset 4px 0 0 var(--color-changed-edge);
+}
+/* Forced colours (Windows high contrast) drop the shadows and the tint and repaint borders in one system colour, so
+   both marks are redrawn there: edited as a 4px left border in Highlight (its 3px of padding given back, so the field
+   keeps its size), invalid as a dashed outline in CanvasText, which gives way to the focus ring while focused. */
+@media (forced-colors: active) {
+  .dash-input[data-changed="true"] {
+    border-left: 4px solid Highlight;
+    padding-left: 7px;
+  }
+  :is(.dash-input, .apply-input)[aria-invalid="true"]:not(:focus-visible) {
+    outline: 2px dashed CanvasText;
+    outline-offset: 2px;
+  }
+}
+.dash-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.dash-table th,
+.dash-table td {
+  padding: 6px 6px;
+  text-align: left;
+  font-weight: 400;
+}
+.dash-table thead th {
+  color: var(--color-text-muted);
+  font-size: var(--text-caption);
+}
+.dash-err {
+  color: var(--color-error);
+  font-size: var(--text-caption);
+}
+@media (prefers-reduced-motion: reduce) {
+  .dash-btn,
+  .dash-row {
+    transition: none;
+  }
+}
+
+/* plan editor tabs and meal rows */
+.dash-tab {
+  height: 38px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-control);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+.dash-tab[aria-selected="true"] {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  border-color: var(--color-primary);
+  font-weight: var(--font-weight-semibold);
+}
+.dash-meal {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  padding: 12px 14px 8px;
+}
+.dash-meal .dash-table td,
+.dash-meal .dash-table th {
+  padding: 4px 6px;
+}
+.dash-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}
