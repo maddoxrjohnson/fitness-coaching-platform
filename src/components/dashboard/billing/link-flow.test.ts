@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { type FlowState, type Found, type Preview, flowFor, flowReducer, initialFlow, previewCurrent, validMonths } from "./link-flow";
+import { type FlowState, type Found, type Preview, flowFor, flowReducer, initialFlow, monthsEdit, previewCurrent, validMonths } from "./link-flow";
 
 // All data here is made up.
 
@@ -9,6 +9,7 @@ const B = "00000000-0000-4000-8000-00000000000b";
 const found = (over: Partial<Found> = {}): Found => ({
   status: "done",
   fixedCustomerId: null,
+  goneCustomerId: null,
   searchedId: null,
   customers: [
     { id: "cus_A", name: "Casey Fixture", email: "casey@example.com", createdOn: "2026-11-21", paidInvoices: 1, oneOffs: 0, subscriptions: 1, linkedTo: null },
@@ -65,6 +66,17 @@ describe("the Link to Stripe flow's state", () => {
     expect(fixed.customerId).toBe("cus_A");
   });
 
+  it("lets a client whose customer was deleted in Stripe pick another, or none", () => {
+    const gone = found({ goneCustomerId: "cus_Gone" });
+    const searched = run(initialFlow(A), { type: "request", clientId: A, seq: 1 }, { type: "found", clientId: A, seq: 1, found: { ...gone, searchedId: "cus_A" } });
+    expect(searched.customerId).toBe("cus_A");
+    const none = run(initialFlow(A), { type: "request", clientId: A, seq: 1 }, { type: "found", clientId: A, seq: 1, found: gone });
+    expect(none.customerId).toBeNull();
+    // The one already chosen stays chosen on a new search.
+    const kept = run(none, { type: "pick", customerId: "cus_A" }, { type: "request", clientId: A, seq: 2 }, { type: "found", clientId: A, seq: 2, found: gone });
+    expect(kept.customerId).toBe("cus_A");
+  });
+
   it("opens Save only while the preview shown is for the months in the boxes", () => {
     const a = previewed();
     expect(previewCurrent(a)).toBe(true);
@@ -101,8 +113,45 @@ describe("the Link to Stripe flow's state", () => {
     expect(previewCurrent(next)).toBe(true);
   });
 
+  it("gives an invalid box the server's months after Back then Preview, keeping the valid ones", () => {
+    const two = run(
+      previewed(),
+      { type: "request", clientId: A, seq: 3 },
+      { type: "previewed", clientId: A, seq: 3, preview: preview({ pi_1: 2, pi_2: 4 }) },
+      { type: "months", id: "pi_1", text: "5" },
+      { type: "months", id: "pi_2", text: "0" },
+      { type: "back" },
+    );
+    // Preview from the find step sends only the valid box; the server guesses the other.
+    const next = run(two, { type: "request", clientId: A, seq: 4 }, { type: "previewed", clientId: A, seq: 4, preview: preview({ pi_1: 5, pi_2: 3 }) });
+    expect(next.monthsText).toEqual({ pi_1: "5", pi_2: "3" });
+    expect(previewCurrent(next)).toBe(true);
+    // On the preview step an invalid box mid-edit is never replaced.
+    const editing = run(next, { type: "months", id: "pi_2", text: "" }, { type: "request", clientId: A, seq: 5 }, { type: "previewed", clientId: A, seq: 5, preview: preview({ pi_1: 5, pi_2: 3 }) });
+    expect(editing.monthsText).toEqual({ pi_1: "5", pi_2: "" });
+    expect(previewCurrent(editing)).toBe(false);
+  });
+
   it("ignores an answer to a closed flow", () => {
     const closed = run(previewed(), { type: "request", clientId: A, seq: 3 }, { type: "close" }, { type: "saved", clientId: A, seq: 3, message: "late" });
     expect(closed).toMatchObject({ step: "closed", saved: null });
+  });
+});
+
+describe("an edit to a months box", () => {
+  const boxes = { pi_1: "2", pi_2: "3" };
+
+  it("is refused while Save runs", () => {
+    expect(monthsEdit(boxes, "pi_1", "4", true)).toEqual({ accept: false, preview: null });
+  });
+
+  it("is accepted while a preview runs, and previews again with the new value once every box is valid", () => {
+    expect(monthsEdit(boxes, "pi_1", "12", false)).toEqual({ accept: true, preview: { pi_1: 12, pi_2: 3 } });
+  });
+
+  it("previews nothing while the edit, or another box, leaves a box invalid", () => {
+    expect(monthsEdit(boxes, "pi_1", "", false)).toEqual({ accept: true, preview: null });
+    expect(monthsEdit(boxes, "pi_1", "49", false)).toEqual({ accept: true, preview: null });
+    expect(monthsEdit({ pi_1: "2", pi_2: "x" }, "pi_1", "4", false)).toEqual({ accept: true, preview: null });
   });
 });

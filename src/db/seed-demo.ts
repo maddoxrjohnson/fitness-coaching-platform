@@ -466,6 +466,23 @@ export async function seedDemo(db: Db): Promise<void> {
     submittedAt: offeredSent,
     seenAt: new Date(offeredSent.getTime() + 60 * MIN),
   });
+  // A third one who filled in the first form two hours ago but never sent the intake, so not in the queue.
+  const unfinishedAt = new Date(DEMO_NOW.getTime() - 2 * 60 * MIN);
+  await db.insert(checkouts).values({
+    name: "Quinn Demo",
+    email: "quinn@example.com",
+    phone: "(555) 555-0144",
+    timezone: "America/Denver",
+    plan: "monthly",
+    months: 1,
+    amountCents: 15000,
+    currency: "USD",
+    status: "waitlist",
+    intakeNeeded: true,
+    createdAt: unfinishedAt,
+    intakeTokenAt: unfinishedAt,
+    waitlistedAt: unfinishedAt,
+  });
   await db.insert(foods).values(DEMO_FOODS.map((f) => ({ ...asFood(f), category: f[1], source: "demo" })));
   const bank = buildFoodBank(DEMO_FOODS.map(asFood));
   // Generic demo values (table salt is about 575 mg sodium per 1/4 tsp); the real blocks are imported, never committed.

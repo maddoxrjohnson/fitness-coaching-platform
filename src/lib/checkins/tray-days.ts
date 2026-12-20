@@ -3,6 +3,7 @@ import { localDate } from "./schedule";
 
 const WHY: readonly (readonly [string | null, string])[] = [
   ["off_day", "Sent on a day that is not a check-in day"],
+  ["now_due", "Sent before this day became a check-in day"],
   ["questionnaire_without_photos", "Questionnaire with no photos that day"],
   [null, "Sent back from a check-in"],
 ];

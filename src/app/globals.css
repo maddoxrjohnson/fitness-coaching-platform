@@ -218,10 +218,12 @@ textarea {
   color: var(--color-text-muted);
 }
 
-/* The form pages' submit buttons (ask, sign-in, checkout, intake). */
+/* The form pages' submit buttons (ask, sign-in, checkout, intake). The border is transparent, under the fill, so that
+   forced colours (Windows high contrast), which drop the fill, still draw the button's edge. */
 .pill {
   display: inline-flex;
   align-items: center;
+  border: 2px solid transparent;
   border-radius: var(--radius-pill);
   font-weight: var(--font-weight-semibold);
   text-decoration: none;
@@ -236,13 +238,18 @@ textarea {
 }
 .pill-primary {
   height: 56px;
-  padding: 0 32px;
+  padding: 0 30px;
   font-size: var(--text-body-lg);
   background: var(--color-primary);
   color: var(--color-on-primary);
 }
 .pill-primary:hover {
   background: var(--color-primary-hover);
+}
+@media (forced-colors: active) {
+  .pill:disabled {
+    border-color: GrayText;
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -491,12 +498,6 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
 .s8 {
   grid-column: span 8;
 }
-.s7 {
-  grid-column: span 7;
-}
-.s5 {
-  grid-column: span 5;
-}
 .s4 {
   grid-column: span 4;
 }
@@ -536,27 +537,10 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
   left: clamp(18px, 2.2vw, 32px);
   right: clamp(18px, 2.2vw, 32px);
   color: var(--color-text-soft);
+  line-height: 1.4;
 }
 .cin-in {
   padding: clamp(20px, 3vw, 44px);
-}
-/* The chip has a rule-coloured edge: over the hero's dark lower gradient its black alone would vanish. */
-.ph-cap {
-  position: absolute;
-  right: 14px;
-  bottom: 12px;
-  z-index: 1;
-  padding: 6px 8px;
-  border: 1px solid var(--color-border);
-  background: var(--color-bg);
-  color: var(--color-text);
-  font: var(--font-weight-semibold) 13px/1 var(--font-text);
-}
-@media (max-width: 900px) {
-  .cin .ph-cap {
-    top: 56px;
-    bottom: auto;
-  }
 }
 
 /* First screen: the training photo right-aligned at 64%, the headline over its dark left side. Its height is in --sv,
@@ -583,7 +567,9 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
 }
 @media (max-width: 900px) {
   .hero-cin {
-    min-height: min(92 * var(--sv, 1svh), 760px);
+    /* The screen less the header (76), the gap above (16) and 16 below, so the headline is whole on a phone's first
+       screen; never so low (a phone on its side) that the headline reaches the label. */
+    min-height: clamp(240px, 100 * var(--sv, 1svh) - 108px, 760px);
   }
   .hero-cin > .cimg {
     width: 100%;
@@ -598,10 +584,13 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
     );
   }
 }
-.lede {
-  max-width: 42ch;
-  font-size: 18px;
-  color: var(--color-text-soft);
+/* Under the photo: the credit line and the buttons in one row, the buttons below it where they don't fit beside it. */
+.hero-go {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px 32px;
 }
 .cred {
   font-weight: var(--font-weight-semibold);
@@ -610,7 +599,12 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
   display: flex;
   flex-wrap: wrap;
   gap: 12px;
-  margin-top: 28px;
+}
+/* Phones: a little less padding, so the two buttons stay side by side down to 360 px. */
+@media (max-width: 399.98px) {
+  .ctas .btn {
+    padding-inline: 16px;
+  }
 }
 .fact {
   display: flex;
@@ -697,7 +691,8 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
   z-index: -1;
   top: 50%;
   left: 50%;
-  width: min(110%, 560px);
+  /* No wider than on a large phone while the slip sits under its text: a bigger circle would cover the text. */
+  width: min(110%, 424px);
   aspect-ratio: 1;
   border-radius: 50%;
   transform: translate(-50%, -50%);
@@ -714,6 +709,9 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
     grid-column: 2;
     grid-row: 1 / span 2;
     margin: 0;
+  }
+  .obj-spot {
+    width: min(110%, 560px);
   }
 }
 
@@ -926,7 +924,8 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
 /* A small black object on the paper (.surface-panel), so its green is the panel's. */
 .stamp {
   position: absolute;
-  top: -16px;
+  /* High enough that its low corner clears the Example pill under it. */
+  top: -22px;
   right: 18px;
   padding: 9px 12px;
   color: var(--color-primary);
@@ -1018,6 +1017,11 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
   margin-top: 32px;
   transform: rotate(1.2deg);
 }
+/* In a narrow receipt the header and the footer (below) take two lines: room between them, and no word left alone. */
+.rc-h {
+  line-height: 1.3;
+  text-wrap: balance;
+}
 .rc-h h3 {
   font: inherit;
 }
@@ -1054,10 +1058,11 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
   margin-top: 22px;
   padding-top: 14px;
   border-top: 1.5px dashed var(--color-text);
-  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  font: var(--font-weight-semibold) 13px/1.3 var(--font-text);
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--color-link);
+  text-wrap: balance;
 }
 .incl {
   display: grid;
@@ -1067,6 +1072,7 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
   padding-top: 28px;
   border-top: 1px solid var(--color-border);
   font-weight: var(--font-weight-medium);
+  text-wrap: balance;
 }
 .incl li {
   display: flex;
@@ -1142,7 +1148,7 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
   justify-items: start;
   gap: 12px;
   max-width: 64ch;
-  padding: 0 0 22px 40px;
+  padding: 0 0 22px 56px; /* under the question: the number's 40 px and the 16 px gap */
 }
 .faq-photos {
   display: flex;
@@ -1173,7 +1179,8 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
 
 /* ---------- home page: motion (brand guide, "Motion") ---------- */
 
-/* The tape's stop button sits over the strip's right end, so showing it moves nothing. It shows only with the motion. */
+/* The tape's stop button is there for the keyboard only: unseen, and not in a tap's way, until it has keyboard focus.
+   It sits over the strip's right end, so showing it moves nothing. It exists only with the motion. */
 .tape-row {
   position: relative;
 }
@@ -1190,15 +1197,12 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
   font: var(--font-weight-semibold) 13px/1 var(--font-text);
   letter-spacing: 0.1em;
   text-transform: uppercase;
-  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
 }
 .tape-btn:focus-visible {
+  opacity: 1;
   outline-offset: -3px;
-}
-@media (hover: hover) and (pointer: fine) {
-  .tape-btn:hover {
-    color: var(--color-text);
-  }
 }
 /* The header can hide with reduced motion too, just without the slide. */
 .hd.up {
@@ -1248,20 +1252,16 @@ html.lenis {
     animation: m-rise var(--duration-reveal) var(--ease-out) both;
     animation-delay: calc(150ms + var(--i) * var(--stagger-word));
   }
-  .m .hero .lede,
   .m .hero .cred,
   .m .hero .ctas,
   .m .hero .fact {
     animation: m-fade 800ms var(--ease-out) both;
   }
-  .m .hero .lede {
+  .m .hero .cred {
     animation-delay: 520ms;
   }
-  .m .hero .cred {
-    animation-delay: 620ms;
-  }
   .m .hero .ctas {
-    animation-delay: 720ms;
+    animation-delay: 620ms;
   }
   .m .hero .fact:nth-child(1) {
     animation-delay: 900ms;
@@ -1567,8 +1567,8 @@ html.lenis {
         display: grid;
         grid-template-rows: minmax(0, 1fr) auto;
         height: 100%;
-        /* 20 px on top, so the stamp above the turned slip stays on the screen. */
-        padding-block: 20px 18px;
+        /* 30 px on top, so the stamp above the turned slip stays on the screen. */
+        padding-block: 30px 18px;
       }
       .m.sv-tall .st-r {
         display: block;
@@ -1595,7 +1595,7 @@ html.lenis {
         display: flex;
         justify-content: space-between;
         gap: 4px;
-        margin: 6px 0 14px;
+        margin: 10px 0 14px;
         padding: 0 0 9px;
         border-bottom: 1px solid var(--color-border);
         list-style: none;
@@ -1720,9 +1720,10 @@ html.lenis {
       .m.sv-tall .obj.counted[data-s="1"] .stamp {
         opacity: 1;
       }
-      /* The same turns and shifts as on large screens. */
+      /* The same turns and shifts as on large screens, but the first slip sits higher: moved down as it is there, its
+         turned bottom edge covered the step names wherever the slip fills its row (Safari's height on an iPhone). */
       .m.sv-tall .obj[data-s="0"] .pap-pin {
-        transform: rotate(-3deg) translateY(10px);
+        transform: rotate(-3deg) translateY(-2px);
       }
       .m.sv-tall .obj[data-s="0"] .spot {
         transform: translate(-7%, 5%) scale(0.9);
@@ -1756,7 +1757,7 @@ html.lenis {
 
 /* Hovers: only with a mouse or trackpad. */
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  /* A mouse over the strip pauses it (the button is the control everywhere else). */
+  /* A mouse over the strip pauses it (the keyboard has the button). */
   .m .tape:hover .mq-t {
     animation-play-state: paused;
   }
@@ -1857,6 +1858,21 @@ html.lenis {
 textarea.apply-input {
   min-height: 160px;
   resize: vertical;
+}
+/* A menu: its text starts where the other fields' does, and it has the FAQ's chevron (two strokes drawn with gradients)
+   in place of the browser's arrow, which sits against the border. */
+select.apply-input {
+  appearance: none;
+  padding-right: 40px;
+  text-overflow: ellipsis;
+  background-image:
+    linear-gradient(45deg, transparent 40%, currentColor 40% 60%, transparent 60%),
+    linear-gradient(-45deg, transparent 40%, currentColor 40% 60%, transparent 60%);
+  background-position:
+    right 21px center,
+    right 15px center;
+  background-size: 7px 7px;
+  background-repeat: no-repeat;
 }
 .apply-err {
   color: var(--color-error);
@@ -2149,6 +2165,10 @@ textarea.dash-input {
   .dash-input[data-changed="true"] {
     border-left: 4px solid Highlight;
     padding-left: 7px;
+  }
+  /* Gradients are dropped too, the menu's chevron among them: the browser's own arrow comes back. */
+  select.apply-input {
+    appearance: auto;
   }
   :is(.dash-input, .apply-input)[aria-invalid="true"]:not(:focus-visible) {
     outline: 2px dashed CanvasText;

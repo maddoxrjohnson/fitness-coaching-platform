@@ -54,7 +54,15 @@ export type GuestPaymentView = {
 };
 
 export type FindState =
-  | { status: "done"; customers: FoundCustomerView[]; guestPayments: GuestPaymentView[]; fixedCustomerId: string | null; searchedId: string | null }
+  | {
+      status: "done";
+      customers: FoundCustomerView[];
+      guestPayments: GuestPaymentView[];
+      fixedCustomerId: string | null;
+      /** The client's stored customer when it was deleted in Stripe; the coach may then pick another. Else null. */
+      goneCustomerId: string | null;
+      searchedId: string | null;
+    }
   | Failed;
 
 export type PreviewRow = { id: string; paidOn: string; kind: "monthly" | "upfront"; amountCents: number; currency: string; paidThrough: string; months: number | null };
@@ -129,19 +137,34 @@ async function clientRow(db: Db, clientId: string) {
 }
 
 /**
- * The Stripe history the posted choice names: the customer (which must be the one the client is already linked to, when
- * there is one: Refresh cannot switch customers) and the guest sessions.
+ * The Stripe history the posted choice names: the customer and the guest sessions. A client already linked keeps its
+ * customer (Refresh cannot switch customers), unless that customer was deleted in Stripe: then another customer, or
+ * none, may be posted, and `replaceCustomerId` names the deleted one so a Save may replace it.
  */
-async function historyFor(client: { stripeCustomerId: string | null }, customerId: string | null, guestSessionIds: string[]): Promise<StripeHistory> {
-  if (client.stripeCustomerId && customerId !== client.stripeCustomerId) {
-    throw new LinkError("This client is already linked to a Stripe customer; Refresh uses that customer.");
+async function historyFor(
+  client: { stripeCustomerId: string | null },
+  customerId: string | null,
+  guestSessionIds: string[],
+): Promise<{ history: StripeHistory; replaceCustomerId: string | null }> {
+  const stripe = coachStripe();
+  let replaceCustomerId: string | null = null;
+  if (client.stripeCustomerId) {
+    const gone = await stripe.customerDeleted(client.stripeCustomerId);
+    if (gone && customerId === client.stripeCustomerId) {
+      throw new LinkError("This client's Stripe customer was deleted in Stripe. Close this and open Refresh again to pick another customer, or No customer.");
+    }
+    if (!gone && customerId !== client.stripeCustomerId) {
+      throw new LinkError("This client is already linked to a Stripe customer; Refresh uses that customer.");
+    }
+    if (gone) replaceCustomerId = client.stripeCustomerId;
   }
-  return readStripeHistory(coachStripe(), { customerId, guestSessionIds });
+  return { history: await readStripeHistory(stripe, { customerId, guestSessionIds }), replaceCustomerId };
 }
 
 /**
  * Step 1: what in Stripe may be this client's. `customerId` is the customer the coach picked or pasted, searched as a
- * pasted id so guest payments under its email show too; a client already linked always uses its own customer.
+ * pasted id so guest payments under its email show too; a client already linked always uses its own customer, unless
+ * that customer was deleted in Stripe: then the client is searched as an unlinked one, and `goneCustomerId` says why.
  */
 export const findStripeAction = safeAction("findStripeAction", async (input: { clientId: unknown; customerId?: unknown }): Promise<FindState> => {
   const refused = await refusal(input?.clientId);
@@ -151,12 +174,16 @@ export const findStripeAction = safeAction("findStripeAction", async (input: { c
   const db = await getDb();
   const client = await clientRow(db, input.clientId as string);
   if (!client) return NO_CLIENT;
-  const searched = client.stripeCustomerId ?? picked;
   try {
-    const found = await findStripeMatches(db, coachStripe(), client, searched ?? undefined);
+    const stripe = coachStripe();
+    const gone = client.stripeCustomerId && (await stripe.customerDeleted(client.stripeCustomerId)) ? client.stripeCustomerId : null;
+    const fixed = gone ? null : client.stripeCustomerId;
+    const searched = fixed ?? picked;
+    const found = await findStripeMatches(db, stripe, { ...client, stripeCustomerId: fixed }, searched ?? undefined);
     return {
       status: "done",
-      fixedCustomerId: client.stripeCustomerId,
+      fixedCustomerId: fixed,
+      goneCustomerId: gone,
       searchedId: searched,
       customers: found.customers.map((c) => ({
         id: c.id,
@@ -211,7 +238,7 @@ export const previewStripeLinkAction = safeAction("previewStripeLinkAction", asy
   if (!client) return NO_CLIENT;
   try {
     const readAt = getNow();
-    const history = await historyFor(client, choice.customerId, choice.guestSessionIds);
+    const { history } = await historyFor(client, choice.customerId, choice.guestSessionIds);
     const preview = await previewLink(db, client.id, history, choice.months, monthlyGuessCents(history, await getPricing(db)));
     if (!preview) return NO_CLIENT;
     if (preview.recordedElsewhere) throw new LinkError("A payment from Stripe is already recorded for another client, or kept for a deleted person.");
@@ -258,8 +285,8 @@ export const saveStripeLinkAction = safeAction("saveStripeLinkAction", async (in
   let result;
   try {
     const readAt = getNow();
-    const history = await historyFor(client, choice.customerId, choice.guestSessionIds);
-    result = await applyLink(db, { clientId: client.id, customerId: choice.customerId, history, months: choice.months, now: getNow(), readAt });
+    const { history, replaceCustomerId } = await historyFor(client, choice.customerId, choice.guestSessionIds);
+    result = await applyLink(db, { clientId: client.id, customerId: choice.customerId, history, months: choice.months, now: getNow(), readAt, replaceCustomerId });
   } catch (err) {
     const f = failure(err);
     if (f) return f;
@@ -268,5 +295,6 @@ export const saveStripeLinkAction = safeAction("saveStripeLinkAction", async (in
   revalidatePath("/app");
   const recorded = result.added === 0 ? "Nothing new to record" : `Recorded ${result.added} payment${result.added === 1 ? "" : "s"}`;
   const through = result.paidThrough ? ` Paid through ${fmtDate(result.paidThrough)}.` : "";
-  return { status: "done", message: `${recorded}.${through}` };
+  const replaced = result.customerReplaced ? " Linked to the new Stripe customer." : "";
+  return { status: "done", message: `${recorded}.${through}${replaced}` };
 });

@@ -249,7 +249,7 @@ describe("deleteClient", () => {
 
     // A checkout started under their email in the last 48 hours: its Stripe session may still be paid.
     await db.update(schema.checkouts).set({ createdAt: new Date(NOW.getTime() - 47 * 3_600_000) }).where(eq(schema.checkouts.status, "open"));
-    const started = "This person started a checkout in the last 2 days and may still be paying. Try again once 2 days have passed.";
+    const started = "This person started a checkout in the last 2 days and may still be paying. Try again in an hour. If this still shows then, try again once 2 days have passed.";
     expect(await deletionPreview(db, client.id, NOW)).toMatchObject({ refusals: [started] });
     expect(await deleteClient(db, client.id, "Avery Test", opts(), NOW)).toEqual({ ok: false, message: started });
     expect(await db.select().from(schema.checkouts)).toHaveLength(2);

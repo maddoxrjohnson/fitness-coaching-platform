@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { stripeCustomerUrl } from "./stripe";
+import { stripeCustomerUrl, stripeSubscriptionUrl } from "./stripe";
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -26,5 +26,16 @@ describe("stripeCustomerUrl", () => {
   it("refuses an id that is not a customer id", () => {
     expect(stripeCustomerUrl("cus_x/../../evil", "sk_test_placeholder")).toBeNull(); // gitleaks:allow (fake key prefix)
     expect(stripeCustomerUrl("sub_123", "sk_test_placeholder")).toBeNull(); // gitleaks:allow (fake key prefix)
+  });
+});
+
+describe("stripeSubscriptionUrl", () => {
+  it("links to the subscription in the key's mode, and refuses any other id", () => {
+    expect(stripeSubscriptionUrl("sub_Test123", "rk_test_placeholder")).toBe("https://dashboard.stripe.com/test/subscriptions/sub_Test123"); // gitleaks:allow (fake key prefix)
+    // Built from parts so no live-looking key sits in the source (the showcase export flags one).
+    const liveKey = ["rk", "live", "placeholder"].join("_");
+    expect(stripeSubscriptionUrl("sub_Test123", liveKey)).toBe("https://dashboard.stripe.com/subscriptions/sub_Test123");
+    expect(stripeSubscriptionUrl("cus_Test123", "rk_test_placeholder")).toBeNull(); // gitleaks:allow (fake key prefix)
+    expect(stripeSubscriptionUrl("sub_x/../y", "rk_test_placeholder")).toBeNull(); // gitleaks:allow (fake key prefix)
   });
 });

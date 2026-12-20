@@ -1,7 +1,8 @@
 /**
- * The intake form, version 1: the questions from the coach's "Coaching Inquiry" Google Form, in its order, plus lagging
- * muscle groups and the weekly check-in day. Name and email come from checkout. A changed question set becomes
- * version 2; each intake keeps the version it was answered under, so old answers still read against their questions.
+ * The intake form, version 1: the questions from the coach's "Coaching Inquiry" Google Form, in its order, plus the
+ * weekly check-in day (first, so nobody misses it) and lagging muscle groups. Name and email come from checkout. A
+ * changed question set becomes version 2 (a new order alone does not); each intake keeps the version it was answered
+ * under, so old answers still read against their questions.
  */
 
 export const INTAKE_FORM_VERSION = 1;
@@ -39,6 +40,7 @@ const numbers = (from: number, to: number): Option[] =>
 export const CHECKIN_DAY = "checkinDay";
 
 export const QUESTIONS_V1: readonly Question[] = [
+  { id: CHECKIN_DAY, kind: "choice", label: "Preferred weekly check-in day", options: WEEKDAYS, required: true },
   { id: "about", kind: "long", label: "About yourself, your training history and your current schedule", required: false },
   { id: "goal", kind: "long", label: "Your current goal in the gym", hint: "For example muscle gain or fat loss.", required: true },
   { id: "meals", kind: "choice", label: "Meals per day you prefer", hint: "I'd recommend 4-5.", options: numbers(1, 6), required: false },
@@ -76,7 +78,6 @@ export const QUESTIONS_V1: readonly Question[] = [
     hint: "\"None\" is fine.",
     required: true,
   },
-  { id: CHECKIN_DAY, kind: "choice", label: "Preferred weekly check-in day", options: WEEKDAYS, required: true },
   { id: "questions", kind: "long", label: "Any questions about the process?", required: false },
 ];
 

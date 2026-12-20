@@ -90,6 +90,30 @@ describe("the terms page", () => {
   });
 });
 
+describe("the privacy page's cookies and tracking section", () => {
+  it("says the site counts page views with Vercel Web Analytics, with no cookies and no query strings", () => {
+    const html = renderToStaticMarkup(<PrivacyPage />);
+    expect(html).toContain("The site sets no cookies for visitors.");
+    expect(html).toContain("what you typed is kept in that browser tab");
+    expect(html).toContain("your answers, health answers included, are kept in that browser tab");
+    expect(html).toContain("it counts page views with Vercel Web Analytics, run by the company that hosts the website.");
+    expect(html).toContain("(without anything after a \u201c?\u201d)");
+    expect(html).toContain("your approximate location (country, region and city)");
+    expect(html).toContain("without tying them to your IP address");
+    expect(html).toContain("each visit&#x27;s session is discarded after 24 hours");
+    expect(html).toContain("does not identify you personally");
+    expect(html).not.toContain("There are no analytics");
+    expect(html).toContain("Last updated 19 December 2026");
+    // The page names the host twice: here and in the providers list (the marketing test below keeps Neon and the exports
+    // off it).
+    expect(html.match(/Vercel/g)).toHaveLength(2);
+    expect(html).toContain("<li>Vercel, for hosting and for counting visits to the site.</li>");
+    expect(html).toContain("the alert emails my app sends to my own Gmail.</li>");
+    expect(html).toContain("My app cannot read my email.");
+    expect(html).not.toContain("each week");
+  });
+});
+
 describe("the pay-first copy", () => {
   it("privacy lists the payment form's details, the intake and the waiver, with no apply form", () => {
     const html = renderToStaticMarkup(<PrivacyPage />);
@@ -109,7 +133,7 @@ describe("the pay-first copy", () => {
     expect(html).toContain("A health waiver you sign by typing your name");
     expect(html).toContain("I delete them, and any intake form and waiver, after 30 days.");
     expect(html).toContain(
-      "When you send the payment form, your IP address is kept in the site&#x27;s memory for about an hour to limit how many payments can be started from one place. It is not stored.",
+      "When you send the payment form or the question form, your IP address is kept in the site&#x27;s memory for about an hour to limit how many can be sent from one place. It is not stored.",
     );
   });
 
@@ -117,7 +141,7 @@ describe("the pay-first copy", () => {
     const privacy = renderToStaticMarkup(<PrivacyPage />);
     expect(privacy).toContain('<h2 id="marketing">Your photos and results in my marketing</h2>');
     expect(privacy).toContain("only with your express written permission, which I ask for each time");
-    expect(privacy).not.toMatch(/chat export|check-in export|Vercel|Neon/);
+    expect(privacy).not.toMatch(/chat export|check-in export|Neon/);
     const terms = renderToStaticMarkup(<TermsPage />);
     expect(terms).toContain('href="/privacy#marketing"');
     expect(terms).toContain("only with your express written");
@@ -176,16 +200,14 @@ describe("the home page's About and FAQ", () => {
     expect(h).toContain("so you can reach your fitness goals as efficiently and sustainably as possible.");
     // One h1 on the page.
     expect(h.match(/<h1/g)).toHaveLength(1);
-    // The first screen's label and the photo caption; no section numbers or figure label are left.
-    expect(h).toContain("<span>Contest prep and fitness coaching</span>");
-    expect(h).toContain('<p class="ph-cap">Maddox Johnson, Natural Pro Bodybuilder</p>');
-    expect(h).toContain("I coach natural physique competitors through prep");
+    // The first screen's label names the coach; the photo caption, the intro, section numbers and figure label are gone.
+    expect(h).toContain('<p class="lbl"><span>Maddox Johnson, <span class="whitespace-nowrap">Natural Pro Bodybuilder</span></span></p>');
+    expect(h.match(/Natural Pro Bodybuilder/g)).toHaveLength(1);
     expect(h).toContain('<p class="cred">Every program is tailored to your needs.</p>');
     expect(h).toContain("<span>FAQ</span>");
-    for (const gone of ["Fig. 1", ">02<", ">04<", "<span>About</span>", "<span>Questions</span>", "On stage, second from left"]) {
+    for (const gone of ["Fig. 1", ">02<", ">04<", "<span>About</span>", "<span>Questions</span>", "On stage, second from left", "ph-cap", "Contest prep and fitness coaching", "I coach natural physique"]) {
       expect(h, gone).not.toContain(gone);
     }
-    expect(h.match(/<p class="ph-cap">/g)).toHaveLength(1);
     // About sits between How it works and Pricing, the FAQ after Pricing.
     const at = (s: string) => h.indexOf(s);
     expect(at('id="how-it-works"')).toBeLessThan(at('id="about"'));
@@ -295,18 +317,18 @@ describe("the home page's method", () => {
     );
     // Strips on Nutrition and Adjust only; the targets are the Nutrition slip's Day targets line.
     expect(strips).toEqual([
-      ["63", "88", "17", "761"],
-      ["61", "59", "12", "590"],
+      ["62", "88", "17", "753"],
+      ["59", "59", "12", "582"],
     ]);
     // The strips' digits may count, so screen readers get the final numbers as text.
     const spoken = [...chapters.matchAll(/<div class="o-st">.*?<p class="sr-only">([^<]*)<\/p><\/div>/g)].map((m) => m[1]);
-    expect(spoken).toEqual(["63 g protein, 88 g carbs, 17 g fat, 761 kcal", "61 g protein, 59 g carbs, 12 g fat, 590 kcal"]);
+    expect(spoken).toEqual(["62 g protein, 88 g carbs, 17 g fat, 753 kcal", "59 g protein, 59 g carbs, 12 g fat, 582 kcal"]);
     expect(chapters).toContain(
       '<p class="o-tg"><span>Day targets</span><b aria-hidden="true">210 P · 300 C · 70 F · 2,670 kcal</b><span class="sr-only">: 210 g protein, 300 g carbs, 70 g fat, 2,670 kcal</span></p>',
     );
-    expect(chapters).toContain('<span class="pcf" aria-hidden="true">P <b>56</b> · C <b>0</b> · F <b>6</b></span>');
+    expect(chapters).toContain('<span class="pcf" aria-hidden="true">P <b>54</b> · C <b>0</b> · F <b>6</b></span>');
     for (const sr of [
-      ": 56 g protein, 0 g carbs, 6 g fat",
+      ": 54 g protein, 0 g carbs, 6 g fat",
       ": 7 g protein, 71 g carbs, 1 g fat",
       ": 0 g protein, 0 g carbs, 10 g fat",
       ": 1 g protein, 17 g carbs, 0 g fat",
@@ -315,7 +337,7 @@ describe("the home page's method", () => {
     }
     const pcf = [...chapters.matchAll(/<span class="pcf" aria-hidden="true">P <b>(\d+)<\/b> · C <b>(\d+)<\/b> · F <b>(\d+)<\/b><\/span>/g)].map((m) => m.slice(1));
     expect(pcf).toEqual([
-      ["56", "0", "6"],
+      ["54", "0", "6"],
       ["7", "71", "1"],
       ["0", "0", "10"],
       ["1", "17", "0"],
@@ -373,7 +395,7 @@ describe("the home page's method", () => {
     // "About your coach" sits just after the section, outside the phone hold.
     expect(method.indexOf('<p class="story-about">')).toBeGreaterThan(method.indexOf("</section>"));
     expect(held.match(/class="pl( on)?"/g)).toEqual(['class="pl on"', 'class="pl"', 'class="pl"', 'class="pl"']);
-    expect(held).toMatch(/<div class="o-st off"><p class="o-sl">Meal 2 total<\/p><p class="o-sv" aria-hidden="true"><span><b>63<\/b>.*?<b>88<\/b>.*?<b>17<\/b>.*?<b>761<\/b>/);
+    expect(held).toMatch(/<div class="o-st off"><p class="o-sl">Meal 2 total<\/p><p class="o-sv" aria-hidden="true"><span><b>62<\/b>.*?<b>88<\/b>.*?<b>17<\/b>.*?<b>753<\/b>/);
     expect(held.match(/class="o-st/g)).toHaveLength(1);
     expect(held.match(/class="stamp/g)).toHaveLength(1);
     expect(method).toMatch(/<svg class="bw-ar"[^>]*aria-hidden="true"/);

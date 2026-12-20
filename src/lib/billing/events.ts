@@ -1,10 +1,11 @@
-import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, ne, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, getTableColumns, inArray, isNotNull, ne, not, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import { applications, auditLog, checkouts, clients, payments, stripeEvents, subscriptions } from "../../db/schema";
 import { type Db, rowsOf } from "../../db/types";
 import { lockEmail, makeClientFromApplication } from "../applications/convert";
 import { localDate } from "../checkins/schedule";
 import { intakeNeededFor } from "../intake/submit";
+import { renewingPlans } from "./renewing";
 import { deleteUnpaidCheckout, OFFER_SUCCESS_PATH, OPEN_CHECKOUT_TTL_MS, PENDING_CHECKOUT_TTL_MS, siteOrigin } from "./checkout";
 
 export type EventOutcome =
@@ -69,7 +70,7 @@ export function firstPaidThrough(session: Stripe.Checkout.Session, plan: "monthl
 /**
  * Handles one verified Stripe event in one transaction. It starts by recording the event id, so a repeated delivery
  * (or two at once) changes nothing. Event types we do not act on are recorded and ignored. A thrown error rolls
- * everything back, and the route answers 500 so Stripe retries. Dates (paid-at, paid-through, today) come from the
+ * everything back, and the route answers with an error so Stripe retries. Dates (paid-at, paid-through, today) come from the
  * event's own time, so a retry hours later counts the same; `now` is only when this ran (the payment's recorded-at).
  * A paid session whose checkout is gone (LostCheckoutError) rolls back the same way, is recorded after that by
  * recordLostCheckout, and answers "lost", which the route acknowledges with a 200: retrying cannot bring the row back,
@@ -354,6 +355,17 @@ async function sessionPaid(tx: Db, stripe: StripeCalls, session: Stripe.Checkout
     }
   }
 
+  // Read before this payment is recorded: another plan Stripe is still charging for. The coach is told (the audit row
+  // below, read by src/lib/alerts/collect.ts) and decides which to cancel or refund; the payment is recorded as usual.
+  // An archived client with the same email is not this client (a new one was made above), but the person still pays for
+  // its plan, so it counts too, marked apart: this client's Billing panel does not list it.
+  const renews = async (id: string) => (await renewingPlans(tx, id)).some((p) => p.subscription !== subscription);
+  let alsoRenewing: true | "archived" | null = existing && (await renews(clientId)) ? true : null;
+  if (!alsoRenewing) {
+    const archived = await tx.select({ id: clients.id }).from(clients).where(and(sameEmail, eq(clients.status, "archived")));
+    for (const a of archived) if (await renews(a.id)) alsoRenewing = "archived";
+  }
+
   // A new upfront block bought while time is still paid for starts where that time ends.
   const today = localDate(paidAt, timezone);
   // Without a period end, a delayed monthly payment counts its month from when the session was made (within 24 hours
@@ -399,7 +411,7 @@ async function sessionPaid(tx: Db, stripe: StripeCalls, session: Stripe.Checkout
     action: "checkout.paid",
     entity: "checkout",
     entityId: checkout.id,
-    meta: { clientId, plan: checkout.plan, months: checkout.months, amountCents, currency, paidThrough },
+    meta: { clientId, plan: checkout.plan, months: checkout.months, amountCents, currency, paidThrough, ...(alsoRenewing ? { alsoRenewing } : {}) },
   });
   // A bank payer can send the intake while the payment settles (src/lib/intake/submit.ts locks this checkout row too,
   // so it ran before this). Its client is linked now, and the check-in day it asked for seeds a first schedule, through
@@ -476,7 +488,7 @@ async function ofDeletedPerson(tx: Db, subscription: string | null): Promise<boo
   return (row?.all ?? 0) > 0 && row.linked === 0;
 }
 
-/** Thrown for an event that must wait for its checkout to be recorded; the route answers 500 and Stripe retries. */
+/** Thrown for an event that must wait for its checkout to be recorded; the route answers 409 (500 once it has waited long) and Stripe retries. */
 export class CheckoutNotRecordedError extends Error {
   name = "CheckoutNotRecordedError";
   constructor() {
@@ -487,7 +499,7 @@ export class CheckoutNotRecordedError extends Error {
 /**
  * Throws when an event that matched no client names (in its subscription metadata) a checkout of ours that is still
  * open: the event arrived before that checkout's paid event was handled. The throw rolls the transaction back, event id
- * included, and the route answers 500, so Stripe delivers it again once the checkout is recorded. An open checkout made
+ * included, and the route refuses it, so Stripe delivers it again once the checkout is recorded. An open checkout made
  * more than OPEN_CHECKOUT_TTL_MS before the event counts as gone (its session has expired and the row is due for
  * deletion). A waitlist entry with an offer session stored on it is open in the same way, and it and a pending one that
  * started on the waitlist are timed from when that session was made, not from when the entry joined. A pending checkout (a delayed payment settling) makes an invoice event (`waitWhilePending`) throw too: the
@@ -516,12 +528,18 @@ async function awaitCheckout(tx: Db, metadata: Stripe.Metadata | null | undefine
   }
 }
 
-/** The client's current subscription: the one its latest payment (by paid-at) belongs to; null for upfront or none. */
+/**
+ * The client's current subscription, the one the lapsed flag belongs to: that of their latest payment (by paid-at),
+ * skipping one-offs linked from Stripe, as currentPayments in ./summary does; null when that payment is upfront or
+ * there is none. Unlike currentPayments it doesn't ask whether the subscription still runs: the flag paths must still
+ * see it to clear the flag when it is paid, cancelled or ends, and an ended one can't become past due again (see
+ * applySubscription), so a failure on it never sets the flag.
+ */
 export async function currentSubscription(tx: Db, clientId: string): Promise<string | null> {
   const [p] = await tx
     .select({ subscription: payments.stripeSubscriptionId })
     .from(payments)
-    .where(eq(payments.clientId, clientId))
+    .where(and(eq(payments.clientId, clientId), not(and(eq(payments.kind, "upfront"), eq(payments.source, "linked"))!)))
     .orderBy(desc(payments.paidAt), desc(payments.recordedAt))
     .limit(1);
   return p?.subscription ?? null;

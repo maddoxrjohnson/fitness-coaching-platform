@@ -14,7 +14,7 @@ vi.mock("@/lib/auth", () => ({ requireCoach: () => requireCoach() }));
 const revalidatePath = vi.fn();
 vi.mock("next/cache", () => ({ revalidatePath: (...a: unknown[]) => revalidatePath(...a) }));
 
-const { deleteQuestionAction, setQuestionAnsweredAction } = await import("./question-actions");
+const { deleteQuestionAction, deleteQuestionsAction, setQuestionAnsweredAction } = await import("./question-actions");
 
 function form(fields: Record<string, string>): FormData {
   const f = new FormData();
@@ -86,10 +86,41 @@ describe("question actions", () => {
     const id = await question();
     expect(await deleteQuestionAction({ status: "idle" }, form({ id, confirmName: "Riley" }))).toEqual({
       status: "error",
-      message: "Type the asker's name exactly as shown to confirm.",
+      message: "Type the asker's name exactly as shown, or the word delete, to confirm.",
     });
     expect(await deleteQuestionAction({ status: "idle" }, form({ id, confirmName: "riley test" }))).toEqual({ status: "saved", message: "Deleted." });
     expect(await answeredAt()).toEqual([]);
     expect((await db.select({ action: schema.auditLog.action, meta: schema.auditLog.meta }).from(schema.auditLog))).toEqual([{ action: "question.delete", meta: null }]);
+  });
+
+  it("delete a question with the word delete, as its name may be one nobody can type", async () => {
+    const id = await question();
+    expect(await deleteQuestionAction({ status: "idle" }, form({ id, confirmName: " " }))).toMatchObject({ status: "error" });
+    expect(await deleteQuestionAction({ status: "idle" }, form({ id, confirmName: "Delete" }))).toEqual({ status: "saved", message: "Deleted." });
+    expect(await answeredAt()).toEqual([]);
+  });
+
+  it("delete several questions only once the word delete is typed, refreshing the page and the nav count", async () => {
+    const several = (ids: string[], confirm: string) => {
+      const f = form({ confirm });
+      for (const id of ids) f.append("id", id);
+      return deleteQuestionsAction({ status: "idle" }, f);
+    };
+    const ids = [await question(), await question(), await question()];
+    vi.stubEnv("DATABASE_URL", "");
+    expect(await several(ids, "delete")).toEqual({ status: "error", message: "Questions cannot be deleted in the shared demo." });
+    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+    requireCoach.mockRejectedValueOnce(signedOut());
+    await expect(several(ids, "delete")).rejects.toThrow("signed out");
+    expect(await several([ids[0], "x'; drop"], "delete")).toEqual({ status: "error", message: "Those questions no longer exist." });
+    expect(getDb).not.toHaveBeenCalled();
+    expect(await several(ids.slice(0, 2), "Riley Test")).toEqual({ status: "error", message: "Type the word delete to confirm." });
+    expect(await several([], "delete")).toEqual({ status: "error", message: "Tick the questions to delete." });
+    expect(await answeredAt()).toHaveLength(3);
+    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(await several(ids.slice(0, 2), "delete")).toEqual({ status: "saved", message: "Deleted 2 questions." });
+    expect(await several(ids.slice(1), "delete")).toEqual({ status: "saved", message: "Deleted 1 question." });
+    expect(await answeredAt()).toEqual([]);
+    expect(revalidatePath.mock.calls.slice(0, 2)).toEqual([["/app/questions"], ["/app", "layout"]]);
   });
 });

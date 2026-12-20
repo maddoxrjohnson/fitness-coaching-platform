@@ -89,6 +89,9 @@ const nextConfig: NextConfig = {
     // the new commit added (the HTML was new, globals.css's new rules were missing). Builds are slower
     // but always fresh; scripts/check-site.sh checks the live stylesheet.
     turbopackFileSystemCacheForBuild: false,
+    // Off: "next dev" would write upgrade reminders into the repo's agent instructions for every coding agent to follow.
+    // Dependabot's alerts cover security releases, and the private notes alone say what to do next.
+    agentUpgrade: false,
   },
   // Dev request logs print the full URL: a photo's URL holds its hash, and an intake link or an offer's pay link its
   // one-time token.

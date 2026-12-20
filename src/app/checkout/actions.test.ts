@@ -16,15 +16,26 @@ let ip = "192.0.2.1";
 let ipCount = 0;
 vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "localhost:3000", "x-real-ip": ip }) }));
 vi.mock("next/navigation", () => ({ redirect: (url: string) => redirect(url) }));
+const expire = vi.fn<(id: string) => Promise<void>>(async () => {});
 const configured = vi.fn(() => true);
 vi.mock("@/lib/billing/stripe", () => ({
   stripeConfigured: () => configured(),
   getStripe: () => ({ checkout: { sessions: { create } } }),
+  expireSession: (id: string) => expire(id),
 }));
 
 const HUMAN = { isHuman: true, isBot: false, isVerifiedBot: false, bypassed: false };
 const checkBotId = vi.fn(async () => HUMAN);
 vi.mock("botid/server", () => ({ checkBotId: () => checkBotId() }));
+
+// Work left for after the response (reportSiteFailure), run by `reported`.
+const afterQueue: (() => unknown)[] = [];
+vi.mock("next/server", () => ({ after: (fn: () => unknown) => void afterQueue.push(fn) }));
+/** Runs what was left for after the response, then the site failures on record. */
+async function reported() {
+  for (const fn of afterQueue.splice(0)) await fn();
+  return (await db.select().from(schema.auditLog)).filter((a) => a.action === "site.failed").map((a) => a.meta);
+}
 
 const { startCheckoutAction } = await import("./actions");
 const { saveMaxClients } = await import("@/lib/site/capacity-store");
@@ -44,6 +55,9 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  afterQueue.length = 0;
+  await db.delete(schema.stripeEvents);
+  await db.delete(schema.auditLog);
   create.mockClear();
   redirect.mockClear();
   configured.mockReturnValue(true);
@@ -71,6 +85,16 @@ describe("startCheckoutAction", () => {
     expect(await db.select().from(schema.checkouts)).toEqual([expect.objectContaining({ amountCents: 37500, stripeSessionId: "cs_test_action" })]);
   });
 
+  it("closes the Stripe page the same email opened before", async () => {
+    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+    vi.stubEnv("SITE_URL", "");
+    await expect(startCheckoutAction({ status: "idle" }, form())).rejects.toThrow("redirect:");
+    expire.mockClear();
+    create.mockResolvedValueOnce({ id: "cs_test_second", url: "https://checkout.stripe.example/c/pay/cs_test_second" });
+    await expect(startCheckoutAction({ status: "idle" }, form())).rejects.toThrow("redirect:https://checkout.stripe.example/c/pay/cs_test_second");
+    expect(expire.mock.calls).toEqual([["cs_test_action"]]);
+  });
+
   it("refuses a bot that fills the hidden field, and a plan not on offer", async () => {
     vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
     expect(await startCheckoutAction({ status: "idle" }, form({ company_url_2: "x" }))).toMatchObject({ status: "error" });
@@ -87,6 +111,7 @@ describe("startCheckoutAction", () => {
       const log = vi.spyOn(console, "error").mockImplementation(() => {});
       expect(await startCheckoutAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
       expect(log).not.toHaveBeenCalled();
+      expect(await reported()).toEqual([{ what: "checkout", error: "NotConfiguredError" }]);
       expect(create).not.toHaveBeenCalled();
       log.mockRestore();
     });
@@ -104,14 +129,35 @@ describe("startCheckoutAction", () => {
     it("when Stripe throws, logging only the error's name and code", async () => {
       vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
       vi.stubEnv("SITE_URL", "");
-      create.mockRejectedValueOnce(Object.assign(new TypeError("Invalid email: avery@example.com"), { code: "email_invalid" }));
+      create.mockRejectedValueOnce(Object.assign(new TypeError("Bad request for avery@example.com"), { code: "api_key_expired" }));
       const log = vi.spyOn(console, "error").mockImplementation(() => {});
       expect(await startCheckoutAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
       expect(log).toHaveBeenCalledTimes(1);
-      expect(log.mock.calls[0]).toEqual(["checkout failed", { error: "TypeError", code: "email_invalid" }]);
+      expect(log.mock.calls[0]).toEqual(["checkout failed", { error: "TypeError", code: "api_key_expired" }]);
+      expect(await reported()).toEqual([{ what: "checkout", error: "TypeError", code: "api_key_expired" }]);
       expect(redirect).not.toHaveBeenCalled();
       log.mockRestore();
     });
+
+    it("when Stripe gives no payment page", async () => {
+      vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+      vi.stubEnv("SITE_URL", "");
+      create.mockResolvedValueOnce({ id: "cs_test_no_url", url: null } as never);
+      expect(await startCheckoutAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
+      expect(await reported()).toEqual([{ what: "checkout", error: "NoPaymentPageError" }]);
+    });
+  });
+
+  it("asks for another email when Stripe refuses it, without counting that as a failure", async () => {
+    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+    vi.stubEnv("SITE_URL", "");
+    create.mockRejectedValueOnce(Object.assign(new Error("Invalid email address"), { code: "email_invalid" }));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await startCheckoutAction({ status: "idle" }, form())).toEqual({ status: "error", message: "Fix the highlighted fields.", errors: { email: "Enter a valid email address." } });
+    expect(log).not.toHaveBeenCalled();
+    expect(await db.select().from(schema.checkouts)).toHaveLength(0);
+    expect(await reported()).toEqual([]);
+    log.mockRestore();
   });
 
   describe("BotID", () => {
@@ -144,6 +190,7 @@ describe("startCheckoutAction", () => {
       const log = vi.spyOn(console, "error").mockImplementation(() => {});
       expect(await startCheckoutAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
       expect(log.mock.calls).toEqual([["checkout bot check failed", { error: "Error" }]]);
+      expect(await reported()).toEqual([{ what: "checkout", error: "Error" }]);
       expect(create).not.toHaveBeenCalled();
       expect(await db.select().from(schema.checkouts)).toHaveLength(0);
       log.mockRestore();
@@ -171,32 +218,32 @@ describe("startCheckoutAction", () => {
     });
     afterEach(() => warn.mockRestore());
 
-    it("counts posts the bot check refuses: the 11th from one address is refused before the check", async () => {
+    it("counts posts the bot check refuses: the 31st from one address is refused before the check", async () => {
       checkBotId.mockResolvedValue(BOT);
-      for (let i = 0; i < 10; i++) expect(await startCheckoutAction({ status: "idle" }, form())).toMatchObject({ message: expect.stringMatching(/^Payments/) });
+      for (let i = 0; i < 30; i++) expect(await startCheckoutAction({ status: "idle" }, form())).toMatchObject({ message: expect.stringMatching(/^Payments/) });
       expect(await startCheckoutAction({ status: "idle" }, form())).toEqual(TOO_MANY);
-      expect(checkBotId).toHaveBeenCalledTimes(10);
+      expect(checkBotId).toHaveBeenCalledTimes(30);
     });
 
-    it("lets no more than 10 of a burst of concurrent posts from one address reach Stripe", async () => {
+    it("lets no more than 30 of a burst of concurrent posts from one address reach Stripe", async () => {
       // Each session needs its own id: checkouts keep one per row.
       let n = 0;
       create.mockImplementation(async () => ({ id: `cs_test_burst_${++n}`, url: `https://checkout.stripe.example/c/pay/cs_test_burst_${n}` }));
       let results: PromiseSettledResult<unknown>[];
       try {
-        results = await Promise.allSettled(Array.from({ length: 15 }, () => startCheckoutAction({ status: "idle" }, form())));
+        results = await Promise.allSettled(Array.from({ length: 35 }, () => startCheckoutAction({ status: "idle" }, form())));
       } finally {
         create.mockImplementation(async () => ({ id: "cs_test_action", url: "https://checkout.stripe.example/c/pay/cs_test_action" }));
       }
-      expect(create).toHaveBeenCalledTimes(10);
-      expect(results.filter((r) => r.status === "rejected")).toHaveLength(10); // the redirects to Stripe
+      expect(create).toHaveBeenCalledTimes(30);
+      expect(results.filter((r) => r.status === "rejected")).toHaveLength(30); // the redirects to Stripe
       expect(results.filter((r) => r.status === "fulfilled").map((r) => (r as PromiseFulfilledResult<unknown>).value)).toEqual(Array(5).fill(TOO_MANY));
     });
 
     it("counts an IPv6 address as its /64", async () => {
       checkBotId.mockResolvedValue(BOT);
       ip = "2001:db8:1:2::a";
-      for (let i = 0; i < 10; i++) await startCheckoutAction({ status: "idle" }, form());
+      for (let i = 0; i < 30; i++) await startCheckoutAction({ status: "idle" }, form());
       ip = "2001:db8:1:2:ffff::b";
       expect(await startCheckoutAction({ status: "idle" }, form())).toEqual(TOO_MANY);
       ip = "2001:db8:1:3::a";
@@ -204,16 +251,16 @@ describe("startCheckoutAction", () => {
     });
 
     it("never blocks a fresh address, however many others are locked", async () => {
-      // More than the old overall caps (300 sent on, 2000 invalid an hour): 31 addresses each locked by 10 posts the
-      // bot check refuses, and 60 more each locked by 40 invalid tries.
+      // More than the old overall caps (300 sent on, 2000 invalid an hour): 31 addresses each locked by 30 posts the
+      // bot check refuses, and 60 more each locked by 120 invalid tries.
       checkBotId.mockResolvedValue(BOT);
       for (let i = 0; i < 31; i++) {
         ip = `198.51.100.${i}`;
-        for (let j = 0; j < 10; j++) await startCheckoutAction({ status: "idle" }, form());
+        for (let j = 0; j < 30; j++) await startCheckoutAction({ status: "idle" }, form());
       }
       for (let i = 0; i < 60; i++) {
         ip = `203.0.113.${i}`;
-        for (let j = 0; j < 40; j++) await startCheckoutAction({ status: "idle" }, form({ months: "5" }));
+        for (let j = 0; j < 120; j++) await startCheckoutAction({ status: "idle" }, form({ months: "5" }));
       }
       expect(await startCheckoutAction({ status: "idle" }, form({ months: "5" }))).toEqual(TOO_MANY);
       checkBotId.mockResolvedValue(HUMAN);

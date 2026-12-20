@@ -4,6 +4,7 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { connection } from "next/server";
 import CheckoutForm from "@/components/checkout/CheckoutForm";
+import FormLoading from "@/components/site/FormLoading";
 import SiteFooter from "@/components/site/SiteFooter";
 import { getDb } from "@/db/client";
 import { choosePlan } from "@/lib/billing/checkout";
@@ -11,6 +12,7 @@ import { isDemo } from "@/lib/demo";
 import { readSiteFull } from "@/lib/site/capacity-store";
 import { PRICING, formatPrice } from "@/lib/site/pricing";
 import { getPricing } from "@/lib/site/pricing-store";
+import { zoneGroups } from "@/lib/site/time-zones";
 import { startCheckoutAction } from "./actions";
 
 export const metadata: Metadata = {
@@ -65,7 +67,7 @@ async function Checkout({ searchParams }: { searchParams: PageProps<"/checkout">
               : `${perMonth} a month for ${choice.months} months, charged once today.`}
         </p>
       </div>
-      <CheckoutForm action={startCheckoutAction} plan={choice.plan} months={choice.months} demo={isDemo()} waitlist={full} />
+      <CheckoutForm action={startCheckoutAction} plan={choice.plan} months={choice.months} demo={isDemo()} zones={zoneGroups()} waitlist={full} />
     </>
   );
 }
@@ -80,7 +82,7 @@ export default function Page({ searchParams }: PageProps<"/checkout">) {
           </Link>
         </header>
         <section className="surface-panel sign-in-panel">
-          <Suspense fallback={<p className={muted}>Loading</p>}>
+          <Suspense fallback={<FormLoading />}>
             <Checkout searchParams={searchParams} />
           </Suspense>
         </section>

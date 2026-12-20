@@ -4,7 +4,8 @@ import type { Db } from "../../db/types";
 import { localDate } from "../checkins/schedule";
 import { ONBOARDING } from "../clients/stage-labels";
 import { type BillingInput, type BillingState, billingStateAt, endedOrCancelling } from "./state";
-import { stripeCustomerUrl } from "./stripe";
+import { renewingPlans } from "./renewing";
+import { stripeCustomerUrl, stripeSubscriptionUrl } from "./stripe";
 
 type ClientBilling = { paidThrough: string | null; billingLapsed: boolean; timezone: string };
 
@@ -18,10 +19,11 @@ type CurrentPayment = { kind: "monthly" | "upfront"; subscription: string | null
  * row is active, past due or unpaid, or cancelling on a client-local date not yet passed (with no end date, the
  * paid-through date, as billingState reads it). A subscription with no row never overrides, and neither does one an
  * upfront checkout on the site replaced (that checkout is then the latest other payment; see sessionPaid in ./events).
- * The lapsed flag and the webhook's own "current subscription" (events.ts currentSubscription) still follow the latest
- * payment; billingState doesn't read the flag, so the two meanings never show different states.
+ * The lapsed flag follows the webhook's own "current subscription" (events.ts currentSubscription), which skips linked
+ * one-offs the same way but keeps a subscription that no longer runs, so the flag can still be cleared when it ends;
+ * billingState doesn't read the flag, so the two meanings never show different states.
  */
-async function currentPayments(db: Db, rows: (ClientBilling & { id: string })[], now: Date) {
+export async function currentPayments(db: Db, rows: (ClientBilling & { id: string })[], now: Date) {
   const out = new Map<string, CurrentPayment>();
   if (rows.length === 0) return out;
   const ids = rows.map((r) => r.id);
@@ -86,6 +88,21 @@ async function statesOf(db: Db, rows: (ClientBilling & { id: string })[], now: D
   );
 }
 
+/**
+ * Whether the client has a plan that still runs: the one the Billing panel shows is paid, cancelling on a date not yet
+ * passed, or has a payment problem (Stripe has not ended it), or Stripe still renews another one behind it.
+ */
+export async function planStillRuns(db: Db, clientId: string, now: Date): Promise<boolean> {
+  const [c] = await db
+    .select({ id: clients.id, paidThrough: clients.paidThrough, billingLapsed: clients.billingLapsed, timezone: clients.timezone })
+    .from(clients)
+    .where(eq(clients.id, clientId));
+  if (!c) return false;
+  const { state } = (await statesOf(db, [c], now)).get(c.id)!;
+  if (state.kind !== "none" && state.kind !== "ended") return true;
+  return (await renewingPlans(db, clientId)).length > 0;
+}
+
 export type BillingAlertClient = { id: string; name: string };
 export type BillingAlerts = { problems: BillingAlertClient[]; endedOrCancelling: BillingAlertClient[] };
 
@@ -136,8 +153,9 @@ export type BillingPanel = {
   stripeUrl: string | null;
   /**
    * What the client pays, from their latest payment that took money (a free trial's $0 invoice says nothing about the
-   * price), on their current subscription while one runs (see currentPayments): per month for a monthly one, or the
-   * amount and the months it covers for an upfront one (months null when not recorded). Null with no such payment.
+   * price), on their current subscription while one runs (see currentPayments), else of the plan's kind (a monthly plan
+   * is never priced by a one-off, nor an upfront one by a monthly payment): per month for a monthly one, or the amount
+   * and the months it covers for an upfront one (months null when not recorded). Null with no such payment.
    */
   price: { amountCents: number; currency: string; per: "month" } | { amountCents: number; currency: string; months: number | null } | null;
   /**
@@ -145,6 +163,13 @@ export type BillingPanel = {
    * Stripe, "refresh" once either exists (a Refresh keeps the customer already linked).
    */
   stripeAction: "link" | "refresh";
+  /**
+   * Set when Stripe still renews a monthly plan other than the one shown: every plan that still renews, oldest payment
+   * first. More than one, or one behind an upfront plan, means the client pays twice. Just one, while the monthly plan
+   * shown has ended or is set to cancel, is the plan they have left (the shown one follows the latest payment, so this
+   * lasts until that plan next renews). Empty otherwise.
+   */
+  renewing: { id: string; paidOn: string; url: string | null; shown: boolean; failing: boolean }[];
 };
 
 /**
@@ -174,13 +199,28 @@ export async function getBillingPanel(db: Db, clientId: string, now: Date): Prom
     db
       .select({ kind: payments.kind, amountCents: payments.amountCents, currency: payments.currency, months: payments.months })
       .from(payments)
-      .where(and(eq(payments.clientId, clientId), gt(payments.amountCents, 0), onSubscription ? eq(payments.stripeSubscriptionId, onSubscription) : undefined))
+      .where(
+        and(
+          eq(payments.clientId, clientId),
+          gt(payments.amountCents, 0),
+          onSubscription ? eq(payments.stripeSubscriptionId, onSubscription) : undefined,
+          plan ? eq(payments.kind, plan) : undefined,
+        ),
+      )
       .orderBy(desc(payments.paidAt), desc(payments.recordedAt))
       .limit(1);
   // A monthly plan is priced by its own subscription's latest paid invoice, so a later linked one-off doesn't price it.
-  // A $0 trial invoice says nothing about the price: with no paid one on the subscription, the client's latest counts.
+  // A $0 trial invoice says nothing about the price: with no paid one on the subscription, the client's latest paid
+  // payment of the plan's kind counts (any subscription's for a monthly plan, never a one-off), else there is no price.
   let [last] = plan === "monthly" && subscription ? await lastPaid(subscription) : [];
   if (!last) [last] = await lastPaid(null);
+  const renewing = (await renewingPlans(db, clientId)).map((p) => ({
+    id: p.subscription,
+    paidOn: localDate(p.lastPaidAt, c.timezone),
+    url: stripeSubscriptionUrl(p.subscription),
+    shown: p.subscription === subscription,
+    failing: p.failing,
+  }));
   return {
     plan,
     paidThrough: c.paidThrough,
@@ -193,5 +233,6 @@ export async function getBillingPanel(db: Db, clientId: string, now: Date): Prom
         ? { amountCents: last.amountCents, currency: last.currency, per: "month" }
         : { amountCents: last.amountCents, currency: last.currency, months: last.months },
     stripeAction: c.customer || linked ? "refresh" : "link",
+    renewing: renewing.some((p) => !p.shown) ? renewing : [],
   };
 }

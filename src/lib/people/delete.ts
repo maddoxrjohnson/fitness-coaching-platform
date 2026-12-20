@@ -64,7 +64,7 @@ const GONE = "That client no longer exists.";
 const DEMO = "Nobody can be deleted in the shared demo.";
 const LIVE_PLAN = "This person has a monthly plan that has not ended. Cancel it in Stripe first, then delete them.";
 const PENDING = "A bank payment from this person is still settling. Wait for Stripe to say it was paid or failed.";
-const STARTED = "This person started a checkout in the last 2 days and may still be paying. Try again once 2 days have passed.";
+const STARTED = "This person started a checkout in the last 2 days and may still be paying. Try again in an hour. If this still shows then, try again once 2 days have passed.";
 
 /** Unlinked rows with this email, or none when there is no email. */
 const sameEmail = (column: typeof applications.email | typeof checkouts.email, email: string | null) =>
@@ -231,7 +231,8 @@ function namesClient(review: unknown, clientId: string, names: (string | null)[]
  * no other message refers to are deleted. The audit row holds the client id and the counts only.
  *
  * Refused in the demo, while a monthly plan may still charge them, while a bank payment is settling, while a checkout
- * they started may still be paid (an open one younger than its session's life), or when `confirmName` is not their
+ * they started may still be paid (an open one under 48 hours old: normally Stripe's
+ * expiry event deletes it within the hour, and this covers a lost one), or when `confirmName` is not their
  * name. Locks in the order the webhook and convert use (checkout and application rows, the email lock, the client row),
  * so a payment or conversion at the same moment either lands first and is refused or found here, or waits and then
  * finds nobody. Only the rows locked here are deleted.

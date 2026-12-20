@@ -29,3 +29,9 @@ export function canonicalZone(zone: string): string | null {
     return null;
   }
 }
+
+/** Control characters other than newline and tab (NUL among them, which Postgres refuses): nothing typed needs them. */
+export const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/g;
+
+/** A form field as text, line breaks as \n, without control characters or outer spaces; anything else is empty. */
+export const fieldText = (raw: unknown): string => (typeof raw === "string" ? raw.replace(/\r\n?/g, "\n").replace(CONTROL, "").trim() : "");

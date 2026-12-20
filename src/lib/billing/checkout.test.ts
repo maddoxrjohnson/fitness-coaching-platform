@@ -1,12 +1,12 @@
 import { drizzle } from "drizzle-orm/pglite";
-import { beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../../db/schema";
 import { applyMigrations } from "../../db/migrate-sql";
 import { testPg } from "../../db/test-pg";
 import { hashIntakeToken } from "../intake/token";
 import { PRICING, type Pricing } from "../site/pricing";
 import { savePricing } from "../site/pricing-store";
-import { type CheckoutInput, type CreateSession, choosePlan, countUnpaidCheckouts, hasCents, OPEN_CHECKOUT_TTL_MS, PENDING_CHECKOUT_TTL_MS, purgeUnpaidCheckouts, sessionParams, siteOrigin, startCheckout, validateCheckout } from "./checkout";
+import { type CheckoutInput, type CreateSession, choosePlan, countUnpaidCheckouts, hasCents, offerSessionParams, OPEN_CHECKOUT_TTL_MS, PENDING_CHECKOUT_TTL_MS, purgeUnpaidCheckouts, sessionParams, siteOrigin, startCheckout, validateCheckout } from "./checkout";
 
 // Fictional payers only: example.com addresses and 555 numbers.
 const FORM = { name: "  Avery   Test ", email: "Avery@Example.com", phone: "(555) 555-0100", timezone: "america/chicago", agree: "on", plan: "monthly", months: "1" };
@@ -47,6 +47,12 @@ describe("validateCheckout", () => {
     });
   });
 
+  it("drops control characters, which the database refuses", () => {
+    const r = validateCheckout({ ...FORM, name: "Avery\u0000 Test\u0007", phone: "(555) 555-0100\u0000" }, PRICING);
+    expect(r.ok && [r.value.name, r.value.phone]).toEqual(["Avery Test", "(555) 555-0100"]);
+    expect(validateCheckout({ ...FORM, name: "\u0000" }, PRICING)).toMatchObject({ ok: false, errors: { name: "Enter your name." } });
+  });
+
   it("ignores any price the form sends", () => {
     const r = validateCheckout({ ...FORM, amountCents: "1", price: "1" }, PRICING);
     expect(r.ok && r.value.amountCents).toBe(15000);
@@ -82,38 +88,44 @@ const input = (over: Partial<CheckoutInput> = {}): CheckoutInput => ({
 
 // A made-up intake link token (32 bytes, base64url).
 const TOKEN = "A".repeat(43);
+const NOW = new Date("2026-12-18T12:00:00.900Z");
 
 describe("sessionParams", () => {
   it("makes monthly a subscription with a monthly recurring price", () => {
-    expect(sessionParams("chk-1", input(), "https://site.example", TOKEN)).toEqual({
+    expect(sessionParams("chk-1", input(), "https://site.example", TOKEN, NOW)).toEqual({
       mode: "subscription",
       customer_email: "avery@example.com",
       client_reference_id: "chk-1",
       allow_promotion_codes: true,
       success_url: `https://site.example/intake?t=${TOKEN}`,
       cancel_url: "https://site.example/#pricing",
+      expires_at: Date.parse("2026-12-18T12:35:00Z") / 1000,
       subscription_data: { metadata: { checkoutId: "chk-1" } },
       line_items: [{ quantity: 1, price_data: { currency: "usd", unit_amount: 15000, recurring: { interval: "month" }, product_data: { name: "Coaching, month to month" } } }],
     });
   });
 
+  it("leaves a waitlist offer's session Stripe's own 24 hours, as it holds its spot", () => {
+    expect(offerSessionParams("chk-1", input(), "https://site.example", TOKEN)).not.toHaveProperty("expires_at");
+  });
+
   it("makes upfront one payment for the block, with a Stripe customer", () => {
-    const p = sessionParams("chk-2", input({ plan: "upfront", months: 6, amountCents: 75000, perMonthCents: 12500 }), "https://site.example", TOKEN);
+    const p = sessionParams("chk-2", input({ plan: "upfront", months: 6, amountCents: 75000, perMonthCents: 12500 }), "https://site.example", TOKEN, NOW);
     expect(p).toMatchObject({ mode: "payment", customer_creation: "always", client_reference_id: "chk-2", allow_promotion_codes: true });
     expect(p.line_items).toEqual([{ quantity: 1, price_data: { currency: "usd", unit_amount: 75000, product_data: { name: "Coaching, 6 months paid upfront" } } }]);
     expect(p).not.toHaveProperty("line_items.0.price_data.recurring");
   });
 
   it("lists no payment methods, so the ones turned on in the Stripe Dashboard apply", () => {
-    for (const p of [sessionParams("chk-1", input(), "https://site.example", TOKEN), sessionParams("chk-2", input({ plan: "upfront", months: 3, amountCents: 37500 }), "https://site.example", TOKEN)]) {
+    for (const p of [sessionParams("chk-1", input(), "https://site.example", TOKEN, NOW), sessionParams("chk-2", input({ plan: "upfront", months: 3, amountCents: 37500 }), "https://site.example", TOKEN, NOW)]) {
       expect(p).not.toHaveProperty("allowed_payment_method_types");
       expect(p).not.toHaveProperty("payment_method_types");
     }
   });
 
   it("never passes an existing customer, so a payer cannot see someone else's saved cards", () => {
-    expect(sessionParams("chk-1", input(), "https://site.example", TOKEN)).not.toHaveProperty("customer");
-    expect(sessionParams("chk-2", input({ plan: "upfront", months: 3, amountCents: 37500 }), "https://site.example", TOKEN)).not.toHaveProperty("customer");
+    expect(sessionParams("chk-1", input(), "https://site.example", TOKEN, NOW)).not.toHaveProperty("customer");
+    expect(sessionParams("chk-2", input({ plan: "upfront", months: 3, amountCents: 37500 }), "https://site.example", TOKEN, NOW)).not.toHaveProperty("customer");
   });
 });
 
@@ -141,6 +153,7 @@ describe("siteOrigin", () => {
 
 describe("startCheckout", () => {
   let db: ReturnType<typeof drizzle<typeof schema>>;
+  const noExpire = async () => {};
 
   beforeAll(async () => {
     const pg = testPg();
@@ -159,7 +172,7 @@ describe("startCheckout", () => {
       calls.push([params, options]);
       return { id: "cs_test_fake", url: "https://checkout.stripe.example/c/pay/cs_test_fake" };
     };
-    const r = await startCheckout(db, input(), "https://site.example", fake);
+    const r = await startCheckout(db, input(), "https://site.example", fake, noExpire, NOW);
     expect(r).toEqual({ ok: true, url: "https://checkout.stripe.example/c/pay/cs_test_fake" });
     const [row] = await db.select().from(schema.checkouts);
     expect(row).toMatchObject({ email: "avery@example.com", plan: "monthly", months: 1, amountCents: 15000, currency: "USD", status: "open", stripeSessionId: "cs_test_fake" });
@@ -167,7 +180,7 @@ describe("startCheckout", () => {
     // Stripe returns the payer to their intake link; only the token's hash is kept.
     const token = new URL(String(calls[0][0].success_url)).searchParams.get("t");
     expect(row.intakeTokenHash).toBe(hashIntakeToken(token));
-    expect(calls[0][0]).toEqual(sessionParams(row.id, input(), "https://site.example", token ?? ""));
+    expect(calls[0][0]).toEqual(sessionParams(row.id, input(), "https://site.example", token ?? "", NOW));
     expect(calls[0][1]).toEqual({ idempotencyKey: `checkout-${row.id}` });
   });
 
@@ -181,18 +194,18 @@ describe("startCheckout", () => {
     await startCheckout(db, checked.value, "https://site.example", async (params) => {
       sent = params.line_items?.[0].price_data?.unit_amount;
       return { id: "cs_test_saved", url: "https://checkout.stripe.example/x" };
-    });
+    }, noExpire);
     expect(sent).toBe(160 * 8 * 100);
   });
 
   it("deletes the row when Stripe gives no page", async () => {
-    expect(await startCheckout(db, input(), "https://site.example", async () => ({ id: "cs_x", url: null }))).toEqual({ ok: false });
+    expect(await startCheckout(db, input(), "https://site.example", async () => ({ id: "cs_x", url: null }), noExpire)).toEqual({ ok: false });
     expect(await db.select().from(schema.checkouts)).toHaveLength(0);
   });
 
   it("deletes the row and passes the error on when Stripe throws", async () => {
     const boom = new Error("stripe down");
-    await expect(startCheckout(db, input(), "https://site.example", async () => { throw boom; })).rejects.toBe(boom);
+    await expect(startCheckout(db, input(), "https://site.example", async () => { throw boom; }, noExpire)).rejects.toBe(boom);
     expect(await db.select().from(schema.checkouts)).toHaveLength(0);
   });
 
@@ -203,7 +216,7 @@ describe("startCheckout", () => {
     const [stale] = await db.insert(schema.checkouts).values({ ...values, createdAt: hoursAgo(49) }).returning();
     const [recent] = await db.insert(schema.checkouts).values({ ...values, createdAt: hoursAgo(47), stripeSessionId: "cs_recent" }).returning();
     const [paid] = await db.insert(schema.checkouts).values({ ...values, createdAt: hoursAgo(500), status: "paid", stripeSessionId: "cs_paid" }).returning();
-    await startCheckout(db, input(), "https://site.example", async () => ({ id: "cs_new", url: "https://checkout.stripe.example/x" }), now);
+    await startCheckout(db, input(), "https://site.example", async () => ({ id: "cs_new", url: "https://checkout.stripe.example/x" }), noExpire, now);
     const ids = (await db.select().from(schema.checkouts)).map((r) => r.id);
     expect(ids).toHaveLength(3);
     expect(ids).not.toContain(stale.id);
@@ -218,12 +231,53 @@ describe("startCheckout", () => {
     const [freshPending] = await db.insert(schema.checkouts).values({ ...values, createdAt: ago(29 * day), status: "pending", stripeSessionId: "cs_p1" }).returning();
     const [oldPending] = await db.insert(schema.checkouts).values({ ...values, createdAt: ago(PENDING_CHECKOUT_TTL_MS + 1000), status: "pending", stripeSessionId: "cs_p2" }).returning();
     const [oldOpen] = await db.insert(schema.checkouts).values({ ...values, createdAt: ago(3 * day) }).returning();
-    await startCheckout(db, input(), "https://site.example", async () => ({ id: "cs_new", url: "https://checkout.stripe.example/x" }), now);
+    await startCheckout(db, input(), "https://site.example", async () => ({ id: "cs_new", url: "https://checkout.stripe.example/x" }), noExpire, now);
     const ids = (await db.select().from(schema.checkouts)).map((r) => r.id);
     expect(ids).toHaveLength(2);
     expect(ids).toContain(freshPending.id);
     expect(ids).not.toContain(oldPending.id);
     expect(ids).not.toContain(oldOpen.id);
+  });
+
+  describe("closing the payment pages the same email opened before", () => {
+    const start = (id: string, expire: (id: string) => Promise<void>) =>
+      startCheckout(db, input(), "https://site.example", async () => ({ id, url: `https://checkout.stripe.example/${id}` }), expire);
+    const ago = (minutes: number) => new Date(Date.now() - minutes * 60_000);
+
+    it("closes the earlier open ones, whatever the email's capitals, and nothing else", async () => {
+      const row = (stripeSessionId: string | null, over: Partial<typeof schema.checkouts.$inferInsert> = {}) => ({ ...input(), stripeSessionId, createdAt: ago(5), ...over });
+      await db.insert(schema.checkouts).values([
+        row("cs_mine"),
+        row("cs_capitals", { email: "AVERY@example.com", createdAt: ago(9) }),
+        row(null),
+        row("cs_paid", { status: "paid" }),
+        row("cs_pending", { status: "pending" }),
+        row("cs_offer", { status: "waitlist", waitlistedAt: ago(60) }),
+        row("cs_someone_else", { email: "other@example.com" }),
+        row("cs_newer", { createdAt: new Date(Date.now() + 60_000) }),
+      ]);
+      const closed: string[] = [];
+      expect(await start("cs_new", async (id) => void closed.push(id))).toMatchObject({ ok: true });
+      expect(closed).toEqual(["cs_mine", "cs_capitals"]);
+    });
+
+    it("still opens the new page when Stripe cannot close an old one", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      await start("cs_1", noExpire);
+      const r = await start("cs_2", async () => {
+        throw new Error("stripe down for avery@example.com");
+      });
+      expect(r).toEqual({ ok: true, url: "https://checkout.stripe.example/cs_2" });
+      expect(warn.mock.calls).toEqual([["earlier checkout not closed", { failed: 1 }]]);
+      warn.mockRestore();
+    });
+
+    it("closes nothing when the new page could not be made", async () => {
+      await start("cs_1", noExpire);
+      const expire = vi.fn(noExpire);
+      await startCheckout(db, input(), "https://site.example", async () => ({ id: "cs_x", url: null }), expire);
+      expect(expire).not.toHaveBeenCalled();
+    });
   });
 
   it("purgeUnpaidCheckouts keeps rows at exactly the limit, deletes those just past it, and never touches paid ones", async () => {

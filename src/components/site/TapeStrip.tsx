@@ -5,8 +5,8 @@ import { motionOn } from "./motion";
 
 /**
  * The tape's moving strip (`aria-hidden`, since it repeats and moves; the page gives screen readers its items once)
- * and the button that stops it (WCAG 2.2.2). The strip moves only under `html.m`, and the button shows only then; it
- * also pauses while a mouse is over the strip.
+ * and the button that stops it (WCAG 2.2.2). Maddox wanted no button in view, so it shows only with keyboard focus. The
+ * strip moves only under `html.m`, and the button is there only then; a mouse over the strip pauses it too.
  */
 export default function TapeStrip({ children }: { children: ReactNode }) {
   const [paused, setPaused] = useState(false);

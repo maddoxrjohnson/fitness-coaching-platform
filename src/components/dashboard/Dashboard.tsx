@@ -71,7 +71,7 @@ export default async function Dashboard({
             </Link>
           </p>
         ) : null}
-        <ClientList clients={clients} selectedId={selectedId} q={q} />
+        <ClientList clients={clients} selectedId={selectedId} q={q} onboarding={onboarding} />
       </aside>
       <section className="dash-main">
         {notice ? (

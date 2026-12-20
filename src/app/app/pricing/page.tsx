@@ -18,8 +18,8 @@ async function Pricing() {
     <>
       <div className="dash-panel flex flex-col gap-4 p-5">
         <p className="dash-muted m-0 max-w-[60ch]">
-          These are the prices on the public website. Changing them does not touch anyone who is already coaching with you, and billing
-          is not connected yet, so any payment product must be set to match by hand.
+          Checkout charges these prices as soon as you save, except on a payment page someone already has open. The website can take up to
+          an hour to show a change. Anyone already on a monthly plan keeps the price they signed up at.
         </p>
         <PricingForm current={current} />
       </div>

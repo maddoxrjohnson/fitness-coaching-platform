@@ -6,6 +6,7 @@ import { QUESTIONS_V1 } from "@/lib/intake/questions";
 import { type IntakeLinkState, submitIntake } from "@/lib/intake/submit";
 import type { IntakeErrors } from "@/lib/intake/validate";
 import { errorFields } from "@/lib/log/error-fields";
+import { reportSiteFailure } from "@/lib/log/site-failure";
 
 export type IntakeState =
   | { status: "idle" }
@@ -15,7 +16,7 @@ export type IntakeState =
   /** `waitlisted`: it joined a waitlist entry, so the form says so instead of "Received". */
   | { status: "sent"; waitlisted?: boolean };
 
-const WAIVER_CHANGED = "The waiver changed, please read it again: reload this page to see the new text. Your answers are not saved yet.";
+const WAIVER_CHANGED = "The waiver changed, please read it again: reload this page to see the new text, then sign it. Your answers were not sent, but they should still be here after the reload.";
 const UNAVAILABLE = "Your answers could not be saved right now. Try again in a minute; nothing you typed is lost.";
 
 // A public endpoint, open only to the holder of a payer's one-time link: every check is made again in submitIntake.
@@ -39,6 +40,7 @@ export async function submitIntakeAction(_prev: IntakeState, formData: FormData)
   } catch (err) {
     // The error name and code only: messages can repeat what was typed.
     console.error("intake failed", errorFields(err));
+    reportSiteFailure("intake", err);
     return { status: "error", message: UNAVAILABLE, errors: {} };
   }
 }

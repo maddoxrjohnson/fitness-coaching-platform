@@ -9,7 +9,7 @@ import { capacityStatus, getMaxClients, saveMaxClients } from "../site/capacity-
 import { hashIntakeToken } from "../intake/token";
 import { WAIVER } from "../intake/waiver";
 import { PAYING, offerSpot } from "./offer";
-import { countNewWaitlistEntries, countWaitlistPurge, deleteWaitlistEntry, listWaitlist, markWaitlistSeen } from "./waitlist";
+import { countNewWaitlistEntries, countWaitlistPurge, deleteWaitlistEntry, listUnfinished, listWaitlist, markWaitlistSeen } from "./waitlist";
 
 // Fictional people only: example.com addresses and 555 numbers.
 const DAY = 86_400_000;
@@ -134,6 +134,38 @@ describe("the waitlist on the Questions page", () => {
     expect(await countNewWaitlistEntries(db)).toBe(3);
   });
 
+  it("lists people who never sent the intake apart from the queue, newest first, with no one else", async () => {
+    await entry("Queued Test", 2);
+    await entry("Offered Test", 5, { offeredDaysAgo: 1 });
+    const earlier = await entry("Earlier Test", 0.5, { intake: false });
+    const later = await entry("Later Test", 0.1, { intake: false });
+    // A normal checkout with no intake yet was never on the waitlist.
+    await db
+      .insert(schema.checkouts)
+      .values({ name: "Open Test", email: "open@example.com", phone: "555", timezone: "UTC", plan: "monthly", months: 1, amountCents: 100, currency: "USD", status: "open" });
+    const list = await listUnfinished(db);
+    expect(list.map((e) => e.id)).toEqual([later, earlier]);
+    expect(list[0]).toMatchObject({ name: "Later Test", email: "later@example.com", phone: "(555) 555-0100", plan: "upfront", months: 3 });
+    expect((await listWaitlist(db, new Date())).map((e) => e.name)).toEqual(["Offered Test", "Queued Test"]);
+  });
+
+  it("leaves out of the unfinished list anyone who has paid, or is paying, since a spot opened", async () => {
+    await entry("Client Test", 0.2, { intake: false });
+    await entry("Settling Test", 0.2, { intake: false });
+    await entry("Lapsed Test", 0.2, { intake: false });
+    await db.insert(schema.clients).values([
+      { displayName: "Client Test", email: "Client@example.com", timezone: "UTC", status: "paid" },
+      { displayName: "Lapsed Test", email: "lapsed@example.com", timezone: "UTC", status: "lapsed" },
+    ]);
+    const paying = { phone: "555", timezone: "UTC", plan: "monthly" as const, months: 1, amountCents: 100, currency: "USD", status: "pending" as const };
+    await db.insert(schema.checkouts).values([
+      { ...paying, name: "Settling Test", email: "Settling@example.com" },
+      // Through an offer: on the waitlist once, paying now.
+      { ...paying, name: "Offer Test", email: "offer@example.com", waitlistedAt: new Date() },
+    ]);
+    expect((await listUnfinished(db)).map((e) => e.name)).toEqual(["Lapsed Test"]);
+  });
+
   it("marks new entries seen up to the newest one the page showed, so a later one stays new, with an audit count", async () => {
     await entry("Older Test", 3);
     await entry("Shown Test", 2);
@@ -155,6 +187,13 @@ describe("the waitlist on the Questions page", () => {
     expect(await countNewWaitlistEntries(db)).toBe(1);
     expect((await db.select().from(schema.intakes)).find((i) => i.checkoutId === paid.id)?.seenAt).toBeNull();
     expect(await db.select({ action: schema.auditLog.action, meta: schema.auditLog.meta }).from(schema.auditLog)).toEqual([{ action: "waitlist.seen", meta: { count: 2 } }]);
+  });
+
+  it("deletes an entry whose name nobody can type with the word delete", async () => {
+    const id = await entry("\u200b", 2);
+    for (const typed of ["", " ", "x"]) expect(await deleteWaitlistEntry(db, id, typed)).toMatchObject({ ok: false });
+    expect(await deleteWaitlistEntry(db, id, " Delete ")).toEqual({ ok: true });
+    expect(await db.select().from(schema.checkouts)).toEqual([]);
   });
 
   it("deletes an entry and its intake once the name is typed, with an audit row holding the id only", async () => {

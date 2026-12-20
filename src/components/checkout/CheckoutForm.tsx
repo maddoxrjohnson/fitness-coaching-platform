@@ -1,9 +1,13 @@
 "use client";
 
-import { startTransition, useActionState, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { startTransition, useActionState, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { unstable_rethrow } from "next/navigation";
 import type { CheckoutState } from "@/app/checkout/actions";
+import { focusFirstError, keepInTab, openedAfresh, pick, takeKept, typedSoFar } from "@/components/form/keep-typed";
+import { canonicalZone } from "@/lib/applications/validate";
+import { SPOT_OPENED } from "@/lib/billing/checkout-text";
 import { INTAKE_DONE } from "@/lib/intake/done-text";
+import { type ZoneGroup, unlistedZone } from "@/lib/site/time-zones";
 
 type Field = { name: "name" | "email" | "phone" | "timezone"; label: string; hint?: string };
 
@@ -13,6 +17,9 @@ const FIELDS: Record<Field["name"], Field> = {
   phone: { name: "phone", label: "Phone", hint: "WhatsApp is how coaching runs, so use the number you have WhatsApp on." },
   timezone: { name: "timezone", label: "Time zone", hint: "Check-ins are due before noon in your time zone." },
 };
+
+const NAMES = ["name", "email", "phone", "timezone"] as const;
+const KEPT = "checkout-form";
 
 const noSubscribe = () => () => {};
 
@@ -53,12 +60,15 @@ export default function CheckoutForm({
   plan,
   months,
   demo,
+  zones,
   waitlist = false,
 }: {
   action: Action;
   plan: "monthly" | "upfront";
   months: number;
   demo: boolean;
+  /** The time zone menu, built on the server (zoneGroups). */
+  zones: ZoneGroup[];
   /** The spots are full: the form joins the waitlist, and says so to the action. */
   waitlist?: boolean;
 }) {
@@ -68,29 +78,46 @@ export default function CheckoutForm({
   // what was typed must survive a failed attempt.
   const [values, setValues] = useState<Values>({ name: "", email: "", phone: "", timezone: "" });
   const [agree, setAgree] = useState(false);
+  const form = useRef<HTMLFormElement>(null);
   const summary = useRef<HTMLSpanElement>(null);
   const done = useRef<HTMLParagraphElement>(null);
   const already = useRef<HTMLHeadingElement>(null);
   const handled = useRef<CheckoutState | null>(null);
   const errors = state.status === "error" ? state.errors : {};
   // False in the server render and until hydration. The button waits for it: before then onSubmit is not attached, so a
-  // submit would be the browser's own (a GET of this page with the typed details in its URL), never the action with
-  // the BotID headers it checks. A disabled default button also stops Enter from submitting.
+  // submit would be the browser's own, never the action with the BotID headers it checks. A disabled default button also
+  // stops Enter from submitting. method="post" below keeps the typed details out of the URL should a native submit still
+  // happen (an extension calling form.submit(), say); Next just renders the page again for it.
   const hydrated = useSyncExternalStore(noSubscribe, () => true, () => false);
 
-  // The browser knows the visitor's zone; they can still change it. Only fill it while it is empty.
+  // Start from what was typed before the page was ready, or before the reload a failed send asked for. The agreement is
+  // never carried over from an earlier load: it is ticked on the page that is sent.
+  useLayoutEffect(() => {
+    const typed = typedSoFar(form.current?.elements ?? []);
+    const before = { ...pick(NAMES, takeKept(KEPT)), ...pick(NAMES, typed.text) };
+    if (Object.keys(before).length) setValues((v) => ({ ...v, ...before }));
+    if (typed.ticked.agree && openedAfresh()) setAgree(true);
+  }, []);
+
+  const mustReload = state.status === "error" && (state.message === RELOAD_MESSAGE || state.message === SPOT_OPENED);
+  useEffect(() => {
+    if (mustReload) keepInTab(KEPT, values);
+  }, [mustReload, values]);
+
+  // The browser knows the visitor's zone; they can still change it. Only fill it while it is empty, and only with a zone
+  // the server takes: a browser that cannot tell may say "Etc/Unknown", and then the visitor chooses.
   useEffect(() => {
     try {
-      const detected = Intl.DateTimeFormat().resolvedOptions().timeZone;
+      const detected = canonicalZone(Intl.DateTimeFormat().resolvedOptions().timeZone) ?? "";
       setValues((v) => (v.timezone ? v : { ...v, timezone: detected }));
     } catch {}
   }, []);
 
-  // Move focus once per result: to the error summary after a failed attempt, to the note after a demo one.
+  // Move focus once per result: to the first field to fix after a failed attempt, to the note after a demo one.
   useEffect(() => {
     if (handled.current === state) return;
     handled.current = state;
-    if (state.status === "error") summary.current?.focus();
+    if (state.status === "error") focusFirstError(form.current, summary.current);
     if (state.status === "demo") done.current?.focus();
     if (state.status === "waitlisted") already.current?.focus();
   }, [state]);
@@ -123,7 +150,7 @@ export default function CheckoutForm({
     );
   }
 
-  const set = (n: Field["name"]) => (e: React.ChangeEvent<HTMLInputElement>) => setValues((v) => ({ ...v, [n]: e.target.value }));
+  const set = (n: Field["name"]) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setValues((v) => ({ ...v, [n]: e.target.value }));
 
   const label = (f: Field, control: (p: { id: string; describedBy?: string }) => React.ReactNode) => {
     const err = errors[f.name];
@@ -148,9 +175,10 @@ export default function CheckoutForm({
     );
   };
   const bad = (n: keyof typeof errors) => (errors[n] ? true : undefined);
+  const unlisted = unlistedZone(zones, values.timezone);
 
   return (
-    <form onSubmit={onSubmit} className="flex flex-col gap-6" noValidate>
+    <form ref={form} method="post" onSubmit={onSubmit} className="flex flex-col gap-6" noValidate>
       {label(FIELDS.name, (a) => (
         <input id={a.id} aria-describedby={a.describedBy} className="apply-input" name="name" value={values.name} onChange={set("name")} autoComplete="name" maxLength={80} required aria-invalid={bad("name")} />
       ))}
@@ -161,7 +189,19 @@ export default function CheckoutForm({
         <input id={a.id} aria-describedby={a.describedBy} className="apply-input" name="phone" type="tel" value={values.phone} onChange={set("phone")} autoComplete="tel" maxLength={30} required aria-invalid={bad("phone")} />
       ))}
       {label(FIELDS.timezone, (a) => (
-        <input id={a.id} aria-describedby={a.describedBy} className="apply-input" name="timezone" value={values.timezone} onChange={set("timezone")} placeholder="America/New_York" maxLength={64} required aria-invalid={bad("timezone")} />
+        <select id={a.id} aria-describedby={a.describedBy} className="apply-input" name="timezone" value={values.timezone} onChange={set("timezone")} required aria-invalid={bad("timezone")}>
+          <option value="">Choose your time zone</option>
+          {unlisted ? <option value={unlisted.value}>{unlisted.label}</option> : null}
+          {zones.map((g) => (
+            <optgroup key={g.label} label={g.label}>
+              {g.zones.map((z) => (
+                <option key={z.value} value={z.value}>
+                  {z.label}
+                </option>
+              ))}
+            </optgroup>
+          ))}
+        </select>
       ))}
 
       {/* Honeypot: hidden from people and assistive tech; bots fill it. */}
@@ -176,6 +216,7 @@ export default function CheckoutForm({
         <div className="flex items-start gap-3">
           <input
             id="agree"
+            name="agree"
             type="checkbox"
             className="mt-1 h-5 w-5 flex-none [accent-color:var(--color-primary)]"
             checked={agree}
@@ -192,7 +233,7 @@ export default function CheckoutForm({
             </a>{" "}
             and{" "}
             <a className={legalLink} href="/privacy" target="_blank" rel="noopener">
-              Privacy policy<span className="sr-only"> (opens in a new tab)</span>
+              Privacy Policy<span className="sr-only"> (opens in a new tab)</span>
             </a>
           </label>
         </div>

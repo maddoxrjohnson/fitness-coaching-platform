@@ -16,6 +16,11 @@ export type CoachStripe = {
   /** Customers whose name is exactly this one. */
   customersByName(name: string): Promise<Stripe.Customer[]>;
   retrieveCustomer(id: string): Promise<Stripe.Customer | null>;
+  /**
+   * True only when Stripe returns this customer as deleted. A customer Stripe never had (a test id under a live key, say)
+   * gives false: only a real deletion lets a linked client move to another customer.
+   */
+  customerDeleted(id: string): Promise<boolean>;
   /** Complete checkout sessions whose payer typed this email. */
   completeSessionsByEmail(email: string): Promise<Stripe.Checkout.Session[]>;
   retrieveSession(id: string): Promise<Stripe.Checkout.Session | null>;
@@ -195,7 +200,7 @@ const emailForms = (email: string) => [...new Set([email, email.toLowerCase()])]
 
 /**
  * What in Stripe may be this client's: customers with the client's email or exactly their name, the customer already
- * linked, and a pasted customer id (the coach's fallback when the search misses; the page also passes the customer the
+ * linked (skipped when Stripe no longer has it), and a pasted customer id (the coach's fallback when the search misses; the page also passes the customer the
  * coach picked here, so guest payments made under that customer's email are found too). Guest payments are paid
  * sessions with no customer, not fully refunded, whose payer typed the client's email or one of those customers'
  * emails. Each customer carries counts of what a link would record and the other client it is already linked to, if
@@ -439,6 +444,8 @@ export type LinkResult = {
   subscriptions: number;
   paidThrough: string | null;
   customerLinked: boolean;
+  /** The client's stored customer, deleted in Stripe, was replaced by the one linked here. */
+  customerReplaced: boolean;
   /** A stale failed-renewal flag was cleared: the client's current subscription is not past due or unpaid. */
   lapsedCleared: boolean;
 };
@@ -447,10 +454,12 @@ export type LinkResult = {
  * Records a link in one transaction, from a history the caller has just read from Stripe (never a plan the browser
  * sent). The client row is locked as the webhook locks it, and the plan is worked out again under that lock from the
  * client's current paid-through and payments. Refused when the customer is linked to another client (also when another
- * link of it commits first), this client already has a different customer, a payment is already recorded for another
+ * link of it commits first), this client already has a different customer (unless that stored customer is
+ * `replaceCustomerId`, which the caller has just found deleted in Stripe: then the new one replaces it), a payment is already recorded for another
  * client or a deleted person, or a one-off has no months (or months outside 1 to 48). Payments go in under the ids the
  * webhook uses (invoice id, payment intent id), with nothing done on a conflict, so a link and a webhook racing record
- * each payment once. The customer is set only when the client has none, and paid-through only moves on. Each
+ * each payment once. The customer is set only when the client has none or its deleted one is replaced (a link with no
+ * customer keeps a deleted one as it is), and paid-through only moves on. Each
  * subscription's current state is then applied as the webhook applies an event, at `readAt` (when Stripe was read),
  * after the payments exist, so whether it is the client's current subscription is judged with them; an event made
  * after that read and handled first is newer and wins. No subscription audit rows are written for it: the coach alerts
@@ -458,15 +467,23 @@ export type LinkResult = {
  */
 export async function applyLink(
   db: Db,
-  opts: { clientId: string; customerId: string | null; history: StripeHistory; months: Readonly<Record<string, number>>; now: Date; readAt: Date },
+  opts: {
+    clientId: string;
+    customerId: string | null;
+    history: StripeHistory;
+    months: Readonly<Record<string, number>>;
+    now: Date;
+    readAt: Date;
+    replaceCustomerId?: string | null;
+  },
 ): Promise<LinkResult> {
-  const { clientId, customerId, history, months, now, readAt } = opts;
+  const { clientId, customerId, history, months, now, readAt, replaceCustomerId = null } = opts;
   if (history.customerId !== customerId) throw new Error("history was read for another customer");
   for (const m of Object.values(months)) {
     if (!Number.isInteger(m) || m < 1 || m > MAX_MONTHS) throw new LinkError(`Months covered must be a whole number from 1 to ${MAX_MONTHS}.`);
   }
   try {
-    return await db.transaction((tx) => linkInTransaction(tx, clientId, customerId, history, months, now, readAt));
+    return await db.transaction((tx) => linkInTransaction(tx, clientId, customerId, history, months, now, readAt, replaceCustomerId));
   } catch (err) {
     if (isCustomerConflict(err)) throw new LinkError("That Stripe customer is already linked to another client.");
     throw err;
@@ -481,6 +498,7 @@ async function linkInTransaction(
   months: Readonly<Record<string, number>>,
   now: Date,
   readAt: Date,
+  replaceCustomerId: string | null,
 ): Promise<LinkResult> {
   const [client] = await tx
     .select({ id: clients.id, timezone: clients.timezone, paidThrough: clients.paidThrough, billingLapsed: clients.billingLapsed, customer: clients.stripeCustomerId })
@@ -488,8 +506,14 @@ async function linkInTransaction(
     .where(eq(clients.id, clientId))
     .for("update");
   if (!client) throw new LinkError("That client no longer exists.");
+  // Checked under the lock: the stored customer may have changed since the caller found it deleted (another tab linked
+  // a new one). Refused then whatever was chosen, "No customer" included, as a Refresh of a live customer refuses it.
+  if (replaceCustomerId && client.customer !== replaceCustomerId) {
+    throw new LinkError("This client's Stripe link changed meanwhile. Close this and open Refresh again.");
+  }
+  const replaceable = Boolean(replaceCustomerId);
   if (customerId) {
-    if (client.customer && client.customer !== customerId) throw new LinkError("This client is already linked to a different Stripe customer.");
+    if (client.customer && client.customer !== customerId && !replaceable) throw new LinkError("This client is already linked to a different Stripe customer.");
     const [other] = await tx
       .select({ name: clients.displayName })
       .from(clients)
@@ -527,7 +551,8 @@ async function linkInTransaction(
   }
 
   const paidThrough = plan.paidThrough && (!client.paidThrough || plan.paidThrough > client.paidThrough) ? plan.paidThrough : null;
-  const setCustomer = Boolean(customerId && !client.customer);
+  const customerReplaced = Boolean(customerId && replaceable && client.customer !== customerId);
+  const setCustomer = Boolean(customerId && (!client.customer || customerReplaced));
   if (paidThrough || setCustomer) {
     await tx
       .update(clients)
@@ -545,7 +570,8 @@ async function linkInTransaction(
   for (const sub of history.subscriptions) await applySubscriptionState(tx, await lockedRow(), sub, false, readAt, now, { audit: false });
 
   // A failed renewal flag belongs to the current subscription, as invoicePaid clears it: with the linked payments
-  // recorded, a current subscription that is not failing (or a current one-off) means it is stale.
+  // recorded, a current subscription that is not failing (or a current one-off) means it is stale. A linked one-off
+  // is never current (see currentSubscription), so one newer than a failing subscription keeps the flag.
   let lapsedCleared = false;
   if ((await lockedRow()).billingLapsed) {
     const current = await currentSubscription(tx, clientId);
@@ -562,13 +588,14 @@ async function linkInTransaction(
     subscriptions: history.subscriptions.length,
     paidThrough: paidThrough ?? client.paidThrough,
     customerLinked: setCustomer,
+    customerReplaced,
     lapsedCleared,
   };
   await tx.insert(auditLog).values({
     action: "billing.linked",
     entity: "client",
     entityId: clientId,
-    meta: { added: result.added, alreadyRecorded: result.alreadyRecorded, subscriptions: result.subscriptions, customerLinked: result.customerLinked, lapsedCleared },
+    meta: { added: result.added, alreadyRecorded: result.alreadyRecorded, subscriptions: result.subscriptions, customerLinked: result.customerLinked, customerReplaced, lapsedCleared },
   });
   return result;
 }

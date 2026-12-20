@@ -9,8 +9,11 @@ import type { SheetsRequest } from "./sheet-write";
  * text is how the app (and the coach, in Format > Conditional formatting) tells this rule from any other.
  */
 export const HIGHLIGHT_MARKER = '=N("changed since last check-in")=0';
-/** The fill of a changed food row: the plan editor's "changed" colour. */
-export const HIGHLIGHT_FILL = "#EAEEFC";
+/**
+ * The fill of a changed food row: a stronger blue than the plan editor's "changed" colour (#EAEEFC), which can hardly be
+ * told from the sheet's own cells (#F1F3EE).
+ */
+export const HIGHLIGHT_FILL = "#C9D5FF";
 
 /** The highlighted columns of a food row: C (food) to E (unit), zero-based and end exclusive. */
 export const FIRST_COLUMN = 2;

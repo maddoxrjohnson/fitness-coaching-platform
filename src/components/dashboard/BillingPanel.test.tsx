@@ -24,6 +24,7 @@ const panel = (over: Partial<Panel> = {}): Panel => ({
   stripeUrl: null,
   price: null,
   stripeAction: "link",
+  renewing: [],
   ...over,
 });
 const render = (over: Partial<Panel> = {}) => renderToStaticMarkup(<BillingPanel clientId={ID} billing={panel(over)} />);
@@ -46,6 +47,28 @@ describe("the Billing panel", () => {
     expect(priceRow(render({ price: { amountCents: 25000, currency: "USD", months: null } }))).toBe("$250, one-off");
   });
 
+  it("lists the plans that still renew when the client pays for more than one, each linked to Stripe", () => {
+    expect(render()).not.toContain("renew");
+    const plan = (id: string, paidOn: string, shown: boolean, failing = false) => ({ id, paidOn, shown, failing, url: `https://dashboard.stripe.com/test/subscriptions/${id}` });
+    const two = render({ renewing: [plan("sub_A", "2026-12-18", false), plan("sub_B", "2026-12-19", true)] });
+    expect(two).toContain("Stripe renews 2 monthly plans for this client.");
+    expect(two).toContain('href="https://dashboard.stripe.com/test/subscriptions/sub_A"');
+    expect(two.match(/\(shown above\)/g)).toHaveLength(1);
+    expect(two).toContain("Cancel what they don");
+    const behindUpfront = render({ plan: "upfront", renewing: [plan("sub_A", "2026-12-18", false)] });
+    expect(behindUpfront).toContain("Stripe still renews a monthly plan besides the upfront one.");
+    expect(behindUpfront).toContain("Cancel what they don");
+    // The duplicate was cancelled and one plan is left: never told to cancel that one too.
+    const left = render({ plan: "monthly", renewing: [plan("sub_A", "2026-12-18", false)] });
+    expect(left).toContain("They still have this monthly plan");
+    expect(left).not.toContain("Cancel what they don");
+    expect(left).toContain("Nothing to do if they are keeping it.");
+    // Never called fine while its payments fail.
+    const failing = render({ plan: "monthly", renewing: [plan("sub_A", "2026-12-18", false, true)] });
+    expect(failing).toContain("but its last renewal payment failed. Check it in Stripe.");
+    expect(failing).not.toContain("Nothing to do");
+  });
+
   it("offers no Stripe button in the demo, which has no Stripe behind it", () => {
     vi.stubEnv("DATABASE_URL", "");
     const html = render({ price: { amountCents: 15000, currency: "USD", per: "month" } });
@@ -61,6 +84,7 @@ describe("the Billing panel", () => {
 const found: Extract<FindState, { status: "done" }> = {
   status: "done",
   fixedCustomerId: null,
+  goneCustomerId: null,
   searchedId: null,
   customers: [
     { id: "cus_A", name: "Casey Fixture", email: "casey@example.com", createdOn: "2026-11-21", paidInvoices: 2, oneOffs: 1, subscriptions: 1, linkedTo: null },
@@ -100,6 +124,18 @@ describe("choosing what is the client's", () => {
     expect(html).not.toContain("No customer");
     expect(html).toContain("Refresh reads it again");
     expect(inputs(html)).toEqual([{ checked: true, disabled: false }]);
+  });
+
+  it("says when the client's customer was deleted in Stripe, and offers the others and No customer", () => {
+    const html = renderToStaticMarkup(<CustomerChoices found={{ ...found, goneCustomerId: "cus_Gone" }} name="c" customerId="cus_A" busy={false} onPick={() => {}} />);
+    expect(html).toContain("Stripe customer was deleted in Stripe. Pick another customer to link instead");
+    expect(html).not.toContain("Refresh reads it again");
+    expect(html).toContain("No customer (guest payments only)");
+    expect(inputs(html)).toEqual([
+      { checked: false, disabled: false },
+      { checked: true, disabled: false },
+      { checked: false, disabled: true },
+    ]);
   });
 
   it("lists guest payments, one already recorded or recorded for another client disabled and said so", () => {

@@ -8,19 +8,24 @@ describe("the home page's example meal ticket", () => {
     expect(values.rows).toHaveLength(4);
     expect(printed).toEqual({
       rows: [
-        { food: "Chicken breast, cooked", grams: 180, protein: "56", carbs: "0", fat: "6" },
+        { food: "Chicken breast, cooked", grams: 175, protein: "54", carbs: "0", fat: "6" },
         { food: "White rice, cooked", grams: 250, protein: "7", carbs: "71", fat: "1" },
         { food: "Coconut oil", grams: 10, protein: "0", carbs: "0", fat: "10" },
         { food: "Banana", grams: 75, protein: "1", carbs: "17", fat: "0" },
       ],
-      totals: { protein: "63", carbs: "88", fat: "17", calories: "761" },
+      totals: { protein: "62", carbs: "88", fat: "17", calories: "753" },
       change: [
         { label: "white rice", from: 250, to: 150 },
         { label: "coconut oil", from: 10, to: 5 },
       ],
-      after: { protein: "61", carbs: "59", fat: "12", calories: "590" },
+      after: { protein: "59", carbs: "59", fat: "12", calories: "582" },
       targets: { protein: "210", carbs: "300", fat: "70", calories: "2,670" },
     });
+  });
+
+  it("each printed column adds up to its printed total, as a reader would check it", () => {
+    const { rows, totals } = exampleTicket();
+    for (const k of ["protein", "carbs", "fat"] as const) expect(rows.reduce((a, r) => a + Number(r[k]), 0)).toBe(Number(totals[k]));
   });
 
   it("every food is in the bank, so none counts as zero", () => {
@@ -31,10 +36,10 @@ describe("the home page's example meal ticket", () => {
   it("the totals are the rounded sums of the rows, worked out by hand and by the app's maths", () => {
     const bank = buildFoodBank(EXAMPLE_FOODS);
     const sum = sumMacros(EXAMPLE_MEAL.items.map((i) => computeRow(bank, i.food, i.grams)));
-    // by hand: 180 g chicken, 250 g rice, 10 g coconut oil, 75 g banana at their per-100 g values
-    const protein = 1.8 * 31 + 2.5 * 2.7 + 0.75 * 1.1;
+    // by hand: 175 g chicken, 250 g rice, 10 g coconut oil, 75 g banana at their per-100 g values
+    const protein = 1.75 * 31 + 2.5 * 2.7 + 0.75 * 1.1;
     const carbs = 2.5 * 28.2 + 0.75 * 22.8;
-    const fat = 1.8 * 3.6 + 2.5 * 0.3 + 0.1 * 100 + 0.75 * 0.3;
+    const fat = 1.75 * 3.6 + 2.5 * 0.3 + 0.1 * 100 + 0.75 * 0.3;
     expect(sum.protein).toBeCloseTo(protein, 9);
     expect(sum.carbs).toBeCloseTo(carbs, 9);
     expect(sum.fat).toBeCloseTo(fat, 9);
@@ -49,10 +54,10 @@ describe("the home page's example meal ticket", () => {
   });
 
   it("the Adjust slip's totals are the meal with the rice at 150 g and the coconut oil at 5 g, worked out by hand", () => {
-    // 180 g chicken, 150 g rice, 5 g coconut oil, 75 g banana
-    const protein = 1.8 * 31 + 1.5 * 2.7 + 0.75 * 1.1;
+    // 175 g chicken, 150 g rice, 5 g coconut oil, 75 g banana
+    const protein = 1.75 * 31 + 1.5 * 2.7 + 0.75 * 1.1;
     const carbs = 1.5 * 28.2 + 0.75 * 22.8;
-    const fat = 1.8 * 3.6 + 1.5 * 0.3 + 0.05 * 100 + 0.75 * 0.3;
+    const fat = 1.75 * 3.6 + 1.5 * 0.3 + 0.05 * 100 + 0.75 * 0.3;
     expect(exampleTicket().after).toEqual({
       protein: String(Math.round(protein)),
       carbs: String(Math.round(carbs)),

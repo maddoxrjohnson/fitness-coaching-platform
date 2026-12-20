@@ -1,6 +1,6 @@
 /**
  * What the coach alerts could say this pass (run.ts sends them): check-ins missed, overdue or incomplete, payment
- * events, new intakes, new questions from the site, new waitlist entries, inbox problems, sign-in events and clients due for deletion, each
+ * events, failures on the public site, new intakes, new questions from the site, new waitlist entries, inbox problems, sign-in events and clients due for deletion, each
  * with a stable key so it is sent once. Items already in coach_alerts_sent are left out. Lines hold a client's (or an
  * asker's) name, fixed words and dates only: no health data, amounts, messages, question text, email addresses, file
  * names or reasons text.
@@ -18,7 +18,7 @@ import type { AlertsState, InboxAlertKind, InboxEpisodes } from "./state";
 export type AlertItem = {
   /** For example `checkin:<client id>:<day>:missed` or `audit:<audit id>`; ids and dates only. */
   key: string;
-  kind: "checkin" | "payment" | "intake" | "question" | "waitlist" | "inbox" | "signin" | "retention";
+  kind: "checkin" | "payment" | "intake" | "question" | "waitlist" | "inbox" | "signin" | "retention" | "site";
   clientId: string | null;
   /** The client's name (an asker's, for a question; a waitlister's, for a waitlist entry), or a fixed phrase; null when the line names no one. */
   name: string | null;
@@ -39,7 +39,7 @@ export type Collected = {
    * wrong codes and deletions due.
    */
   items: AlertItem[];
-  /** The newest payment or sign-in audit row looked at (sent or not), for the cursor; null when there were none. */
+  /** The newest payment, sign-in or site failure audit row looked at (sent or not), for the cursor; null when there were none. */
   maxAuditAt: Date | null;
   /** The inbox problems going on now, by kind, each kept from `state` while it lasts (see `nextInboxEpisodes`). */
   inboxEpisodes: InboxEpisodes;
@@ -78,6 +78,26 @@ const LOST_CHECKOUT_WHAT = (session: unknown) =>
   `A sign-up's checkout was already deleted when Stripe reported it paid: look up ${
     typeof session === "string" && /^cs_[A-Za-z0-9_]{1,255}$/.test(session) ? `session ${session}` : "the session"
   } in Stripe`;
+/** Paid a checkout while an earlier monthly plan still renews (sessionPaid, src/lib/billing/events.ts). */
+const ALSO_RENEWING_WHAT = new Map<unknown, string>([
+  [true, "paid again while another monthly plan is still renewing. Billing on their page lists the plans: cancel or refund one in Stripe"],
+  ["archived", "new paid client, but an archived client with the same email has a monthly plan still renewing. Search their email in Stripe and cancel it if they don't want both"],
+]);
+/** Something failed on the public site, at most one row per kind in six hours (src/lib/log/site-failure.ts). */
+const SITE_FAILED_ACTION = "site.failed";
+const SITE_FAILED: Record<string, { what: string; link: string }> = {
+  checkout: { what: "Website: a visitor could not start paying. Try the checkout yourself", link: "/app/pipeline" },
+  offer: { what: "Website: someone offered a spot could not open their payment page", link: "/app/questions#waitlist" },
+  question: { what: "Website: a question could not be sent", link: "/app/questions" },
+  intake: { what: "Website: an intake form could not be saved", link: "/app/pipeline" },
+  webhook: { what: "Website: a payment update from Stripe could not be saved. Stripe keeps trying for about 3 days", link: "/app/pipeline" },
+};
+const SHORT_CODE = /^[A-Za-z0-9_]{1,60}$/;
+/** The error's name and code, in brackets, for finding it in the logs; only in their own short shape. */
+const errorText = (meta: Record<string, unknown>) => {
+  const parts = [meta.error, meta.code].filter((v): v is string => typeof v === "string" && SHORT_CODE.test(v));
+  return parts.length > 0 ? ` (${parts.join(", ")})` : "";
+};
 /** A successful coach sign-in (auth/session-epoch.ts), alerted each time so one that was not him is noticed. */
 const SIGN_IN_ACTION = "auth.sign_in";
 
@@ -122,18 +142,18 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
     }
   }
 
-  // Payments and sign-ins: audit rows from an hour before the cursor (before now on the first run); dedupe is by key.
+  // Payments, sign-ins and site failures: audit rows from an hour before the cursor (before now on the first run); dedupe is by key.
   const cursor = state.auditCursor ? new Date(state.auditCursor) : now;
   const from = new Date(Math.max(cursor.getTime() - AUDIT_OVERLAP_MS, now.getTime() - AUDIT_LOOKBACK_MS));
   const rows = await db
     .select({ id: auditLog.id, at: auditLog.at, action: auditLog.action, entityId: auditLog.entityId, meta: auditLog.meta })
     .from(auditLog)
-    .where(and(inArray(auditLog.action, [...PAYMENT_ACTIONS, SIGN_IN_ACTION]), gt(auditLog.at, from)))
+    .where(and(inArray(auditLog.action, [...PAYMENT_ACTIONS, SIGN_IN_ACTION, SITE_FAILED_ACTION]), gt(auditLog.at, from)))
     .orderBy(asc(auditLog.at), asc(auditLog.id));
   let maxAuditAt: Date | null = null;
   for (const r of rows) if (!maxAuditAt || r.at > maxAuditAt) maxAuditAt = r.at;
   const clientOf = (r: (typeof rows)[number]): string | null => {
-    if (r.action === "checkout.payment_failed" || r.action === "checkout.lost") return null; // a checkout id, not a client's
+    if (r.action === "checkout.payment_failed" || r.action === "checkout.lost" || r.action === SITE_FAILED_ACTION) return null; // never a client's id
     const id = r.action === "checkout.paid" ? metaOf(r.meta).clientId : r.entityId;
     return typeof id === "string" && UUID.test(id) ? id : null;
   };
@@ -147,6 +167,13 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
       items.push({ key, kind: "signin", clientId: null, name: null, what: NEW_SIGN_IN_WHAT, link: "/app/settings#sessions", day: null, at: r.at, time: true });
       continue;
     }
+    if (r.action === SITE_FAILED_ACTION) {
+      const meta = metaOf(r.meta);
+      const failed = typeof meta.what === "string" && Object.hasOwn(SITE_FAILED, meta.what) ? SITE_FAILED[meta.what] : null;
+      if (!failed) continue;
+      items.push({ key, kind: "site", clientId: null, name: null, what: `${failed.what}${errorText(meta)}`, link: failed.link, day: null, at: r.at, time: true });
+      continue;
+    }
     if (r.action === "checkout.payment_failed") {
       items.push({ key, kind: "payment", clientId: null, name: null, what: "A new sign-up's bank payment failed", link: "/app/pipeline", day: null, at: r.at });
       continue;
@@ -157,7 +184,7 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
       continue;
     }
     let what: string;
-    if (r.action === "checkout.paid") what = "new paid client";
+    if (r.action === "checkout.paid") what = ALSO_RENEWING_WHAT.get(metaOf(r.meta).alsoRenewing) ?? "new paid client";
     else if (r.action === "billing.lapsed") what = "renewal payment failed";
     else {
       const to = metaOf(r.meta).to;

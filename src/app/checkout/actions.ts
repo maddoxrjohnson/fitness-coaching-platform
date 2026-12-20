@@ -6,9 +6,11 @@ import { redirect } from "next/navigation";
 import { getDb } from "@/db/client";
 import { addressBlock, clientKey, createMemoryRateLimiter } from "@/lib/auth/rate-limit";
 import { type CheckoutErrors, hasCents, siteOrigin, startCheckout, validateCheckout } from "@/lib/billing/checkout";
-import { getStripe, stripeConfigured } from "@/lib/billing/stripe";
+import { SPOT_OPENED } from "@/lib/billing/checkout-text";
+import { expireSession, getStripe, stripeConfigured } from "@/lib/billing/stripe";
 import { isCountedClient, joinWaitlist } from "@/lib/billing/waitlist";
 import { isCoachOnly, isDemo } from "@/lib/demo";
+import { NoPaymentPageError, NotConfiguredError, reportSiteFailure, siteErrorFields } from "@/lib/log/site-failure";
 import { readSiteFull } from "@/lib/site/capacity-store";
 import { getPricing } from "@/lib/site/pricing-store";
 
@@ -19,18 +21,16 @@ export type CheckoutState =
   /** The email already has a waitlist entry with its intake in; the form says they are on the waitlist. */
   | { status: "waitlisted" };
 
-// Valid posts that reach the bot check (and so may go on to Stripe): 10 an hour per address, an IPv6 address counting
-// as its /64. Invalid tries have their own, looser limit so fixing typos never locks anyone out. Per instance only.
+// Valid posts that reach the bot check (and so may go on to Stripe): 30 an hour per address, an IPv6 address counting
+// as its /64. Phones on one carrier share an address, so it must leave room for many people at once. Invalid tries have their own, looser limit so fixing typos never locks anyone out. Per instance only.
 // There is no overall cap: one would let a few dozen addresses refuse every visitor for an hour. BotID (below) is what
 // stands against many addresses at once, including one network holding many /64s (a /48 has 65,536).
-const started = createMemoryRateLimiter({ perKey: 10, windowMs: 60 * 60 * 1000 });
-const invalid = createMemoryRateLimiter({ perKey: 40, windowMs: 60 * 60 * 1000 });
+const started = createMemoryRateLimiter({ perKey: 30, windowMs: 60 * 60 * 1000 });
+const invalid = createMemoryRateLimiter({ perKey: 120, windowMs: 60 * 60 * 1000 });
 
 const FIELD_NAMES = ["name", "email", "phone", "timezone", "agree", "plan", "months"];
 
 const UNAVAILABLE = "Payments are not available right now. Try again later.";
-
-const SPOT_OPENED = "A spot just opened. Reload the page to pay.";
 
 const TOO_MANY: CheckoutState = { status: "error", message: "Too many checkouts right now. Try again later.", errors: {} };
 
@@ -63,7 +63,10 @@ export async function startCheckoutAction(_prev: CheckoutState, formData: FormDa
 
     const origin = siteOrigin(process.env.SITE_URL, h);
     // A currency without 2 decimal places would be charged a wrong amount, so it is refused rather than sent.
-    if (!stripeConfigured() || !origin || !hasCents(checked.value.currency)) return { status: "error", message: UNAVAILABLE, errors: {} };
+    if (!stripeConfigured() || !origin || !hasCents(checked.value.currency)) {
+      reportSiteFailure("checkout", new NotConfiguredError());
+      return { status: "error", message: UNAVAILABLE, errors: {} };
+    }
 
     // Checked again and counted with no await between, so a burst from one address cannot all pass the check above
     // while the database calls are pending. Counted before the bot check, so refused bots use up the limit too.
@@ -79,6 +82,7 @@ export async function startCheckoutAction(_prev: CheckoutState, formData: FormDa
       bot = (await checkBotId()).isBot;
     } catch (err) {
       console.error("checkout bot check failed", { error: err instanceof Error ? err.name : "unknown" });
+      reportSiteFailure("checkout", err);
       return { status: "error", message: UNAVAILABLE, errors: {} };
     }
     if (bot) {
@@ -95,13 +99,16 @@ export async function startCheckoutAction(_prev: CheckoutState, formData: FormDa
       if (!joined.ok) return { status: "waitlisted" };
       url = `/intake?t=${joined.token}`;
     } else {
-      const result = await startCheckout(db, checked.value, origin, (params, options) => getStripe().checkout.sessions.create(params, options));
+      const result = await startCheckout(db, checked.value, origin, (params, options) => getStripe().checkout.sessions.create(params, options), expireSession);
       url = result.ok ? result.url : null;
+      if (!result.ok) reportSiteFailure("checkout", new NoPaymentPageError());
     }
   } catch (err) {
-    // The error name, and a string code (a SQLSTATE or Stripe's code) only: messages can repeat what was typed.
-    const code = (err as { code?: unknown } | null)?.code;
-    console.error("checkout failed", { error: err instanceof Error ? err.name : "unknown", ...(typeof code === "string" ? { code } : {}) });
+    // Stripe refuses some addresses our own check lets through: the visitor's to fix, not a failure.
+    if ((err as { code?: unknown } | null)?.code === "email_invalid") return { status: "error", message: "Fix the highlighted fields.", errors: { email: "Enter a valid email address." } };
+    // The error name, and a short code (a SQLSTATE or Stripe's code) only: messages can repeat what was typed.
+    console.error("checkout failed", siteErrorFields(err));
+    reportSiteFailure("checkout", err);
   }
   if (!url) return { status: "error", message: UNAVAILABLE, errors: {} };
   // Outside the try: redirect works by throwing. An absolute URL takes the visitor to Stripe's page; a waitlist entry

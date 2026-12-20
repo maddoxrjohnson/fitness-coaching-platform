@@ -2,19 +2,23 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { IntakeState } from "@/app/intake/actions";
 import { INTAKE_DONE } from "@/lib/intake/done-text";
+import { LONG_MAX, QUESTIONS_V1 } from "@/lib/intake/questions";
 
 // The form's state comes from useActionState; each test sets the result it renders.
 let current: IntakeState = { status: "idle" };
-vi.mock("react", async (original) => ({ ...(await original<typeof import("react")>()), useActionState: () => [current, () => {}, false] }));
+/** The action the form gave useActionState. */
+let given: ((prev: IntakeState, formData: FormData) => Promise<IntakeState>) | undefined;
+vi.mock("react", async (original) => ({ ...(await original<typeof import("react")>()), useActionState: (action: typeof given) => ((given = action), [current, () => {}, false]) }));
 
-const { default: IntakeForm } = await import("./IntakeForm");
+const { answersFrom, default: IntakeForm, failSoft, NOT_SENT_MESSAGE, OLD_PAGE_MESSAGE } = await import("./IntakeForm");
 
-function render(state: IntakeState): string {
+function render(state: IntakeState, action = async (s: IntakeState) => s): string {
   current = state;
   return renderToStaticMarkup(
     <IntakeForm
-      action={async (s) => s}
+      action={action}
       token="t"
+      draftKey="intake-test"
       waiver="Waiver text"
       waiverVersion={1}
       waiverSha256={"a".repeat(64)}
@@ -37,6 +41,13 @@ describe("IntakeForm", () => {
     expect(button).toContain("Submit");
   });
 
+  it("names the waiver's tick and signature and marks fields with an error, which early typing and the focus rely on", () => {
+    const first = QUESTIONS_V1[0].id;
+    const html = render({ status: "error", message: "Fix the highlighted answers.", errors: { [first]: "e", agree: "e", signedName: "e" } });
+    const controls = [...html.matchAll(/<(?:input|textarea)[^>]*>/g)].map((m) => m[0]);
+    for (const n of [first, "agree", "signedName"]) expect(controls.find((c) => c.includes(` name="${n}"`)), n).toContain('aria-invalid="true"');
+  });
+
   it("shows the page's intro above the form until it is sent, errors included", () => {
     for (const state of [{ status: "idle" }, { status: "error", message: "Fix the highlighted answers.", errors: {} }] as IntakeState[]) {
       const html = render(state);
@@ -56,12 +67,68 @@ describe("IntakeForm", () => {
   });
 
   it("shows the page's own heading and words for a link that closed while open", () => {
-    for (const s of ["submitted", "repeat", "invalid", "confirming"] as const) {
+    for (const s of ["submitted", "repeat", "invalid", "expired", "confirming"] as const) {
       const html = render({ status: "closed", state: s });
       expect(headings(html), s).toEqual([INTAKE_DONE[s].heading]);
       expect(html, s).toContain(escaped(INTAKE_DONE[s].text));
       expect(html, s).not.toContain("<form");
       expect(html.includes("Portal line"), s).toBe(INTAKE_DONE[s].portal);
+      expect(html.includes('href="/ask"'), s).toBe(s === "invalid" || s === "expired");
     }
+  });
+});
+
+describe("the long answers", () => {
+  it("say their limit, where the field names it as its description", () => {
+    const html = render({ status: "idle" });
+    for (const q of QUESTIONS_V1.filter((x) => x.kind === "long")) {
+      expect(html, q.id).toMatch(new RegExp(`<textarea[^>]*id="${q.id}"[^>]*aria-describedby="${q.id}-hint"`));
+      expect(new RegExp(`id="${q.id}-hint"[^>]*>([^<]*)<`).exec(html)?.[1], q.id).toContain(`Up to ${LONG_MAX} characters.`);
+    }
+  });
+});
+
+describe("answersFrom", () => {
+  it("keeps each kind of answer as the form does, and only the form's own questions", () => {
+    const one = (kind: string) => QUESTIONS_V1.find((q) => q.kind === kind)!.id;
+    const [long, choice, multi] = [one("long"), one("choice"), one("multi")];
+    expect(answersFrom({ text: { [long]: "Typed early", signedName: "Sam" }, ticked: { [choice]: ["a"], [multi]: ["b", "c"], agree: ["on"] } })).toEqual({
+      [long]: "Typed early",
+      [choice]: "a",
+      [multi]: ["b", "c"],
+    });
+  });
+});
+
+describe("failSoft", () => {
+  const fd = () => new FormData();
+
+  it("passes the action's result through", async () => {
+    const result: IntakeState = { status: "sent", waitlisted: true };
+    expect(await failSoft(async () => result)({ status: "idle" }, fd())).toBe(result);
+  });
+
+  it("turns a call that fails in the browser into a message, and the next press sends again", async () => {
+    const action = vi.fn<() => Promise<IntakeState>>().mockRejectedValueOnce(new TypeError("Failed to fetch")).mockResolvedValueOnce({ status: "sent" });
+    const safe = failSoft(action);
+    const first = await safe({ status: "idle" }, fd());
+    expect(first).toEqual({ status: "error", message: NOT_SENT_MESSAGE, errors: {} });
+    expect(await safe(first, fd())).toEqual({ status: "sent" });
+    expect(action).toHaveBeenCalledTimes(2);
+  });
+
+  it("says to reload when the site no longer knows the page's form", async () => {
+    const { UnrecognizedActionError } = await import("next/dist/client/components/unrecognized-action-error");
+    const safe = failSoft(async () => {
+      throw new UnrecognizedActionError("Server Action was not found on the server.");
+    });
+    expect(await safe({ status: "idle" }, fd())).toEqual({ status: "error", message: OLD_PAGE_MESSAGE, errors: {} });
+  });
+
+  it("is what the form sends through", async () => {
+    render({ status: "idle" }, async () => {
+      throw new TypeError("Failed to fetch");
+    });
+    expect(await given?.({ status: "idle" }, fd())).toEqual({ status: "error", message: NOT_SENT_MESSAGE, errors: {} });
   });
 });

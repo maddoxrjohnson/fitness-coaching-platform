@@ -3,13 +3,15 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import * as schema from "../../db/schema";
 import { applyMigrations } from "../../db/migrate-sql";
 import { testPg } from "../../db/test-pg";
-import { QUESTION_MAX } from "./limits";
+import { QUESTION_MAX, QUESTIONS_PAGE_SIZE } from "./limits";
 import {
   countNewQuestions,
   countOldQuestions,
   deleteQuestion,
+  deleteQuestions,
   insertQuestion,
   listQuestions,
+  pageNumber,
   purgeOldQuestions,
   purgeOnQuestionsLoad,
   setQuestionAnswered,
@@ -54,6 +56,13 @@ describe("validateQuestion", () => {
     });
   });
 
+  it("drops control characters, which the database refuses, and keeps line breaks", () => {
+    expect(validateQuestion({ name: "Riley\u0000 Test", email: "riley@example.com", body: "One\u0000\r\nTwo\u001b" })).toEqual({
+      ok: true,
+      value: { name: "Riley Test", email: "riley@example.com", body: "One\nTwo" },
+    });
+  });
+
   it("asks for each missing field", () => {
     expect(validateQuestion({})).toEqual({ ok: false, errors: { name: "Enter your name.", email: "Enter your email.", body: "Write your question." } });
     expect(validateQuestion({ name: 1, email: null, body: ["x"] })).toMatchObject({ ok: false, errors: { name: expect.any(String), email: expect.any(String), body: expect.any(String) } });
@@ -82,9 +91,37 @@ describe("questions", () => {
     await question("Answered early", new Date(NOW.getTime() - 9 * DAY), new Date(NOW.getTime() - 8 * DAY));
     await question("Answered late", new Date(NOW.getTime() - 9 * DAY), new Date(NOW.getTime() - DAY));
     const { fresh, answered } = await listQuestions(db);
-    expect(fresh.map((q) => q.name)).toEqual(["First", "Second"]);
-    expect(answered.map((q) => q.name)).toEqual(["Answered late", "Answered early"]);
+    expect(fresh.rows.map((q) => q.name)).toEqual(["First", "Second"]);
+    expect(fresh).toMatchObject({ total: 2, page: 1, pages: 1 });
+    expect(answered.rows.map((q) => q.name)).toEqual(["Answered late", "Answered early"]);
     expect(await countNewQuestions(db)).toBe(2);
+  });
+
+  it("gives each list a page at a time, on its own, and the last page when asked past the end", async () => {
+    expect(await listQuestions(db, { fresh: 3 })).toEqual({ fresh: { rows: [], total: 0, page: 1, pages: 1 }, answered: { rows: [], total: 0, page: 1, pages: 1 } });
+    const n = (i: number) => String(i).padStart(2, "0");
+    const all = Array.from({ length: QUESTIONS_PAGE_SIZE + 2 }, (_, i) => i);
+    const row = { email: "riley@example.com", body: "Hi" };
+    await db.insert(schema.questions).values([
+      // All sent at once and saved last first, so only the id settles their order.
+      ...[...all].reverse().map((i) => ({ ...row, id: `00000000-0000-4000-8000-0000000000${n(i)}`, name: `New ${n(i)}`, createdAt: NOW })),
+      ...all.slice(1).map((i) => ({ ...row, name: `Done ${n(i)}`, createdAt: NOW, answeredAt: new Date(NOW.getTime() - i * 1000) })),
+    ]);
+    const first = await listQuestions(db);
+    expect(first.fresh).toMatchObject({ total: QUESTIONS_PAGE_SIZE + 2, page: 1, pages: 2 });
+    expect(first.answered).toMatchObject({ total: QUESTIONS_PAGE_SIZE + 1, page: 1, pages: 2 });
+    const later = await listQuestions(db, { fresh: 2 });
+    expect([...first.fresh.rows, ...later.fresh.rows].map((q) => q.name)).toEqual(all.map((i) => `New ${n(i)}`));
+    expect(later.fresh).toMatchObject({ page: 2, pages: 2 });
+    expect(later.answered).toEqual(first.answered);
+    const past = await listQuestions(db, { fresh: 99, answered: 99 });
+    expect(past.fresh).toEqual(later.fresh);
+    expect(past.answered.rows.map((q) => q.name)).toEqual([`Done ${n(QUESTIONS_PAGE_SIZE + 1)}`]);
+  });
+
+  it("reads a page number from the address, and anything else as the first", () => {
+    expect(pageNumber("3")).toBe(3);
+    for (const bad of [undefined, "", "0", "-1", "1.5", "2 ", "x", "9999999", ["2", "3"]]) expect(pageNumber(bad), String(bad)).toBe(1);
   });
 
   it("marks a question answered and back, with an audit row holding the id only", async () => {
@@ -103,12 +140,36 @@ describe("questions", () => {
 
   it("deletes only once the asker's name is typed, with an audit row holding the id only", async () => {
     const id = await question("Riley Test", new Date(NOW.getTime() - DAY));
-    expect(await deleteQuestion(db, id, "Riley")).toEqual({ ok: false, message: "Type the asker's name exactly as shown to confirm." });
+    expect(await deleteQuestion(db, id, "Riley")).toEqual({ ok: false, message: "Type the asker's name exactly as shown, or the word delete, to confirm." });
     expect(await names()).toEqual(["Riley Test"]);
     expect(await deleteQuestion(db, id, "  riley   TEST ")).toEqual({ ok: true });
     expect(await names()).toEqual([]);
     expect(await audit()).toEqual([{ action: "question.delete", entityId: id, meta: null }]);
     expect(await deleteQuestion(db, id, "Riley Test")).toEqual({ ok: false, message: "That question no longer exists." });
+  });
+});
+
+describe("deleteQuestions", () => {
+  it("deletes the ticked ones once the word delete is typed, with an audit row each, and skips one already gone", async () => {
+    const a = await question("Spam one", NOW);
+    const b = await question("Spam two", NOW, NOW);
+    await question("Riley Test", NOW);
+    for (const typed of ["", "Spam one", "delet"]) expect(await deleteQuestions(db, [a, b], typed)).toEqual({ ok: false, message: "Type the word delete to confirm." });
+    expect(await names()).toHaveLength(3);
+    expect(await audit()).toEqual([]);
+    expect(await deleteQuestions(db, [a, a.toUpperCase(), b, "00000000-0000-4000-8000-000000000009"], " Delete ")).toEqual({ ok: true, deleted: 2 });
+    expect(await names()).toEqual(["Riley Test"]);
+    expect((await audit()).sort((x, y) => (x.entityId === a ? -1 : y.entityId === a ? 1 : 0))).toEqual([
+      { action: "question.delete", entityId: a, meta: null },
+      { action: "question.delete", entityId: b, meta: null },
+    ]);
+    expect(await deleteQuestions(db, [a, b], "delete")).toEqual({ ok: false, message: "Those questions no longer exist." });
+  });
+
+  it("refuses none, and more than a page", async () => {
+    expect(await deleteQuestions(db, [], "delete")).toEqual({ ok: false, message: "Tick the questions to delete." });
+    const many = Array.from({ length: QUESTIONS_PAGE_SIZE + 1 }, (_, i) => `00000000-0000-4000-8000-0000000000${String(i).padStart(2, "0")}`);
+    expect(await deleteQuestions(db, many, "delete")).toEqual({ ok: false, message: "Delete at most 25 questions at a time." });
   });
 });
 

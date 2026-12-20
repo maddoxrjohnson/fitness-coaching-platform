@@ -11,6 +11,15 @@ let db: ReturnType<typeof drizzle<typeof schema>>;
 const getDb = vi.fn(async () => db);
 vi.mock("@/db/client", () => ({ getDb }));
 
+// Work left for after the response (reportSiteFailure), run by `reported`.
+const afterQueue: (() => unknown)[] = [];
+vi.mock("next/server", () => ({ after: (fn: () => unknown) => void afterQueue.push(fn) }));
+/** Runs what was left for after the response, then the site failures on record. */
+async function reported() {
+  for (const fn of afterQueue.splice(0)) await fn();
+  return (await db.select().from(schema.auditLog)).filter((a) => a.action === "site.failed").map((a) => a.meta);
+}
+
 const { submitIntakeAction } = await import("./actions");
 
 // A fictional payer's answers.
@@ -45,6 +54,9 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  afterQueue.length = 0;
+  await db.delete(schema.stripeEvents);
+  await db.delete(schema.auditLog);
   vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db"); // not the demo
   getDb.mockClear();
   await db.delete(schema.checkouts);
@@ -72,6 +84,15 @@ describe("submitIntakeAction", () => {
     const r = await submitIntakeAction({ status: "idle" }, form(token, { agree: "", weight: "" }));
     expect(r).toEqual({ status: "error", message: expect.any(String), errors: { agree: expect.any(String), weight: expect.any(String) } });
     expect(await db.select().from(schema.intakes)).toHaveLength(0);
+  });
+
+  it("says the answers could not be saved when the database fails, and reports it without anything typed", async () => {
+    const token = await pendingCheckout();
+    getDb.mockRejectedValueOnce(Object.assign(new Error("insert failed for Avery Test"), { name: "PostgresError", code: "42501" }));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await submitIntakeAction({ status: "idle" }, form(token))).toMatchObject({ status: "error", message: expect.stringMatching(/^Your answers could not be saved/) });
+    log.mockRestore();
+    expect(await reported()).toEqual([{ what: "intake", error: "PostgresError", code: "42501" }]);
   });
 
   it("says why a link no longer takes the form", async () => {

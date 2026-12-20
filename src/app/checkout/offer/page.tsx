@@ -4,6 +4,8 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { connection } from "next/server";
 import OfferPayForm from "@/components/checkout/OfferPayForm";
+import AskLine from "@/components/site/AskLine";
+import FormLoading from "@/components/site/FormLoading";
 import SiteFooter from "@/components/site/SiteFooter";
 import { getDb } from "@/db/client";
 import { choosePlan } from "@/lib/billing/checkout";
@@ -32,6 +34,7 @@ function Closed({ which }: { which: OfferTextKey }) {
     <>
       <h1 className="display display-md m-0">{OFFER_TEXT[which].heading}</h1>
       <p className={muted}>{OFFER_TEXT[which].text}</p>
+      {OFFER_TEXT[which].ask ? <AskLine /> : null}
     </>
   );
 }
@@ -93,7 +96,7 @@ export default function Page({ searchParams }: PageProps<"/checkout/offer">) {
           </Link>
         </header>
         <section className="surface-panel sign-in-panel">
-          <Suspense fallback={<p className={muted}>Loading</p>}>
+          <Suspense fallback={<FormLoading />}>
             <Offer searchParams={searchParams} />
           </Suspense>
         </section>

@@ -10,7 +10,7 @@ import * as schema from "../../db/schema";
 import { testPg } from "../../db/test-pg";
 import { openDiskPhotoStore } from "../photos/disk-store";
 import type { PhotoStore } from "../photos/store";
-import { setException } from "./exceptions";
+import { removeException, setException } from "./exceptions";
 import { importExport } from "./import";
 import { setImportSettings } from "./import-settings";
 import type { QuestionField } from "./questionnaire";
@@ -47,6 +47,13 @@ describe("placing a moved day's held messages", () => {
   const checkinsOf = (clientId: string) => db.select().from(schema.checkins).where(eq(schema.checkins.clientId, clientId)).orderBy(asc(schema.checkins.receivedAt));
   const messagesOf = (checkinId: string) => db.select().from(schema.checkinMessages).where(eq(schema.checkinMessages.checkinId, checkinId)).orderBy(asc(schema.checkinMessages.position));
   const move = (clientId: string, originalDate: string, newDate: string) => setException(db, clientId, { originalDate, newDate, deadlineHour: null });
+  // Left held, the tray no longer calls it off-day, though the stored reason stays off_day.
+  const expectNowDue = async (clientId: string) => {
+    const held = (await listTray(db, clientId)).held;
+    expect(held.map((m) => m.reason)).toEqual(["now_due"]);
+    const [stored] = await db.select().from(schema.checkinMessages).where(eq(schema.checkinMessages.id, held[0].id));
+    expect(stored.trayReason).toBe("off_day");
+  };
 
   beforeAll(async () => {
     await applyMigrations((s) => pg.exec(s));
@@ -132,7 +139,7 @@ describe("placing a moved day's held messages", () => {
     await move(id, "2026-10-12", "2026-10-13");
     expect(await placeMovedDay(db, id, MOVE)).toEqual({ placed: 0, week: null, left: 1 });
     expect(await checkinsOf(id)).toHaveLength(1);
-    expect((await listTray(db, id)).held).toHaveLength(1);
+    await expectNowDue(id);
   });
 
   it("leaves messages the coach took out or dismissed, and other clients' messages", async () => {
@@ -192,7 +199,27 @@ describe("placing a moved day's held messages", () => {
     await move(id, "2026-10-12", "2026-10-13");
     expect(await placeMovedDay(db, id, MOVE)).toEqual({ placed: 0, week: null, left: 1 });
     expect(await checkinsOf(id)).toHaveLength(1);
-    expect((await listTray(db, id)).held).toHaveLength(1);
+    await expectNowDue(id);
+    // Display-only both ways: removing the move brings the off-day label back.
+    const [ex] = await db.select().from(schema.scheduleExceptions).where(eq(schema.scheduleExceptions.clientId, id));
+    expect(await removeException(db, id, ex.id)).toBe(true);
+    expect((await listTray(db, id)).held.map((m) => m.reason)).toEqual(["off_day"]);
+  });
+
+  it("shows now_due when a schedule change, not a move, makes the day a check-in day", async () => {
+    const id = await add("Riley Specimen");
+    await importFor("Riley Specimen", [{ date: "10/13/26", time: "9:00:00 AM", photo: await img(16) }]);
+    expect((await listTray(db, id)).held.map((m) => m.reason)).toEqual(["off_day"]);
+    await db.insert(schema.checkinSchedules).values({ clientId: id, effectiveFrom: "2026-10-06", days: [1, 2], mainWeekday: 1 });
+    await expectNowDue(id);
+  });
+
+  it("keeps off_day for a held message whose day is still not a check-in day", async () => {
+    const id = await add("Quinn Example");
+    await importFor("Quinn Example", [{ date: "10/14/26", time: "9:00:00 AM", photo: await img(15) }]);
+    await move(id, "2026-10-12", "2026-10-13");
+    expect(await placeMovedDay(db, id, MOVE)).toEqual({ placed: 0, week: null, left: 0 });
+    expect((await listTray(db, id)).held.map((m) => m.reason)).toEqual(["off_day"]);
   });
 
   it("does nothing for a malformed or unknown client", async () => {

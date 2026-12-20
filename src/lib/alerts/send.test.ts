@@ -94,6 +94,13 @@ describe("alertEmail", () => {
     }
   });
 
+  it("breaks a web address in a name, so a visitor cannot put a link in the coach's mail", () => {
+    const line = (name: string) => alertEmail([item({ kind: "question", name, what: "asked a question", link: "/app/questions" })], "https://coach.example.test", "UTC").body.split("\n")[0];
+    expect(line("Sign in at https://evil.example/app")).toBe("Tue 24 Nov  Sign in at https: //evil. example/app: asked a question  https://coach.example.test/app/questions");
+    expect(line("www.evil\u3002example")).toContain("www. evil\u3002 example: ");
+    expect(line("J. Test Jr.")).toContain("J. Test Jr.: ");
+  });
+
   it("has a fixed test message", () => {
     expect(testAlertEmail().subject).toBe("777 coach: test alert");
   });

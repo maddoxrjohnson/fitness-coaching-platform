@@ -1,5 +1,6 @@
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "@/db/schema";
 import { applyMigrations } from "@/db/migrate-sql";
 import { testPg } from "@/db/test-pg";
@@ -273,6 +274,59 @@ describe("standard-text defaults action", () => {
       message: "Could not save the standard texts. Nothing was saved; try again.",
       errors: {},
     });
+  });
+});
+
+describe("moving a check-in day outside the demo", () => {
+  const pg = testPg();
+  const db = drizzle(pg, { schema });
+  const MOVE = { originalDate: "2026-10-12", newDate: "2026-10-13" };
+  beforeAll(async () => {
+    await applyMigrations((q) => pg.exec(q));
+  });
+  afterAll(async () => {
+    await pg.close();
+  });
+
+  // Monday check-ins (New York); what was sent on Tue 13 Oct is held as off-day until Monday 12 Oct moves onto it.
+  const client = async (name: string) => {
+    const [c] = await db.insert(schema.clients).values({ displayName: name, whatsappName: name, timezone: "America/New_York", startDate: "2026-10-05", status: "active" }).returning();
+    await db.insert(schema.checkinSchedules).values({ clientId: c.id, effectiveFrom: "2026-10-01", days: [1], mainWeekday: 1 });
+    return c.id;
+  };
+  const hold = (clientId: string, kind: "photo" | "questionnaire", iso: string, n: number) => {
+    const sentAt = new Date(iso);
+    return db.insert(schema.checkinMessages).values({ clientId, kind, sentAt, wallTime: iso, text: kind === "questionnaire" ? "Weight: 180 lb" : "", textAsOf: sentAt, fingerprint: `fp-${n}`, trayState: "held", placedBy: "import", trayReason: "off_day" });
+  };
+  const moveDay = async (clientId: string) => {
+    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+    getDb.mockImplementationOnce(async () => db as never);
+    return moveCheckinAction({ status: "idle" }, form({ clientId, ...MOVE, deadlineHour: "" }));
+  };
+  const messagesOf = (clientId: string) => db.select().from(schema.checkinMessages).where(eq(schema.checkinMessages.clientId, clientId));
+
+  it("places the new day's held items into a new check-in and says so", async () => {
+    const id = await client("Riley Example");
+    await hold(id, "photo", "2026-10-13T13:00:00Z", 1);
+    await hold(id, "questionnaire", "2026-10-13T13:01:00Z", 2);
+    expect(await moveDay(id)).toEqual({ status: "saved", message: "Check-in day moved. 2 held items from Tue, Oct 13 went into a new check-in, week 2." });
+    expect((await messagesOf(id)).map((m) => m.trayState)).toEqual(["attached", "attached"]);
+  });
+
+  it("leaves them in the tray when the day already has a check-in", async () => {
+    const id = await client("Sam Placeholder");
+    const at = new Date("2026-10-13T12:00:00Z");
+    await db.insert(schema.checkins).values({ clientId: id, source: "import", key: "coach-test", dueDate: "2026-10-13", receivedAt: at, firstAt: at, lastAt: at, week: 2, body: "" });
+    await hold(id, "photo", "2026-10-13T13:00:00Z", 3);
+    await hold(id, "photo", "2026-10-13T13:01:00Z", 4);
+    expect(await moveDay(id)).toEqual({ status: "saved", message: "Check-in day moved. 2 held items from Tue, Oct 13 stay in the holding tray: attach them there." });
+    expect((await messagesOf(id)).map((m) => [m.trayState, m.trayReason])).toEqual([["held", "off_day"], ["held", "off_day"]]);
+  });
+
+  it("just moves the day when nothing is held", async () => {
+    const id = await client("Casey Example");
+    expect(await moveDay(id)).toEqual({ status: "saved", message: "Check-in day moved." });
+    expect(await db.select().from(schema.scheduleExceptions).where(eq(schema.scheduleExceptions.clientId, id))).toHaveLength(1);
   });
 });
 

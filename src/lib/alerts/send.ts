@@ -36,9 +36,16 @@ export function validAddress(email: string): boolean {
 /**
  * Names come from the client record, or from a visitor on /ask: control characters become spaces, so each item stays
  * on one line, and so do bidirectional controls (marks, embeddings, overrides and isolates), so a name cannot reorder
- * how the rest of its line, the link included, is shown.
+ * how the rest of its line, the link included, is shown. A space after each dot and before "//" keeps a name that holds
+ * a web address from becoming a link in the coach's mail.
  */
-const oneLine = (text: string) => text.replace(/[\u0000-\u001f\u007f\u200e\u200f\u2028-\u202e\u2066-\u2069]+/g, " ").trim().slice(0, 80);
+const oneLine = (text: string) =>
+  text
+    .replace(/[\u0000-\u001f\u007f\u200e\u200f\u2028-\u202e\u2066-\u2069]+/g, " ")
+    .replace(/([.\u3002\uff0e\uff61])(?=\S)/g, "$1 ")
+    .replace(/\/\//g, " //")
+    .trim()
+    .slice(0, 80);
 
 const fmtDay = (day: string) =>
   new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(new Date(`${day}T12:00:00Z`));

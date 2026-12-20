@@ -203,6 +203,53 @@ describe("checkout.session.completed", () => {
     expect((await db.select().from(schema.checkouts))[0].paidAt).toEqual(paidAt);
   });
 
+  describe("a client who pays again while a monthly plan still renews", () => {
+    const metas = async () => (await db.select().from(schema.auditLog)).filter((a) => a.action === "checkout.paid").map((a) => (a.meta as Record<string, unknown>).alsoRenewing);
+    const buy = async (over: Partial<typeof schema.checkouts.$inferInsert> = {}) => {
+      const row = await checkout(over);
+      expect(await handleStripeEvent(db, event(session(row)), NOW)).toBe("paid");
+      return `sub_${row.id.slice(0, 8)}`;
+    };
+
+    it("is recorded as usual and marked for the coach's alert, on the second payment only", async () => {
+      await buy();
+      await buy({ email: "AVERY@example.com" });
+      expect(await metas()).toEqual([undefined, true]);
+      expect(await clientRows()).toHaveLength(1);
+      expect(await paymentRows()).toHaveLength(2);
+    });
+
+    it("is marked for an upfront block over a monthly plan too, and not for upfront over upfront", async () => {
+      await buy({ plan: "upfront", months: 3 });
+      await buy({ plan: "upfront", months: 3 });
+      await buy();
+      await buy({ plan: "upfront", months: 3 });
+      expect(await metas()).toEqual([undefined, undefined, undefined, true]);
+    });
+
+    it("is marked apart when the plan still renewing is an archived client's with the same email", async () => {
+      const sub = await buy();
+      await db.update(schema.clients).set({ status: "archived" });
+      await buy();
+      expect(await clientRows()).toHaveLength(2);
+      const [p] = await db.select().from(schema.payments).where(eq(schema.payments.stripeSubscriptionId, sub));
+      await db.insert(schema.subscriptions).values({ stripeSubscriptionId: sub, clientId: p.clientId!, status: "ended", eventAt: NOW });
+      await db.update(schema.clients).set({ status: "archived" }).where(eq(schema.clients.id, p.clientId!));
+      await buy({ email: "other@example.com" });
+      expect(await metas()).toEqual([undefined, "archived", undefined]);
+    });
+
+    it("is not marked once the earlier plan has ended or is set to cancel", async () => {
+      for (const status of ["ended", "cancelling"] as const) {
+        const sub = await buy({ email: `${status}@example.com` });
+        const [p] = await db.select().from(schema.payments).where(eq(schema.payments.stripeSubscriptionId, sub));
+        await db.insert(schema.subscriptions).values({ stripeSubscriptionId: sub, clientId: p.clientId!, status, eventAt: NOW });
+        await buy({ email: `${status}@example.com` });
+      }
+      expect(await metas()).toEqual([undefined, undefined, undefined, undefined]);
+    });
+  });
+
   it("leaves an active client active on a renewal, and never shortens time already paid", async () => {
     const [c] = await db.insert(schema.clients).values({ displayName: "Avery T", email: "avery@example.com", timezone: "UTC", status: "active", paidThrough: "2027-06-01" }).returning();
     await db.insert(schema.applications).values({ ...PAYER, goal: "x", experience: "y", trainingDays: 3 });
@@ -760,6 +807,69 @@ describe("a payment problem belongs to its subscription", () => {
     const panel = await getBillingPanel(db, client.id, new Date("2027-01-06T00:00:00Z"));
     expect(panel?.state).toEqual({ kind: "ended", on: "2026-12-14" });
     expect(billingStateLabel(panel!.state)).toBe("Ended Dec 14, 2026.");
+  });
+
+  // A one-off linked from Stripe, paid after the subscription's first payment.
+  const linkedOneOff = (clientId: string) =>
+    db.insert(schema.payments).values({
+      clientId,
+      stripeObjectId: "pi_linked_oneoff",
+      kind: "upfront",
+      amountCents: 40000,
+      currency: "USD",
+      months: 2,
+      paidAt: new Date("2026-12-01T00:00:00Z"),
+      recordedAt: new Date("2026-12-01T00:00:00Z"),
+      paidThrough: "2027-01-31",
+      source: "linked",
+    });
+
+  it("sets the flag for a running subscription behind a newer linked one-off, and clears it when paid or ended", async () => {
+    const { client, sub, cus } = await monthlyClient();
+    await linkedOneOff(client.id);
+    expect(await handleStripeEvent(db, failed("in_f", sub, cus, "2026-12-15T05:00:00Z"), NOW)).toBe("failed");
+    expect(await lapsed()).toBe(true);
+    expect((await db.select().from(schema.auditLog)).find((a) => a.action === "billing.lapsed")).toMatchObject({ entityId: client.id, meta: { invoice: "in_f" } });
+    const paid = event(invoice("in_f", sub, cus, "2027-01-15T04:00:00Z"), "invoice.paid", "evt_p", new Date("2026-12-17T05:00:00Z"));
+    expect(await handleStripeEvent(db, paid, NOW)).toBe("renewed");
+    expect(await lapsed()).toBe(false);
+    // Failing again, then ending, clears it too.
+    expect(await handleStripeEvent(db, failed("in_g", sub, cus, "2027-01-15T05:00:00Z"), NOW)).toBe("failed");
+    expect(await lapsed()).toBe(true);
+    const ended = subscription(sub, cus, { status: "canceled", ended_at: unix("2027-01-20T00:00:00Z") });
+    expect(await handleStripeEvent(db, event(ended, "customer.subscription.deleted", "evt_d", new Date("2027-01-20T00:00:01Z")), NOW)).toBe("subscription");
+    expect(await lapsed()).toBe(false);
+  });
+
+  it("clears the flag when the subscription behind a newer linked one-off ends, with nothing newer recorded", async () => {
+    const { sub, cus } = await monthlyClient();
+    expect(await handleStripeEvent(db, failed("in_f", sub, cus, "2026-11-20T05:00:00Z"), NOW)).toBe("failed");
+    expect(await lapsed()).toBe(true);
+    await linkedOneOff((await clientRows())[0].id);
+    const ended = subscription(sub, cus, { status: "canceled", ended_at: unix("2026-12-05T00:00:00Z") });
+    expect(await handleStripeEvent(db, event(ended, "customer.subscription.deleted", "evt_d", new Date("2026-12-05T00:00:01Z")), NOW)).toBe("subscription");
+    expect(await lapsed()).toBe(false);
+  });
+
+  it("clears the flag on a late paid invoice dated before the newer linked one-off", async () => {
+    const { sub, cus } = await monthlyClient();
+    expect(await handleStripeEvent(db, failed("in_f", sub, cus, "2026-11-20T05:00:00Z"), NOW)).toBe("failed");
+    await linkedOneOff((await clientRows())[0].id);
+    const paid = event(invoice("in_f", sub, cus, "2026-12-15T04:00:00Z"), "invoice.paid", "evt_p", new Date("2026-11-25T05:00:00Z"));
+    expect(await handleStripeEvent(db, paid, NOW)).toBe("renewed");
+    expect(await lapsed()).toBe(false);
+    expect((await db.select().from(schema.auditLog)).find((a) => a.action === "invoice.paid")?.meta).toMatchObject({ lapsedCleared: true });
+  });
+
+  it("changes nothing for a failed invoice of an ended subscription behind a linked one-off", async () => {
+    const { client, sub, cus } = await monthlyClient();
+    const ended = subscription(sub, cus, { status: "canceled", ended_at: unix("2026-11-20T00:00:00Z") });
+    await handleStripeEvent(db, event(ended, "customer.subscription.deleted", "evt_d", new Date("2026-11-20T00:00:01Z")), NOW);
+    await linkedOneOff(client.id);
+    expect(await handleStripeEvent(db, failed("in_f", sub, cus, "2026-12-15T05:00:00Z"), NOW)).toBe("ignored");
+    expect((await subRows())[0].status).toBe("ended");
+    expect(await lapsed()).toBe(false);
+    expect(await actions()).not.toContain("billing.lapsed");
   });
 
   it("follows Stripe's past_due status on a subscription update, without a second audit", async () => {

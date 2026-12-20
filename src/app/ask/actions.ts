@@ -5,6 +5,7 @@ import { headers } from "next/headers";
 import { getDb } from "@/db/client";
 import { addressBlock, clientKey, createMemoryRateLimiter } from "@/lib/auth/rate-limit";
 import { isCoachOnly, isDemo } from "@/lib/demo";
+import { reportSiteFailure } from "@/lib/log/site-failure";
 import { type QuestionErrors, insertQuestion, validateQuestion } from "@/lib/questions/store";
 
 export type AskState =
@@ -13,11 +14,12 @@ export type AskState =
   | { status: "sent" }
   | { status: "demo" };
 
-// As the checkout action (src/app/checkout/actions.ts): valid posts that reach the bot check, 5 an hour per address (an
-// IPv6 address counting as its /64), and a looser limit for invalid tries so fixing typos never locks anyone out. Per
-// instance only, with no overall cap; BotID stands against many addresses at once.
-const sent = createMemoryRateLimiter({ perKey: 5, windowMs: 60 * 60 * 1000 });
-const invalid = createMemoryRateLimiter({ perKey: 40, windowMs: 60 * 60 * 1000 });
+// As the checkout action (src/app/checkout/actions.ts): valid posts that reach the bot check, 20 an hour per address (an
+// IPv6 address counting as its /64; phones on one carrier share an address, so it must leave room for many people), and
+// a looser limit for invalid tries so fixing typos never locks anyone out. Per instance only, with no overall cap; BotID
+// stands against many addresses at once.
+const sent = createMemoryRateLimiter({ perKey: 20, windowMs: 60 * 60 * 1000 });
+const invalid = createMemoryRateLimiter({ perKey: 120, windowMs: 60 * 60 * 1000 });
 
 const FIELD_NAMES = ["name", "email", "body"];
 
@@ -58,6 +60,7 @@ export async function askQuestionAction(_prev: AskState, formData: FormData): Pr
     bot = (await checkBotId()).isBot;
   } catch (err) {
     console.error("question bot check failed", { error: err instanceof Error ? err.name : "unknown" });
+    reportSiteFailure("question", err);
     return { status: "error", message: UNAVAILABLE, errors: {} };
   }
   if (bot) {
@@ -71,6 +74,7 @@ export async function askQuestionAction(_prev: AskState, formData: FormData): Pr
     // The error name, and a string code (a SQLSTATE) only: messages can repeat what was typed.
     const code = (err as { code?: unknown } | null)?.code;
     console.error("question failed", { error: err instanceof Error ? err.name : "unknown", ...(typeof code === "string" ? { code } : {}) });
+    reportSiteFailure("question", err);
     return { status: "error", message: UNAVAILABLE, errors: {} };
   }
   return { status: "sent" };

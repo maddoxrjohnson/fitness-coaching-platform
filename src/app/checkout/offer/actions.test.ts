@@ -23,6 +23,15 @@ const HUMAN = { isHuman: true, isBot: false, isVerifiedBot: false, bypassed: fal
 const checkBotId = vi.fn(async () => HUMAN);
 vi.mock("botid/server", () => ({ checkBotId: () => checkBotId() }));
 
+// Work left for after the response (reportSiteFailure), run by `reported`.
+const afterQueue: (() => unknown)[] = [];
+vi.mock("next/server", () => ({ after: (fn: () => unknown) => void afterQueue.push(fn) }));
+/** Runs what was left for after the response, then the site failures on record. */
+async function reported() {
+  for (const fn of afterQueue.splice(0)) await fn();
+  return (await db.select().from(schema.auditLog)).filter((a) => a.action === "site.failed").map((a) => a.meta);
+}
+
 const { payOfferAction } = await import("./actions");
 const { offerSpot } = await import("@/lib/billing/offer");
 
@@ -53,6 +62,9 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  afterQueue.length = 0;
+  await db.delete(schema.stripeEvents);
+  await db.delete(schema.auditLog);
   create.mockClear();
   retrieve.mockClear();
   redirect.mockClear();
@@ -118,6 +130,7 @@ describe("payOfferAction", () => {
     expect(log).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(log.mock.calls)).not.toContain(token);
     log.mockRestore();
+    expect(await reported()).toEqual([{ what: "offer", error: "TypeError", code: "url_invalid" }]);
     // Rolled back: no session stored.
     const [row] = await db.select().from(schema.checkouts);
     expect(row.stripeSessionId).toBeNull();
@@ -126,7 +139,7 @@ describe("payOfferAction", () => {
   it("limits presses per address", async () => {
     const token = await offered();
     retrieve.mockResolvedValue({ status: "open", url: "https://checkout.stripe.example/c/pay/cs_test_offer_action" });
-    for (let i = 0; i < 10; i++) await expect(payOfferAction({ status: "idle" }, form({ t: token }))).rejects.toThrow("redirect:");
+    for (let i = 0; i < 30; i++) await expect(payOfferAction({ status: "idle" }, form({ t: token }))).rejects.toThrow("redirect:");
     expect(await payOfferAction({ status: "idle" }, form({ t: token }))).toEqual({ status: "error", message: "Too many tries right now. Try again later." });
     expect(create).toHaveBeenCalledTimes(1);
     retrieve.mockResolvedValue(null);

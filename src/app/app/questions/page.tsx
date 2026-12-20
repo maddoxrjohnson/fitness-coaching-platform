@@ -2,12 +2,14 @@ import Link from "next/link";
 import { Suspense } from "react";
 import { connection } from "next/server";
 import DeleteQuestionForm from "@/components/dashboard/questions/DeleteQuestionForm";
+import DeleteSeveralForm from "@/components/dashboard/questions/DeleteSeveralForm";
 import OfferSpotButton from "@/components/dashboard/questions/OfferSpotButton";
 import { getDb } from "@/db/client";
 import { requireCoach } from "@/lib/auth";
-import { listWaitlist, purgeWaitlistOnLoad, type WaitlistEntry } from "@/lib/billing/waitlist";
+import { listUnfinished, listWaitlist, purgeWaitlistOnLoad, type UnfinishedEntry, type WaitlistEntry } from "@/lib/billing/waitlist";
 import { COACH_TIMEZONE, getNow } from "@/lib/demo";
-import { listQuestions, purgeOnQuestionsLoad, type QuestionRow } from "@/lib/questions/store";
+import { mailto } from "@/lib/mailto";
+import { listQuestions, pageNumber, purgeOnQuestionsLoad, type QuestionPage, type QuestionRow } from "@/lib/questions/store";
 import { capacityLine } from "@/lib/site/capacity";
 import { capacityStatus } from "@/lib/site/capacity-store";
 import { markWaitlistSeenAction, setQuestionAnsweredAction } from "../question-actions";
@@ -24,12 +26,6 @@ const when = new Intl.DateTimeFormat("en-US", {
 const day = new Intl.DateTimeFormat("en-US", { timeZone: COACH_TIMEZONE, day: "numeric", month: "short", year: "numeric" });
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
-/**
- * A mail link to the asker. The address passed the site's loose check, which allows characters such as "?" and "&"
- * that would start a mail link's own fields, so everything but the at sign is escaped.
- */
-const mailto = (email: string) => `mailto:${encodeURIComponent(email).replace(/%40/g, "@")}`;
 
 // Sets the question to answered (`to` true) or back to new.
 function AnsweredButton({ id, to }: { id: string; to: boolean }) {
@@ -67,7 +63,53 @@ function QuestionCard({ q }: { q: QuestionRow }) {
   );
 }
 
-const planWanted = (e: WaitlistEntry) => (e.plan === "monthly" ? "Month to month" : `${e.months} months, paid upfront`);
+type Params = { new?: string | string[]; answered?: string | string[] };
+
+// The first words of a question, on one line, to tell it apart in the list to tick.
+const start = (body: string) => {
+  const line = [...body.replace(/\s+/g, " ").trim()];
+  return line.length > 90 ? `${line.slice(0, 90).join("").trimEnd()}...` : line.join("");
+};
+
+// "Delete several" for one page of a list of questions, above it so it is found without scrolling past 25 cards, then
+// the page's questions and the links to the pages either side. `at` is the page of each list the address names, so
+// moving in one keeps the other where it is. "Delete several" stays on the page with no rows too, keyed by the page
+// asked for rather than the one shown: its "Deleted" line must outlive a delete that empties the list or its last page.
+function QuestionList({ list, which, at }: { list: QuestionPage; which: "new" | "answered"; at: { new?: string; answered?: string } }) {
+  const to = (page: number) => `/app/questions?${new URLSearchParams({ ...at, [which]: String(page) })}#${which}`;
+  return (
+    <div className="flex flex-col gap-5">
+      <DeleteSeveralForm
+        key={`delete-${at[which] ?? "1"}`}
+        which={which}
+        rows={list.rows.map((q) => ({ id: q.id, name: q.name, sent: when.format(q.createdAt), start: start(q.body) }))}
+      />
+      {list.total === 0 ? <p className="dash-muted m-0">{which === "new" ? "No new questions." : "Nothing answered yet."}</p> : null}
+      {list.rows.map((q) => (
+        <QuestionCard key={q.id} q={q} />
+      ))}
+      {list.pages > 1 ? (
+        <nav aria-label={which === "new" ? "Pages of new questions" : "Pages of answered questions"} className="flex flex-wrap items-center gap-x-4 gap-y-2">
+          {list.page > 1 ? (
+            <Link href={to(list.page - 1)} className="underline underline-offset-4">
+              Previous page
+            </Link>
+          ) : null}
+          <span className="dash-muted">
+            Page {list.page} of {list.pages}
+          </span>
+          {list.page < list.pages ? (
+            <Link href={to(list.page + 1)} className="underline underline-offset-4">
+              Next page
+            </Link>
+          ) : null}
+        </nav>
+      ) : null}
+    </div>
+  );
+}
+
+const planWanted = (e: UnfinishedEntry) => (e.plan === "monthly" ? "Month to month" : `${e.months} months, paid upfront`);
 
 const STATE: Record<WaitlistEntry["state"], (e: WaitlistEntry) => string> = {
   waiting: () => "Waiting",
@@ -128,15 +170,58 @@ function WaitlistCard({ e }: { e: WaitlistEntry }) {
   );
 }
 
-async function Questions() {
+/** The most unfinished sign-ups shown, the newest; a flood of them must not bury the questions below. */
+const UNFINISHED_SHOWN = 30;
+
+// People who joined while the spots were full but never sent the intake: how to reach them, before the purge.
+function Unfinished({ entries }: { entries: UnfinishedEntry[] }) {
+  if (entries.length === 0) return null;
+  const more = entries.length - UNFINISHED_SHOWN;
+  return (
+    <div className="flex flex-col gap-3">
+      <h3 className="m-0 text-[16px] font-semibold">Not finished ({entries.length})</h3>
+      <p className="dash-muted m-0 max-w-[60ch]">
+        They filled in the first form but have not sent the intake, so they are not in the queue. Each one is deleted about a day
+        after joining. They can still send the intake if they have that page open. Otherwise they start again on the site.
+      </p>
+      <ul role="list" className="dash-panel m-0 flex list-none flex-col gap-4 p-5">
+        {entries.slice(0, UNFINISHED_SHOWN).map((e) => (
+          <li key={e.id} className="flex flex-col gap-1">
+            <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+              <span className="min-w-0 break-words font-semibold">{e.name}</span>
+              <span className="dash-muted">Joined {when.format(e.waitlistedAt)}</span>
+              <span className="dash-muted">{planWanted(e)}</span>
+            </div>
+            <p className="m-0 break-words">
+              <a href={mailto(e.email)} className="underline underline-offset-4">
+                {e.email}
+              </a>
+              {" · "}
+              {e.phone}
+            </p>
+          </li>
+        ))}
+      </ul>
+      {more > 0 ? <p className="dash-muted m-0">And {more} more, older.</p> : null}
+    </div>
+  );
+}
+
+async function Questions({ searchParams }: { searchParams: Promise<Params> }) {
   await connection();
   await requireCoach();
+  const params = await searchParams;
   const db = await getDb();
   // Before the list is read, so purged questions do not show. Never in the demo; a failure is logged, not shown.
   await purgeOnQuestionsLoad(db, getNow());
   await purgeWaitlistOnLoad(db, getNow());
-  const { fresh, answered } = await listQuestions(db);
+  const { fresh, answered } = await listQuestions(db, { fresh: pageNumber(params.new), answered: pageNumber(params.answered) });
+  const at = {
+    ...(params.new === undefined ? {} : { new: String(pageNumber(params.new)) }),
+    ...(params.answered === undefined ? {} : { answered: String(pageNumber(params.answered)) }),
+  };
   const waitlist = await listWaitlist(db, getNow());
+  const unfinished = await listUnfinished(db);
   // The newest new entry's sent time: Mark seen marks up to it, so one arriving after this page loaded stays new.
   const unseen = waitlist.filter((e) => e.intake.seenAt === null).map((e) => e.intake.submittedAt.getTime());
   const newestNew = unseen.length ? new Date(Math.max(...unseen)) : null;
@@ -177,37 +262,28 @@ async function Questions() {
             ))}
           </div>
         )}
+        <Unfinished entries={unfinished} />
       </section>
 
       <hr className="dash-hr" />
-      <section className="flex flex-col gap-4">
-        <h2 className="m-0 text-[18px] font-semibold">Questions ({fresh.length})</h2>
-        {fresh.length === 0 ? (
-          <p className="dash-muted m-0">No new questions.</p>
-        ) : (
-          <div className="flex flex-col gap-5">
-            {fresh.map((q) => (
-              <QuestionCard key={q.id} q={q} />
-            ))}
-          </div>
-        )}
+      <section id="new" className="flex flex-col gap-4">
+        <h2 className="m-0 text-[18px] font-semibold">Questions ({fresh.total})</h2>
+        <QuestionList list={fresh} which="new" at={at} />
       </section>
 
       <hr className="dash-hr" />
-      <details>
-        <summary className="cursor-pointer text-[18px] font-semibold">Answered ({answered.length})</summary>
-        <div className="mt-3 flex flex-col gap-5">
-          {answered.length === 0 ? <p className="dash-muted m-0 text-[13px]">Nothing answered yet.</p> : null}
-          {answered.map((q) => (
-            <QuestionCard key={q.id} q={q} />
-          ))}
+      {/* Open when the address names a page of it, as its own links do. */}
+      <details id="answered" open={params.answered !== undefined || undefined}>
+        <summary className="cursor-pointer text-[18px] font-semibold">Answered ({answered.total})</summary>
+        <div className="mt-3">
+          <QuestionList list={answered} which="answered" at={at} />
         </div>
       </details>
     </>
   );
 }
 
-export default function Page() {
+export default function Page({ searchParams }: { searchParams: Promise<Params> }) {
   return (
     <div className="dash-shell">
       <section className="dash-main">
@@ -220,7 +296,7 @@ export default function Page() {
           Reply to them yourself. Questions are deleted 12 months after they arrive.
         </p>
         <Suspense fallback={<p className="dash-muted m-0">Loading</p>}>
-          <Questions />
+          <Questions searchParams={searchParams} />
         </Suspense>
       </section>
     </div>

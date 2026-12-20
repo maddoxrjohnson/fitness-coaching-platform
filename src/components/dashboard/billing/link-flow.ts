@@ -78,6 +78,22 @@ export function allMonths(text: Record<string, string>): Record<string, number> 
 }
 
 /**
+ * What the flow does with an edit to a months box. Refused while Save runs (an edit then would start a newer preview
+ * and drop Save's answer). Accepted while a preview runs (else the second digit of "12" is lost); its newer preview
+ * replaces the running one. `preview` is the months to preview again, with the edit in, once every box is valid; else
+ * null.
+ */
+export function monthsEdit(
+  monthsText: Record<string, string>,
+  id: string,
+  text: string,
+  saving: boolean,
+): { accept: boolean; preview: Record<string, number> | null } {
+  if (saving) return { accept: false, preview: null };
+  return { accept: true, preview: allMonths({ ...monthsText, [id]: text }) };
+}
+
+/**
  * Whether the preview shown is the one for the boxes as they are now: every box valid and the same months the preview
  * was worked out with. Only then may Save run, so what it writes is what the coach saw.
  */
@@ -110,9 +126,15 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
     }
     case "previewed": {
       if (action.clientId !== state.clientId || action.seq !== state.seq) return state;
-      // Boxes the coach has filled keep what they hold; only a one-off new to the preview gets its guess.
+      // On the preview step boxes keep what they hold, valid or not (the coach may be mid-edit; the answer only echoes
+      // months already sent); only a one-off new to the preview gets its guess. Coming from the find step (Back, then
+      // Preview), an invalid box was left out of the request, so it takes the server's months and Save can open.
+      const fromFind = state.step !== "preview";
       const monthsText: Record<string, string> = {};
-      for (const [id, m] of Object.entries(action.preview.months)) monthsText[id] = state.monthsText[id] ?? String(m);
+      for (const [id, m] of Object.entries(action.preview.months)) {
+        const typed = state.monthsText[id];
+        monthsText[id] = typed === undefined || (fromFind && monthsValue(typed) === null) ? String(m) : typed;
+      }
       return { ...state, preview: action.preview, monthsText, step: "preview" };
     }
     case "saved":

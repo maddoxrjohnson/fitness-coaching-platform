@@ -7,6 +7,7 @@ import { PORTAL_LINK_TEXT, portalLoginUrl } from "@/lib/site/portal";
 export const metadata: Metadata = {
   title: "Thank you",
   description: "Thanks for paying for coaching with 777 Training and Nutrition.",
+  robots: { index: false, follow: false },
 };
 
 // Static: it reads nothing but the portal link, set at build. Only the Stripe webhook records a payment, so this page cannot be used to claim one.
@@ -23,7 +24,7 @@ export default function Page() {
         <section className="surface-panel sign-in-panel">
           <h1 className="display display-md m-0">Thank you</h1>
           <p className="m-0 text-[length:var(--text-body-lg)] text-[var(--color-text-muted)]">
-            Thanks. Once your payment has gone through, I&apos;ll message you on WhatsApp to get started. A bank payment can
+            Once your payment has gone through, I&apos;ll message you on WhatsApp to get started. A bank payment can
             take a few business days to confirm.
           </p>
           {portal ? (

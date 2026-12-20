@@ -3,7 +3,7 @@
 import { type ReactNode, useEffect, useId, useReducer, useRef, useTransition } from "react";
 import { findStripeAction, previewStripeLinkAction, saveStripeLinkAction } from "@/app/app/billing-link-actions";
 import { fmtDate, money } from "./format";
-import { type Found, allMonths, flowFor, flowReducer, initialFlow, monthsValue, previewCurrent, validMonths } from "./link-flow";
+import { type Found, allMonths, flowFor, flowReducer, initialFlow, monthsEdit, monthsValue, previewCurrent, validMonths } from "./link-flow";
 
 const KIND_LABELS = { monthly: "Monthly", upfront: "One-off" } as const;
 const SUB_LABELS = { active: "Active", cancelling: "Set to cancel", past_due: "Past due", unpaid: "Unpaid", ended: "Ended" } as const;
@@ -16,14 +16,21 @@ function counts(c: { paidInvoices: number; oneOffs: number; subscriptions: numbe
 
 /**
  * The customers found, as radios: "No customer" unless the client is already linked, one linked to another client
- * disabled and named, and for a linked client every customer but its own disabled. While a request runs a pick is
+ * disabled and named, and for a linked client every customer but its own disabled. A client whose customer was deleted
+ * in Stripe is shown as an unlinked one, with a line saying why. While a request runs a pick is
  * ignored rather than the radios disabled, so keyboard focus is never dropped.
  */
 export function CustomerChoices({ found, name, customerId, busy, onPick }: { found: Found; name: string; customerId: string | null; busy: boolean; onPick: (id: string | null) => void }) {
   return (
     <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0" aria-busy={busy || undefined}>
       <legend className="mb-1 p-0 text-[13px] font-semibold">Customer</legend>
-      {found.fixedCustomerId ? <p className="dash-muted m-0 text-[13px]">This client is linked to the customer below; Refresh reads it again.</p> : null}
+      {found.goneCustomerId ? (
+        <p className="dash-muted m-0 text-[13px]">
+          This client&apos;s Stripe customer was deleted in Stripe. Pick another customer to link instead, or No customer to add guest payments only.
+        </p>
+      ) : found.fixedCustomerId ? (
+        <p className="dash-muted m-0 text-[13px]">This client is linked to the customer below; Refresh reads it again.</p>
+      ) : null}
       {!found.fixedCustomerId ? (
         <label className="flex items-start gap-2 text-[14px]">
           <input type="radio" name={name} checked={customerId === null} onChange={() => (busy ? undefined : onPick(null))} />
@@ -169,14 +176,12 @@ export default function StripeLinkFlow({ clientId, mode }: { clientId: string; m
   };
 
   const changeMonths = (id: string, text: string) => {
-    // Ignored while Save runs, as the radios are: an edit then would start a newer preview and drop Save's answer.
-    // While a preview runs the edit goes through (else the second digit of "12" is lost) and its newer preview
-    // replaces the running one, whose answer is then ignored.
-    if (pending && saveSeq.current === seq.current) return;
+    // Ignored while Save runs, as the radios are; while a preview runs the edit goes through (see monthsEdit).
+    const edit = monthsEdit(state.monthsText, id, text, pending && saveSeq.current === seq.current);
+    if (!edit.accept) return;
     dispatch({ type: "months", id, text });
     // Once every box is valid the preview runs again, so the paid-through shown is the one Save writes.
-    const months = allMonths({ ...state.monthsText, [id]: text });
-    if (months) preview(months);
+    if (edit.preview) preview(edit.preview);
   };
 
   const close = () => {

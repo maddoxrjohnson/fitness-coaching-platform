@@ -134,7 +134,7 @@ function AlertsPanel({ mode, state }: { mode: "db" | "disk" | "demo" | "invalid"
         <>
           <p className="dash-muted m-0 max-w-[60ch]">
             After each check, one email lists anything new: missed, overdue or incomplete check-ins, payments, new intakes, inbox
-            problems, each sign-in, repeated sign-in attempts with the right password but a wrong code, and clients due for deletion under the privacy policy (each once, linked to Delete this person). It goes from the connected Google account to itself, never to a client. While alerts are off, new items are
+            problems, failed checkouts, offers, questions, intakes or Stripe updates on the website (each kind about 4 times a day at most), each sign-in, repeated sign-in attempts with the right password but a wrong code, and clients due for deletion under the privacy policy (each once, linked to Delete this person). It goes from the connected Google account to itself, never to a client. While alerts are off, new items are
             recorded but not sent.
           </p>
           <p className="dash-muted m-0 max-w-[60ch]">

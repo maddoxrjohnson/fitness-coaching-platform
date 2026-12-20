@@ -24,6 +24,8 @@ vi.mock("next/navigation", async (importOriginal) => ({ ...(await importOriginal
 
 // Stripe never answers for real: the actions get this fake account, whose calls a test counts or makes fail.
 let customers: Stripe.Customer[];
+/** Customers deleted in Stripe: retrieveCustomer gives null for them, as for one Stripe never had. */
+let deleted: Set<string>;
 let sessions: Stripe.Checkout.Session[];
 let invoices: Stripe.Invoice[];
 let intents: Stripe.PaymentIntent[];
@@ -39,6 +41,7 @@ const fake: CoachStripe = {
   customersByEmail: (email) => read("customersByEmail", customers.filter((c) => c.email === email)),
   customersByName: (name) => read("customersByName", customers.filter((c) => c.name === name)),
   retrieveCustomer: (id) => read("retrieveCustomer", customers.find((c) => c.id === id) ?? null),
+  customerDeleted: (id) => read("customerDeleted", deleted.has(id)),
   completeSessionsByEmail: (email) => read("completeSessionsByEmail", sessions.filter((s) => s.customer_details?.email === email)),
   retrieveSession: (id) => read("retrieveSession", sessions.find((s) => s.id === id) ?? null),
   paidInvoices: (customer) => read("paidInvoices", invoices.filter((i) => i.customer === customer)),
@@ -112,6 +115,7 @@ function account() {
 
 beforeEach(() => {
   customers = [];
+  deleted = new Set();
   sessions = [];
   invoices = [];
   intents = [];
@@ -213,6 +217,7 @@ describe("the steps on a database", () => {
     expect(await findStripeAction({ clientId })).toEqual({
       status: "done",
       fixedCustomerId: null,
+      goneCustomerId: null,
       searchedId: null,
       customers: [{ id: "cus_T1", name: "Casey Fixture", email: "casey@example.com", createdOn: "2026-11-21", paidInvoices: 1, oneOffs: 0, subscriptions: 1, linkedTo: null }],
       guestPayments: [{ sessionId: "cs_test_G1", email: "casey@example.com", paidOn: "2026-10-19", amountCents: 39000, currency: "USD", recorded: false, recordedElsewhere: false }],
@@ -311,11 +316,74 @@ describe("the steps on a database", () => {
   it("keeps a linked client on its own customer: Find uses it, and another one is refused", async () => {
     await db.update(schema.clients).set({ stripeCustomerId: "cus_T1" }).where(eq(schema.clients.id, clientId));
     customers.push({ id: "cus_T2", object: "customer", name: "Someone Else", email: "else@example.com", created: unix("2026-01-01T00:00:00Z") } as unknown as Stripe.Customer);
-    expect(await findStripeAction({ clientId, customerId: "cus_T2" })).toMatchObject({ status: "done", fixedCustomerId: "cus_T1", searchedId: "cus_T1" });
+    expect(await findStripeAction({ clientId, customerId: "cus_T2" })).toMatchObject({ status: "done", fixedCustomerId: "cus_T1", goneCustomerId: null, searchedId: "cus_T1" });
     expect(await previewStripeLinkAction({ clientId, customerId: "cus_T2", guestSessionIds: [] })).toEqual({
       status: "error",
       message: "This client is already linked to a Stripe customer; Refresh uses that customer.",
     });
     expect(await saveStripeLinkAction({ clientId, customerId: null, guestSessionIds: ["cs_test_G1"], months: { pi_cs_test_G1: 2 } })).toMatchObject({ status: "error" });
+  });
+
+  it("asks Stripe whether the customer was deleted only for a client that has one", async () => {
+    expect(await findStripeAction({ clientId })).toMatchObject({ status: "done" });
+    expect(await previewStripeLinkAction({ clientId, customerId: "cus_T1", guestSessionIds: [] })).toMatchObject({ status: "done" });
+    expect(await saveStripeLinkAction({ clientId, customerId: "cus_T1", guestSessionIds: [], months: {} })).toMatchObject({ status: "done" });
+    expect(calls).not.toContain("customerDeleted");
+  });
+
+  describe("a client whose Stripe customer was deleted in Stripe", () => {
+    const dead = "cus_Dead";
+    const stored = async () => (await db.select({ id: schema.clients.stripeCustomerId }).from(schema.clients).where(eq(schema.clients.id, clientId)))[0].id;
+    beforeEach(async () => {
+      await db.update(schema.clients).set({ stripeCustomerId: dead }).where(eq(schema.clients.id, clientId));
+      deleted.add(dead);
+    });
+
+    it("is found as an unlinked client, with the deleted customer named", async () => {
+      expect(await findStripeAction({ clientId })).toMatchObject({
+        status: "done",
+        fixedCustomerId: null,
+        goneCustomerId: dead,
+        searchedId: null,
+        customers: [{ id: "cus_T1", linkedTo: null }],
+      });
+      expect(await findStripeAction({ clientId, customerId: "cus_T1" })).toMatchObject({ status: "done", fixedCustomerId: null, goneCustomerId: dead, searchedId: "cus_T1" });
+    });
+
+    it("previews and saves another customer, which replaces the deleted one", async () => {
+      const choice = { clientId, customerId: "cus_T1", guestSessionIds: [] as string[] };
+      expect(await previewStripeLinkAction(choice)).toMatchObject({ status: "done", add: [{ id: "in_T1" }] });
+      expect(await saveStripeLinkAction({ ...choice, months: {} })).toEqual({
+        status: "done",
+        message: "Recorded 1 payment. Paid through Dec 21, 2026. Linked to the new Stripe customer.",
+      });
+      expect(await stored()).toBe("cus_T1");
+      const [audit] = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "billing.linked"));
+      expect(audit.meta).toMatchObject({ customerLinked: true, customerReplaced: true });
+    });
+
+    it("saves guest payments only with no customer, keeping the deleted one stored", async () => {
+      expect(await saveStripeLinkAction({ clientId, customerId: null, guestSessionIds: ["cs_test_G1"], months: { pi_cs_test_G1: 3 } })).toEqual({
+        status: "done",
+        message: "Recorded 1 payment. Paid through Jan 19, 2027.",
+      });
+      expect(await stored()).toBe(dead);
+    });
+
+    it("refuses the deleted customer itself", async () => {
+      const refused = { status: "error", message: "This client's Stripe customer was deleted in Stripe. Close this and open Refresh again to pick another customer, or No customer." };
+      expect(await previewStripeLinkAction({ clientId, customerId: dead, guestSessionIds: [] })).toEqual(refused);
+      expect(await saveStripeLinkAction({ clientId, customerId: dead, guestSessionIds: [], months: {} })).toEqual(refused);
+    });
+
+    it("still refuses another customer when Stripe never had the stored one (not a deletion)", async () => {
+      deleted.delete(dead);
+      // Searched as the client's own customer, so Find says Stripe has no such id, as before.
+      expect(await findStripeAction({ clientId })).toEqual({ status: "error", message: "No Stripe customer has that id." });
+      const refused = { status: "error", message: "This client is already linked to a Stripe customer; Refresh uses that customer." };
+      expect(await previewStripeLinkAction({ clientId, customerId: "cus_T1", guestSessionIds: [] })).toEqual(refused);
+      expect(await saveStripeLinkAction({ clientId, customerId: "cus_T1", guestSessionIds: [], months: {} })).toEqual(refused);
+      expect(await stored()).toBe(dead);
+    });
   });
 });

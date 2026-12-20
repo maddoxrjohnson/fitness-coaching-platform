@@ -36,6 +36,9 @@ const fake: CoachStripe = {
   async retrieveCustomer(id) {
     return customers.find((c) => c.id === id) ?? null;
   },
+  async customerDeleted() {
+    return false;
+  },
   async completeSessionsByEmail(email) {
     return sessions.filter((s) => s.status === "complete" && s.customer_details?.email === email);
   },
@@ -190,8 +193,8 @@ async function shapeC() {
   return c;
 }
 
-const link = async (clientId: string, customerId: string | null, guestSessionIds: string[] = [], months: Record<string, number> = {}) =>
-  applyLink(db, { clientId, customerId, history: await readStripeHistory(fake, { customerId, guestSessionIds }), months, now: NOW, readAt: READ_AT });
+const link = async (clientId: string, customerId: string | null, guestSessionIds: string[] = [], months: Record<string, number> = {}, replaceCustomerId?: string | null) =>
+  applyLink(db, { clientId, customerId, history: await readStripeHistory(fake, { customerId, guestSessionIds }), months, now: NOW, readAt: READ_AT, replaceCustomerId });
 
 function invoiceEvent(inv: Stripe.Invoice, id: string, created = NOW): Stripe.Event {
   return { id, object: "event", type: "invoice.paid", created: created.getTime() / 1000, data: { object: inv } } as unknown as Stripe.Event;
@@ -485,7 +488,7 @@ describe("applyLink", () => {
   it("records shape A: payments, customer, paid-through, subscription, one audit row without names", async () => {
     const c = await shapeA();
     const result = await link(c.id, "cus_A1");
-    expect(result).toEqual({ added: 4, alreadyRecorded: 0, subscriptions: 1, paidThrough: "2027-01-03", customerLinked: true, lapsedCleared: false });
+    expect(result).toEqual({ added: 4, alreadyRecorded: 0, subscriptions: 1, paidThrough: "2027-01-03", customerLinked: true, customerReplaced: false, lapsedCleared: false });
     expect(await clientRow(c.id)).toMatchObject({ stripeCustomerId: "cus_A1", paidThrough: "2027-01-03", billingLapsed: false });
     const rows = await paymentRows();
     expect(rows.map((p) => [p.stripeObjectId, p.source, p.kind, p.months, p.stripeSubscriptionId, p.amountCents, p.currency])).toEqual([
@@ -497,7 +500,7 @@ describe("applyLink", () => {
     expect(rows.every((p) => p.recordedAt.getTime() === NOW.getTime() && p.clientId === c.id)).toBe(true);
     expect(await db.select().from(schema.subscriptions)).toEqual([expect.objectContaining({ stripeSubscriptionId: "sub_A1", clientId: c.id, status: "active", eventAt: READ_AT })]);
     const audit = await db.select().from(schema.auditLog);
-    expect(audit).toEqual([expect.objectContaining({ action: "billing.linked", entity: "client", entityId: c.id, meta: { added: 4, alreadyRecorded: 0, subscriptions: 1, customerLinked: true, lapsedCleared: false } })]);
+    expect(audit).toEqual([expect.objectContaining({ action: "billing.linked", entity: "client", entityId: c.id, meta: { added: 4, alreadyRecorded: 0, subscriptions: 1, customerLinked: true, customerReplaced: false, lapsedCleared: false } })]);
     expect(JSON.stringify(audit)).not.toMatch(/Morgan|example\.(com|net)/);
   });
 
@@ -512,7 +515,7 @@ describe("applyLink", () => {
   it("records shape C, and a second link adds nothing", async () => {
     const c = await shapeC();
     expect(await link(c.id, "cus_C1", ["cs_C1"], { pi_cs_C1: 3 })).toMatchObject({ added: 2, paidThrough: "2027-01-19" });
-    expect(await link(c.id, "cus_C1", ["cs_C1"])).toEqual({ added: 0, alreadyRecorded: 2, subscriptions: 1, paidThrough: "2027-01-19", customerLinked: false, lapsedCleared: false });
+    expect(await link(c.id, "cus_C1", ["cs_C1"])).toEqual({ added: 0, alreadyRecorded: 2, subscriptions: 1, paidThrough: "2027-01-19", customerLinked: false, customerReplaced: false, lapsedCleared: false });
     expect(await paymentRows()).toHaveLength(2);
   });
 
@@ -533,6 +536,41 @@ describe("applyLink", () => {
   it("refuses a client already linked to a different customer", async () => {
     const c = await shapeA({ stripeCustomerId: "cus_Elsewhere" });
     await expect(link(c.id, "cus_A1")).rejects.toThrow("already linked to a different Stripe customer");
+  });
+
+  it("replaces a stored customer the caller found deleted, only when the locked row still holds that one", async () => {
+    const c = await shapeA({ stripeCustomerId: "cus_Gone" });
+    // No id to replace, or another one than the client holds: refused as before, and nothing written.
+    await expect(link(c.id, "cus_A1")).rejects.toThrow("already linked to a different Stripe customer");
+    await expect(link(c.id, "cus_A1", [], {}, "cus_Other")).rejects.toThrow("Stripe link changed meanwhile");
+    expect(await paymentRows()).toEqual([]);
+    const result = await link(c.id, "cus_A1", [], {}, "cus_Gone");
+    expect(result).toMatchObject({ added: 4, customerLinked: true, customerReplaced: true });
+    expect((await clientRow(c.id)).stripeCustomerId).toBe("cus_A1");
+    const audit = await db.select().from(schema.auditLog);
+    expect(audit).toEqual([expect.objectContaining({ action: "billing.linked", meta: { added: 4, alreadyRecorded: 0, subscriptions: 1, customerLinked: true, customerReplaced: true, lapsedCleared: false } })]);
+    expect(JSON.stringify(audit)).not.toMatch(/cus_/);
+  });
+
+  it("keeps a deleted stored customer on a link with no customer", async () => {
+    const c = await shapeB({ stripeCustomerId: "cus_Gone" });
+    expect(await link(c.id, null, ["cs_B1"], { pi_cs_B1: 3 }, "cus_Gone")).toMatchObject({ added: 1, customerLinked: false, customerReplaced: false });
+    expect((await clientRow(c.id)).stripeCustomerId).toBe("cus_Gone");
+  });
+
+  it("refuses a guest-only link once another tab replaced the deleted customer", async () => {
+    const c = await shapeB({ stripeCustomerId: "cus_New" });
+    await expect(link(c.id, null, ["cs_B1"], { pi_cs_B1: 3 }, "cus_Gone")).rejects.toThrow("Stripe link changed meanwhile");
+    expect((await clientRow(c.id)).stripeCustomerId).toBe("cus_New");
+    expect(await paymentRows()).toEqual([]);
+  });
+
+  it("still refuses, when replacing a deleted customer, one linked to another client", async () => {
+    const c = await shapeA({ stripeCustomerId: "cus_Gone" });
+    await client("Dana Other", "dana@example.com", { stripeCustomerId: "cus_A1" });
+    await expect(link(c.id, "cus_A1", [], {}, "cus_Gone")).rejects.toThrow("That Stripe customer is already linked to Dana Other.");
+    expect((await clientRow(c.id)).stripeCustomerId).toBe("cus_Gone");
+    expect(await paymentRows()).toEqual([]);
   });
 
   it("refuses a one-off without months, or months outside 1 to 48", async () => {
@@ -597,6 +635,24 @@ describe("applyLink: dating, alerts and the lapsed flag", () => {
     subs[0] = { ...subs[0], status: "past_due" } as Stripe.Subscription;
     expect(await link(c.id, "cus_A1")).toMatchObject({ lapsedCleared: false });
     expect((await clientRow(c.id)).billingLapsed).toBe(true);
+  });
+
+  it("keeps the lapsed flag when a linked one-off is newer than a past-due subscription", async () => {
+    const c = await shapeA({ billingLapsed: true });
+    subs[0] = { ...subs[0], status: "past_due" } as Stripe.Subscription;
+    intent("pi_A_oneoff", "cus_A1", 40000, "2026-12-10T15:00:00Z");
+    expect(await link(c.id, "cus_A1", [], { pi_A_oneoff: 2 })).toMatchObject({ added: 5, lapsedCleared: false });
+    expect((await paymentRows()).at(-1)).toMatchObject({ stripeObjectId: "pi_A_oneoff", kind: "upfront", source: "linked" });
+    expect((await clientRow(c.id)).billingLapsed).toBe(true);
+  });
+
+  it("sets the lapsed flag when linking a past-due subscription behind a newer linked one-off, auditing only the link", async () => {
+    const c = await shapeA();
+    subs[0] = { ...subs[0], status: "past_due" } as Stripe.Subscription;
+    intent("pi_A_oneoff", "cus_A1", 40000, "2026-12-10T15:00:00Z");
+    expect(await link(c.id, "cus_A1", [], { pi_A_oneoff: 2 })).toMatchObject({ added: 5, lapsedCleared: false });
+    expect((await clientRow(c.id)).billingLapsed).toBe(true);
+    expect((await db.select().from(schema.auditLog)).map((a) => a.action)).toEqual(["billing.linked"]);
   });
 
   it("tells a customer-index conflict (a link of the same customer committed first) from other errors", () => {

@@ -41,6 +41,34 @@ describe("pipeline actions outside the demo", () => {
     expect((await db.select().from(schema.clients).where(eq(schema.clients.id, c.id)))[0].status).toBe("approved");
   });
 
+  it("reopens an archived client at paid while their plan still runs, else at approved", async () => {
+    const day = 24 * 60 * 60 * 1000;
+    const date = (offset: number) => new Date(Date.now() + offset * day).toISOString().slice(0, 10);
+    const reopened = async (paidThrough: string, email: string | null = null) => {
+      const [c] = await db.insert(schema.clients).values({ displayName: "Robin Test", timezone: "UTC", status: "archived", coachingEndedOn: date(-1), paidThrough, email }).returning();
+      await db.insert(schema.payments).values({
+        clientId: c.id,
+        stripeObjectId: `obj_test_${c.id}`,
+        kind: "upfront",
+        amountCents: 40000,
+        currency: "USD",
+        paidAt: new Date(Date.now() - 60 * day),
+        paidThrough,
+      });
+      await reopenClientAction(form({ clientId: c.id }));
+      const [row] = await db.select().from(schema.clients).where(eq(schema.clients.id, c.id));
+      expect(row.coachingEndedOn).toBeNull();
+      return row.status;
+    };
+    expect(await reopened(date(30))).toBe("paid");
+    expect(await reopened(date(-5))).toBe("approved");
+    // Someone who signed up again while archived has a second client holding their spot; one person never takes two.
+    const [again] = await db.insert(schema.clients).values({ displayName: "Robin Test", timezone: "UTC", status: "paid", email: "Robin@example.com" }).returning();
+    expect(await reopened(date(30), "robin@example.com")).toBe("approved");
+    await db.update(schema.clients).set({ status: "lapsed" }).where(eq(schema.clients.id, again.id));
+    expect(await reopened(date(30), "robin@example.com")).toBe("paid");
+  });
+
   it("ignores new and converted posted as an application's status", async () => {
     const [a] = await db
       .insert(schema.applications)

@@ -3,12 +3,17 @@ import Image from "next/image";
 import Link from "next/link";
 import { Suspense } from "react";
 import { connection } from "next/server";
+import { draftIsOver } from "@/components/intake/draft";
+import ForgetDraft from "@/components/intake/ForgetDraft";
 import IntakeForm from "@/components/intake/IntakeForm";
 import PaymentWait from "@/components/intake/PaymentWait";
+import AskLine from "@/components/site/AskLine";
+import FormLoading from "@/components/site/FormLoading";
 import SiteFooter from "@/components/site/SiteFooter";
 import { getDb } from "@/db/client";
 import { INTAKE_DONE } from "@/lib/intake/done-text";
 import { type IntakeLinkState, intakeLink } from "@/lib/intake/submit";
+import { intakeDraftKey } from "@/lib/intake/token";
 import { errorFields } from "@/lib/log/error-fields";
 import { WAIVER } from "@/lib/intake/waiver";
 import { PORTAL_LINK_TEXT, portalLoginUrl } from "@/lib/site/portal";
@@ -56,6 +61,16 @@ async function Intake({ searchParams }: { searchParams: PageProps<"/intake">["se
     console.error("intake page failed", errorFields(err));
     state = "error";
   }
+  const draftKey = intakeDraftKey(token) ?? "";
+  return (
+    <>
+      {draftKey && draftIsOver(state) ? <ForgetDraft draftKey={draftKey} /> : null}
+      <LinkPage state={state} waitlist={waitlist} token={token} draftKey={draftKey} />
+    </>
+  );
+}
+
+function LinkPage({ state, waitlist, token, draftKey }: { state: IntakeLinkState | "error"; waitlist: boolean; token: string; draftKey: string }) {
   switch (state) {
     case "error":
       return (
@@ -69,6 +84,7 @@ async function Intake({ searchParams }: { searchParams: PageProps<"/intake">["se
         <>
           <h1 className="display display-md m-0">{INTAKE_DONE.invalid.heading}</h1>
           <p className={muted}>{INTAKE_DONE.invalid.text}</p>
+          <AskLine />
         </>
       );
     case "expired":
@@ -76,6 +92,7 @@ async function Intake({ searchParams }: { searchParams: PageProps<"/intake">["se
         <>
           <h1 className="display display-md m-0">{INTAKE_DONE.expired.heading}</h1>
           <p className={muted}>{INTAKE_DONE.expired.text}</p>
+          <AskLine />
         </>
       );
     case "confirming":
@@ -113,6 +130,7 @@ async function Intake({ searchParams }: { searchParams: PageProps<"/intake">["se
         <IntakeForm
           action={submitIntakeAction}
           token={token}
+          draftKey={draftKey}
           waiver={WAIVER.text}
           waiverVersion={WAIVER.version}
           waiverSha256={WAIVER.sha256}
@@ -142,7 +160,7 @@ export default function Page({ searchParams }: PageProps<"/intake">) {
           </Link>
         </header>
         <section className="surface-panel sign-in-panel intake-panel">
-          <Suspense fallback={<p className={muted}>Loading</p>}>
+          <Suspense fallback={<FormLoading />}>
             <Intake searchParams={searchParams} />
           </Suspense>
         </section>

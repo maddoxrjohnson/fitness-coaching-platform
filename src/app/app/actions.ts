@@ -16,6 +16,7 @@ import { SAME_NEW_DAY, listExceptions, removeException, setException, validateEx
 import { placeMovedDay } from "@/lib/checkins/tray";
 import { errorFields } from "@/lib/log/error-fields";
 import { saveClientWeek } from "@/lib/clients/client-weeks";
+import { reopenStage } from "@/lib/clients/reopen";
 import { setClientStage } from "@/lib/clients/stage";
 import { getClientDetail, getSeasoningBlocks, listFoods, markReviewed } from "@/lib/dashboard/queries";
 import { getNow, isDemo } from "@/lib/demo";
@@ -220,13 +221,14 @@ export const setClientStageAction = safeAction("setClientStageAction", async (_p
   return { status: "saved", message: result.changed ? "Stage saved." : "No changes to save." };
 });
 
-/** Reopens an archived client at the "approved" stage. */
+/** Reopens an archived client, at "paid" while their plan still runs, else at "approved" (see reopenStage). */
 export const reopenClientAction = safeVoidAction("reopenClientAction", async (formData: FormData): Promise<void> => {
   await requireCoach();
   if (isDemo()) return; // The demo is shared; this form has no message to show.
   const clientId = String(formData.get("clientId") ?? "");
   if (!ID.test(clientId)) return;
-  const result = await setClientStage(await getDb(), clientId, "approved", "archived");
+  const db = await getDb();
+  const result = await setClientStage(db, clientId, await reopenStage(db, clientId, getNow()), "archived");
   if (result.ok && result.changed) revalidatePipeline();
 });
 
@@ -315,7 +317,7 @@ export const savePricingAction = safeAction("savePricingAction", async (_prev: P
   const changed = await savePricing(db, checked.value);
   revalidatePath("/");
   revalidatePath("/app/pricing");
-  return { status: "saved", message: changed ? "Saved. The website shows the new prices." : "No changes to save." };
+  return { status: "saved", message: changed ? "Saved. Checkout uses the new prices now; the website can take up to an hour to show them." : "No changes to save." };
 });
 
 export type MaxClientsFormState = { status: "idle" | "saved" | "error"; message?: string; error?: string };

@@ -16,6 +16,7 @@ import HistoryList from "./HistoryList";
 import ImportedPlanLog from "./ImportedPlanLog";
 import BillingPanel from "./BillingPanel";
 import IntakePanel from "./IntakePanel";
+import ContactLine from "./ContactLine";
 import ClientSheet from "./ClientSheet";
 import MoveCheckin from "./MoveCheckin";
 import WeekReviewed from "./WeekReviewed";
@@ -139,6 +140,7 @@ export default function ClientDetail({
             {latest ? `Week ${latest.week}. ` : ""}{checksIn}, {tzName(detail.timezone, now)}.
             {sent ? ` Last sent ${sent}.` : ""}
           </p>
+          <ContactLine phone={detail.phone} email={detail.email} />
         </div>
         <span className="grow" />
         {bringIn ? (

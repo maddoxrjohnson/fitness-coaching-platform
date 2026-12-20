@@ -64,6 +64,8 @@ export function coachStripe(): CoachStripe {
       const c = await orNull(stripe().customers.retrieve(id));
       return c && !c.deleted ? c : null;
     },
+    // A customer Stripe never had is not deleted: only the deleted stub Stripe keeps counts.
+    customerDeleted: async (id) => (await orNull(stripe().customers.retrieve(id)))?.deleted === true,
     completeSessionsByEmail: (email) => stripe().checkout.sessions.list({ customer_details: { email }, status: "complete", limit: 100 }).autoPagingToArray({ limit: LIST_LIMIT }),
     retrieveSession: (id) => orNull(stripe().checkout.sessions.retrieve(id)),
     paidInvoices: (customer) =>
@@ -93,6 +95,19 @@ export function billingStripe(): StripeCalls {
       await getStripe().subscriptions.cancel(id);
     },
   };
+}
+
+/**
+ * Closes an open Checkout Session (ExpireSession, ./checkout). Stripe refuses one that is paid, expired or unknown: fine.
+ * One short try, as a visitor is waiting for their own payment page while it runs.
+ */
+export async function expireSession(id: string): Promise<void> {
+  try {
+    await getStripe().checkout.sessions.expire(id, {}, { timeout: 4000, maxNetworkRetries: 0 });
+  } catch (err) {
+    if (err instanceof Stripe.errors.StripeInvalidRequestError) return;
+    throw err;
+  }
 }
 
 /**
@@ -128,14 +143,22 @@ export async function verifyWebhook(rawBody: string, signature: string | null, s
 }
 
 const CUSTOMER_ID = /^cus_[A-Za-z0-9]+$/;
+const SUBSCRIPTION_ID = /^sub_[A-Za-z0-9]+$/;
+
+const dashboardKey = () => process.env.STRIPE_COACH_KEY || process.env.STRIPE_SECRET_KEY;
+const dashboard = (key: string | undefined) => `https://dashboard.stripe.com${key && /^(sk|rk)_test_/.test(key) ? "/test" : ""}`;
 
 /**
  * The customer's page in the Stripe dashboard: under /test when the key in use is a test key, else live. The key is the
  * coach app's (STRIPE_COACH_KEY) when set, else the site's secret key. Only the key's prefix is read, on the server; the
  * key is never sent anywhere. Null for an id that is not a customer id.
  */
-export function stripeCustomerUrl(customerId: string, key = process.env.STRIPE_COACH_KEY || process.env.STRIPE_SECRET_KEY): string | null {
+export function stripeCustomerUrl(customerId: string, key = dashboardKey()): string | null {
   if (!CUSTOMER_ID.test(customerId)) return null;
-  const test = Boolean(key && /^(sk|rk)_test_/.test(key));
-  return `https://dashboard.stripe.com${test ? "/test" : ""}/customers/${customerId}`;
+  return `${dashboard(key)}/customers/${customerId}`;
+}
+
+/** The subscription's page in the Stripe dashboard, worked out as the customer's is. Null for an id that is not one. */
+export function stripeSubscriptionUrl(subscriptionId: string, key = dashboardKey()): string | null {
+  return SUBSCRIPTION_ID.test(subscriptionId) ? `${dashboard(key)}/subscriptions/${subscriptionId}` : null;
 }

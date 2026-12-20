@@ -8,9 +8,9 @@ const REQUIRED = { goal: "Build muscle", height: "5 ft 10", weight: "185 lb", he
 describe("validateIntake", () => {
   it("asks the 15 questions in the form's order", () => {
     expect(QUESTIONS_V1.map((q) => q.id)).toEqual([
-      "about", "goal", "meals", "protein", "carbs", "fats", "fruits", "liftDays", "restDays", "lagging", "height", "weight", "health", "checkinDay", "questions",
+      "checkinDay", "about", "goal", "meals", "protein", "carbs", "fats", "fruits", "liftDays", "restDays", "lagging", "height", "weight", "health", "questions",
     ]);
-    expect(QUESTIONS_V1.filter((q) => q.required).map((q) => q.id)).toEqual(["goal", "height", "weight", "health", "checkinDay"]);
+    expect(QUESTIONS_V1.filter((q) => q.required).map((q) => q.id)).toEqual(["checkinDay", "goal", "height", "weight", "health"]);
   });
 
   it("accepts the required answers alone, tidied, and gives the check-in weekday", () => {

@@ -134,7 +134,7 @@ async function Pipeline() {
   const now = getNow();
   // Before the list is read, so purged applications do not show. Never in the demo; a failure is logged, not shown.
   await purgeOnPipelineLoad(db, now);
-  const { applied, closedApplications, clients, paymentsRecordedUpTo } = await listPipeline(db);
+  const { applied, closedApplications, clients, paymentsRecordedUpTo } = await listPipeline(db, now);
   const due = await clientsDueForDeletion(db, now);
   const archivedClients = clients.filter((c) => c.status === "archived");
   // Clients left at the column default; none are made that way today, but they must not vanish.

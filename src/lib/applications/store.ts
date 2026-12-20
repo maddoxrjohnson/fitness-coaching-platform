@@ -1,6 +1,7 @@
 import { asc, count, desc, eq, inArray, sql } from "drizzle-orm";
 import { applications, auditLog, clients, payments } from "../../db/schema";
 import type { Db } from "../../db/types";
+import { currentPayments } from "../billing/summary";
 import { type ApplicationInput, MAX_COACH_NOTE } from "./validate";
 
 export type ApplicationStatus = (typeof applications.$inferSelect)["status"];
@@ -21,7 +22,10 @@ export type PipelineClient = {
   status: ClientStage;
   /** Client-local date paid up to; null when no payment is recorded. */
   paidThrough: string | null;
-  /** The plan of the client's latest payment; null when none is recorded. */
+  /**
+   * The plan of the client's current payment, as the Billing panel reads it (billing/summary.ts currentPayments: the
+   * latest, or a running subscription's over a later one-off linked from Stripe); null when none is recorded.
+   */
   plan: "monthly" | "upfront" | null;
 };
 
@@ -39,8 +43,8 @@ export type Pipeline = {
   paymentsRecordedUpTo: Date | null;
 };
 
-/** Everything the Pipeline page shows. Converted applications are shown through their client. */
-export async function listPipeline(db: Db): Promise<Pipeline> {
+/** Everything the Pipeline page shows on `now`. Converted applications are shown through their client. */
+export async function listPipeline(db: Db, now: Date): Promise<Pipeline> {
   const fresh = await db.select().from(applications).where(eq(applications.status, "new")).orderBy(asc(applications.createdAt));
   const seen = await db.select().from(applications).where(eq(applications.status, "reviewed")).orderBy(desc(applications.createdAt));
   const closedApplications = await db
@@ -49,27 +53,41 @@ export async function listPipeline(db: Db): Promise<Pipeline> {
     .where(inArray(applications.status, ["declined", "archived"]))
     .orderBy(desc(applications.createdAt));
   const rows = await db
-    .select({ id: clients.id, name: clients.displayName, startDate: clients.startDate, status: clients.status, paidThrough: clients.paidThrough })
+    .select({
+      id: clients.id,
+      name: clients.displayName,
+      startDate: clients.startDate,
+      status: clients.status,
+      paidThrough: clients.paidThrough,
+      billingLapsed: clients.billingLapsed,
+      timezone: clients.timezone,
+    })
     .from(clients)
     .orderBy(asc(clients.displayName));
-  // Each client's latest payment (by paid-at), and the latest recorded-at over that client's sign-up payments (those
-  // a checkout recorded; renewals are not counted as new payments, so they never move the seen mark).
+  const plans = await currentPayments(db, rows, now);
+  // The latest recorded-at over each client's sign-up payments (those a checkout recorded; renewals are not counted as
+  // new payments, so they never move the seen mark).
   const latest = await db
     .selectDistinctOn([payments.clientId], {
       clientId: payments.clientId,
-      kind: payments.kind,
       recordedUpTo: sql<Date | null>`max(${payments.recordedAt}) filter (where ${payments.source} = 'checkout') over (partition by ${payments.clientId})`.mapWith(
         payments.recordedAt,
       ),
     })
     .from(payments)
     .orderBy(payments.clientId, desc(payments.paidAt), desc(payments.recordedAt));
-  const plans = new Map(latest.map((p) => [p.clientId, p.kind]));
   const paymentsRecordedUpTo = latest.reduce<Date | null>((max, p) => (!p.recordedUpTo || (max && max >= p.recordedUpTo) ? max : p.recordedUpTo), null);
   return {
     applied: [...fresh, ...seen],
     closedApplications,
-    clients: rows.map((c) => ({ ...c, plan: plans.get(c.id) ?? null })),
+    clients: rows.map((c) => ({
+      id: c.id,
+      name: c.name,
+      startDate: c.startDate,
+      status: c.status,
+      paidThrough: c.paidThrough,
+      plan: plans.get(c.id)?.kind ?? null,
+    })),
     paymentsRecordedUpTo,
   };
 }

@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import * as schema from "../../db/schema";
 import { applyMigrations } from "../../db/migrate-sql";
 import { testPg } from "../../db/test-pg";
-import { billingAlerts, getBillingPanel } from "./summary";
+import { billingAlerts, getBillingPanel, planStillRuns } from "./summary";
 
 // 15 Nov 2026, 3:00 AM UTC: still 14 Nov in Chicago.
 const NOW = new Date("2026-11-15T03:00:00Z");
@@ -110,6 +110,52 @@ describe("billingAlerts", () => {
   });
 });
 
+describe("planStillRuns", () => {
+  const sub = (clientId: string, id: string, status: typeof schema.subscriptions.$inferInsert["status"], endsOn: string | null = null) =>
+    db.insert(schema.subscriptions).values({ stripeSubscriptionId: id, clientId, status, endsOn, eventAt: NOW });
+  const runs = (id: string) => planStillRuns(db, id, NOW);
+
+  it("is false with no such client, no payments, or an upfront block past its last day", async () => {
+    expect(await runs("00000000-0000-4000-8000-000000000009")).toBe(false);
+    expect(await runs((await client("No Payments")).id)).toBe(false);
+    const block = await client("Block Over", { paidThrough: "2026-11-13" });
+    await pay(block.id, "upfront", new Date("2026-08-13T00:00:00Z"));
+    expect(await runs(block.id)).toBe(false);
+  });
+
+  it("counts an upfront block through its last day in the client's zone", async () => {
+    const block = await client("Block Last Day", { status: "archived", paidThrough: "2026-11-14" });
+    await pay(block.id, "upfront", new Date("2026-08-14T00:00:00Z"));
+    expect(await runs(block.id)).toBe(true);
+  });
+
+  it("follows a monthly plan's subscription", async () => {
+    const at = async (status: Parameters<typeof sub>[2] | null, endsOn: string | null = null) => {
+      const c = await client("Monthly", { status: "archived", paidThrough: "2026-12-14" });
+      await pay(c.id, "monthly", new Date("2026-11-01T00:00:00Z"), { stripeSubscriptionId: `sub_${c.id}` });
+      if (status) await sub(c.id, `sub_${c.id}`, status, endsOn);
+      return runs(c.id);
+    };
+    expect(await at(null)).toBe(true); // Stripe has reported no change yet
+    expect(await at("active")).toBe(true);
+    expect(await at("past_due")).toBe(true);
+    expect(await at("unpaid")).toBe(true);
+    expect(await at("cancelling", "2026-11-14")).toBe(true);
+    expect(await at("cancelling", "2026-11-13")).toBe(false);
+    expect(await at("ended", "2026-11-10")).toBe(false);
+  });
+
+  it("counts a plan Stripe still renews behind the ended one shown", async () => {
+    const c = await client("Two Plans", { status: "archived", paidThrough: "2026-12-14" });
+    await pay(c.id, "monthly", new Date("2026-10-20T00:00:00Z"), { stripeSubscriptionId: "sub_older" });
+    await pay(c.id, "monthly", new Date("2026-11-01T00:00:00Z"), { stripeSubscriptionId: "sub_newer" });
+    await sub(c.id, "sub_newer", "ended", "2026-11-10");
+    expect(await runs(c.id)).toBe(true);
+    await sub(c.id, "sub_older", "ended", "2026-11-12");
+    expect(await runs(c.id)).toBe(false);
+  });
+});
+
 describe("getBillingPanel", () => {
   it("shows a client with no billing data as none, offering Link to Stripe; null only for no such client", async () => {
     const c = await client("Ivy None");
@@ -121,8 +167,50 @@ describe("getBillingPanel", () => {
       stripeUrl: null,
       price: null,
       stripeAction: "link",
+      renewing: [],
     });
     expect(await getBillingPanel(db, "00000000-0000-4000-8000-000000000000", NOW)).toBeNull();
+  });
+
+  describe("plans Stripe still renews", () => {
+    const status = (id: string, clientId: string, s: (typeof schema.subscriptions.$inferInsert)["status"]) =>
+      db.insert(schema.subscriptions).values({ stripeSubscriptionId: id, clientId, status: s, eventAt: NOW });
+    const renewing = async (id: string) => (await getBillingPanel(db, id, NOW))!.renewing;
+
+    it("lists both when a client pays for two, the one shown marked, and stops once one is cancelled", async () => {
+      vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_placeholder"); // gitleaks:allow (fake key prefix)
+      const c = await client("Two Plans", { paidThrough: "2026-12-14" });
+      await pay(c.id, "monthly", new Date("2026-10-10T18:00:00Z"), { stripeSubscriptionId: "sub_first" });
+      await pay(c.id, "monthly", new Date("2026-11-10T18:00:00Z"), { stripeSubscriptionId: "sub_first" });
+      expect(await renewing(c.id)).toEqual([]);
+      await pay(c.id, "monthly", new Date("2026-11-12T18:00:00Z"), { stripeSubscriptionId: "sub_second" });
+      const link = (id: string) => `https://dashboard.stripe.com/test/subscriptions/${id}`;
+      expect(await renewing(c.id)).toEqual([
+        { id: "sub_first", paidOn: "2026-11-10", url: link("sub_first"), shown: false, failing: false },
+        { id: "sub_second", paidOn: "2026-11-12", url: link("sub_second"), shown: true, failing: false },
+      ]);
+      await status("sub_first", c.id, "ended");
+      expect(await renewing(c.id)).toEqual([]);
+    });
+
+    it("still warns when the newer plan was the one cancelled, as the panel then shows an ended plan", async () => {
+      const c = await client("Newer Cancelled", { paidThrough: "2026-12-14" });
+      await pay(c.id, "monthly", new Date("2026-11-10T18:00:00Z"), { stripeSubscriptionId: "sub_kept" });
+      await pay(c.id, "monthly", new Date("2026-11-12T18:00:00Z"), { stripeSubscriptionId: "sub_dropped" });
+      await status("sub_dropped", c.id, "ended");
+      expect(await renewing(c.id)).toMatchObject([{ id: "sub_kept", shown: false, failing: false }]);
+      await status("sub_kept", c.id, "unpaid");
+      expect(await renewing(c.id)).toMatchObject([{ id: "sub_kept", shown: false, failing: true }]);
+    });
+
+    it("warns about a monthly plan left running behind an upfront block, unless it is set to cancel", async () => {
+      const c = await client("Upfront Over Monthly", { paidThrough: "2027-02-14" });
+      await pay(c.id, "monthly", new Date("2026-11-01T18:00:00Z"), { stripeSubscriptionId: "sub_left" });
+      await pay(c.id, "upfront", new Date("2026-11-12T18:00:00Z"), { months: 3 });
+      expect(await renewing(c.id)).toMatchObject([{ id: "sub_left", shown: false }]);
+      await status("sub_left", c.id, "cancelling");
+      expect(await renewing(c.id)).toEqual([]);
+    });
   });
 
   it("offers Refresh from Stripe once the client has a customer or a payment linked from Stripe", async () => {
@@ -208,7 +296,7 @@ describe("getBillingPanel", () => {
     expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ plan: "upfront", state: { kind: "paid", through: "2027-02-13" } });
   });
 
-  it("keeps the later one-off current for a site checkout or a subscription with no row; prices a trial-only one by the one-off", async () => {
+  it("keeps the later one-off current for a site checkout or a subscription with no row; never prices a trial-only one by the one-off", async () => {
     const c = await client("Jo Norow", { paidThrough: "2027-02-13" });
     await pay(c.id, "monthly", new Date("2026-10-13T00:00:00Z"), { amountCents: 20000 });
     await pay(c.id, "upfront", new Date("2026-11-13T00:00:00Z"), { amountCents: 40000, months: 2, source: "linked" });
@@ -224,13 +312,24 @@ describe("getBillingPanel", () => {
     await pay(e.id, "upfront", new Date("2026-11-13T00:00:00Z"), { amountCents: 40000, months: 2, source: "checkout" });
     await db.insert(schema.subscriptions).values({ stripeSubscriptionId: `sub_test_${e.id.slice(0, 8)}`, clientId: e.id, status: "past_due", eventAt: NOW });
     expect(await getBillingPanel(db, e.id, NOW)).toMatchObject({ plan: "upfront", state: { kind: "paid", through: "2027-02-13" } });
-    // A running subscription whose only invoice took no money: monthly plan, priced by the latest payment with money.
+    // A running subscription whose only invoice took no money: monthly plan, and no price (a one-off never prices it).
     const d = await client("Lou Trial", { paidThrough: "2027-02-13" });
     const sub = `sub_test_${d.id.slice(0, 8)}`;
     await pay(d.id, "monthly", new Date("2026-10-13T00:00:00Z"), { amountCents: 0 });
     await pay(d.id, "upfront", new Date("2026-11-13T00:00:00Z"), { amountCents: 40000, months: 2, source: "linked" });
     await db.insert(schema.subscriptions).values({ stripeSubscriptionId: sub, clientId: d.id, status: "active", eventAt: NOW });
-    expect(await getBillingPanel(db, d.id, NOW)).toMatchObject({ plan: "monthly", price: { amountCents: 40000, months: 2 } });
+    expect(await getBillingPanel(db, d.id, NOW)).toMatchObject({ plan: "monthly", price: null });
+  });
+
+  it("prices a monthly plan with only $0 invoices by an older subscription's paid invoice, never by a one-off", async () => {
+    const c = await client("Mo Zero", { paidThrough: "2026-12-14" });
+    await pay(c.id, "upfront", new Date("2026-09-01T00:00:00Z"), { amountCents: 40000, months: 2, source: "linked" });
+    await pay(c.id, "monthly", new Date("2026-11-01T00:00:00Z"), { amountCents: 0 });
+    await db.insert(schema.subscriptions).values({ stripeSubscriptionId: `sub_test_${c.id.slice(0, 8)}`, clientId: c.id, status: "active", eventAt: NOW });
+    expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ plan: "monthly", price: null });
+    // A paid invoice of an older subscription is still a monthly price.
+    await pay(c.id, "monthly", new Date("2026-06-01T00:00:00Z"), { amountCents: 18000, stripeSubscriptionId: "sub_test_older", source: "linked" });
+    expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ plan: "monthly", price: { amountCents: 18000, currency: "USD", per: "month" } });
   });
 
   it("never lets a linked one-off bring back a subscription a site upfront checkout replaced", async () => {

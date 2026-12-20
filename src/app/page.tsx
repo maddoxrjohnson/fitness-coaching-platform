@@ -1,3 +1,4 @@
+import type { Metadata } from "next";
 import Image from "next/image";
 import type { ReactNode } from "react";
 import Arrow from "@/components/site/Arrow";
@@ -13,6 +14,10 @@ import TapeStrip from "@/components/site/TapeStrip";
 import Tick from "@/components/site/Tick";
 import Words from "@/components/site/Words";
 import { type ExampleTicket, type ExampleTotals, exampleTicket } from "@/lib/site/example-ticket";
+
+// Title and description are the layout's. Shared links arrive with the platforms' own query parameters, so the one address
+// is named for search engines.
+export const metadata: Metadata = { alternates: { canonical: "/" } };
 
 /** The method's four steps: a big word, its headline and one line (brand guide, Public site). Each carries its own slip. */
 const CHAPTERS = [
@@ -437,21 +442,17 @@ export default function Home() {
                   className="cimg"
                 />
                 <p className="lbl">
-                  <span>Contest prep and fitness coaching</span>
+                  <span>
+                    Maddox Johnson, <span className="whitespace-nowrap">Natural Pro Bodybuilder</span>
+                  </span>
                 </p>
                 <div className="cin-in">
                   <h1 className="display display-hero">
                     <Words text="Hit your goals." />
                   </h1>
                 </div>
-                <p className="ph-cap">Maddox Johnson, Natural Pro Bodybuilder</p>
               </div>
-              <div className="c s7">
-                <p className="lede">
-                  I coach natural physique competitors through prep, and serious lifters who want the same precision.
-                </p>
-              </div>
-              <div className="c s5">
+              <div className="c s12 hero-go">
                 <p className="cred">Every program is tailored to your needs.</p>
                 <div className="ctas">
                   <a className="btn btn-p" href="#pricing">

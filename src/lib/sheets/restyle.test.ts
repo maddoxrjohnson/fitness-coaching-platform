@@ -689,7 +689,7 @@ describe("planRestyle: the change highlight and the coach's old hand highlight",
   it("still stops on a rule of someone else's with the highlight's fill", () => {
     const other = { ...appRule(), booleanRule: { ...appRule().booleanRule, condition: { type: "CUSTOM_FORMULA", values: [{ userEnteredValue: "=TRUE" }] } } };
     const plan = planRestyle(file({ "High Day": { extra: { conditionalFormats: [other] } } }), { logoLive: false });
-    expect(plan.unmapped).toEqual(["High Day: conditional fill #EAEEFC at conditional format 1"]);
+    expect(plan.unmapped).toEqual([`High Day: conditional fill ${HIGHLIGHT_FILL} at conditional format 1`]);
     expect(plan.requests).toEqual([]);
   });
 

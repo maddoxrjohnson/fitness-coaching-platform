@@ -12,9 +12,17 @@ export default function OfferSpotButton({ checkoutId, offered }: { checkoutId: s
   const [link, makeLink, making] = useActionState<OfferSpotState, void>(() => offerSpotAction(checkoutId), { status: "idle" });
   const [copied, setCopied] = useState<"idle" | "copied" | "selected">("idle");
   const input = useRef<HTMLInputElement>(null);
+  const failed = useRef<HTMLParagraphElement>(null);
 
+  // Next keeps a page it navigates away from (React Activity) and re-runs its effects on the way back, so focus moves
+  // once per new link, never again on a return (as DeleteSeveralForm does).
+  const focusedFor = useRef(link);
   useEffect(() => {
+    if (link === focusedFor.current) return;
+    focusedFor.current = link;
     if (link.status === "made") input.current?.focus();
+    // The button was disabled while making, which left focus on the page; the error takes it instead.
+    else if (link.status === "error") failed.current?.focus();
   }, [link]);
 
   // Without clipboard access (an http page, or refused), the link is selected for the coach to copy by hand.
@@ -52,7 +60,7 @@ export default function OfferSpotButton({ checkoutId, offered }: { checkoutId: s
         </p>
       ) : null}
       {link.status === "error" ? (
-        <p role="alert" className="dash-err m-0">
+        <p ref={failed} tabIndex={-1} role="alert" className="dash-err m-0 outline-none">
           {link.message}
         </p>
       ) : null}

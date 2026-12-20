@@ -13,6 +13,7 @@ import { type OfferStripe, offerSpot, payOffer, readOffer } from "../src/lib/bil
 import { isCountedClient, joinWaitlist, purgeWaitlist } from "../src/lib/billing/waitlist";
 import { intakeLink, intakeLinkState, submitIntake } from "../src/lib/intake/submit";
 import { WAIVER } from "../src/lib/intake/waiver";
+import { recordSiteFailure } from "../src/lib/log/site-failure";
 import { purgeOldApplications } from "../src/lib/people/purge";
 import { insertQuestion, purgeOldQuestions } from "../src/lib/questions/store";
 import type { Pricing } from "../src/lib/site/pricing";
@@ -62,6 +63,9 @@ const fakeStripe: StripeCalls = {
   },
 };
 
+/** The sessions startCheckout asked Stripe to close. */
+let closed: string[];
+
 /** startCheckout with a fake Stripe, as site_public would run it; returns the checkout id, session id and intake token. */
 async function start(plan: "monthly" | "upfront", months: number, payer = PAYER) {
   const choice = choosePlan(SAVED, plan, months);
@@ -75,7 +79,7 @@ async function start(plan: "monthly" | "upfront", months: number, payer = PAYER)
     token = new URL(params.success_url ?? "").searchParams.get("t") ?? "";
     return { id: sessionId, url: `https://checkout.stripe.example/c/pay/${sessionId}` };
   };
-  expect(await startCheckout(db, input, "https://site.example", fake, NOW)).toMatchObject({ ok: true });
+  expect(await startCheckout(db, input, "https://site.example", fake, async (id) => void closed.push(id), NOW)).toMatchObject({ ok: true });
   return { id: checkoutId, sessionId, plan, token };
 }
 
@@ -144,6 +148,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   stripeSubs = new Map();
   cancelled = [];
+  closed = [];
   for (const t of [schema.subscriptions, schema.payments, schema.checkouts, schema.stripeEvents, schema.applications, schema.questions, schema.auditLog, schema.siteSettings]) {
     await db.delete(t);
   }
@@ -159,6 +164,14 @@ describe("site_public grants", () => {
     expect(row).toMatchObject({ id: c.id, stripeSessionId: c.sessionId, status: "open", intakeTokenHash: expect.any(String) });
   });
 
+  it("finds and closes the payment page the same email opened before", async () => {
+    await savePricing(db, SAVED);
+    const first = await asSite(() => start("monthly", 1));
+    expect(closed).toEqual([]);
+    await asSite(() => start("monthly", 1));
+    expect(closed).toEqual([first.sessionId]);
+  });
+
   it("drops the checkout when Stripe fails or gives no payment page", async () => {
     await savePricing(db, SAVED);
     const choice = choosePlan(SAVED, "monthly", 1);
@@ -167,9 +180,9 @@ describe("site_public grants", () => {
     const fails: CreateSession = async () => {
       throw new Error("stripe down");
     };
-    await expect(asSite(() => startCheckout(db, input, "https://site.example", fails, NOW))).rejects.toThrow("stripe down");
+    await expect(asSite(() => startCheckout(db, input, "https://site.example", fails, async () => {}, NOW))).rejects.toThrow("stripe down");
     const noUrl: CreateSession = async () => ({ id: "cs_test_nourl", url: null });
-    expect(await asSite(() => startCheckout(db, input, "https://site.example", noUrl, NOW))).toEqual({ ok: false });
+    expect(await asSite(() => startCheckout(db, input, "https://site.example", noUrl, async () => {}, NOW))).toEqual({ ok: false });
     expect(await db.select().from(schema.checkouts)).toEqual([]);
   });
 
@@ -233,6 +246,22 @@ describe("site_public grants", () => {
     expect((await db.select().from(schema.auditLog)).map((a) => a.action)).toEqual(["checkout.lost"]);
   });
 
+  it("records a site failure once per kind in six hours, however many there are", async () => {
+    const err = Object.assign(new Error("a visitor's details"), { code: "api_key_expired" });
+    const at = (h: number) => new Date(Date.parse("2026-11-23T00:00:00Z") + h * 3_600_000);
+    const wrote = await asSite(async () => [
+      await recordSiteFailure(db, "checkout", err, at(0)),
+      await recordSiteFailure(db, "checkout", err, at(5.9)),
+      await recordSiteFailure(db, "webhook", err, at(5.9)),
+      await recordSiteFailure(db, "checkout", err, at(6)),
+    ]);
+    expect(wrote).toEqual([true, false, true, true]);
+    const rows = await db.select().from(schema.auditLog);
+    expect(rows.map((r) => [r.action, r.entity, r.entityId, r.meta])).toEqual(
+      ["checkout", "webhook", "checkout"].map((what) => ["site.failed", "site", null, { what, error: "Error", code: "api_key_expired" }]),
+    );
+  });
+
   it("takes intakes and links them on payment, in either order, seeding the check-in schedule", async () => {
     const states = await asSite(async () => {
       const out: string[] = [];
@@ -258,20 +287,21 @@ describe("site_public grants", () => {
   });
 
   it("deletes an intake with its checkout on a failed bank payment and in the unpaid-checkout purge", async () => {
-    const outcomes = await asSite(async () => {
-      const out: string[] = [];
+    const out: string[] = [];
+    const lost = await asSite(async () => {
       const bounced = await start("upfront", 4);
       out.push(await handleStripeEvent(db, event(session(bounced, { payment_status: "unpaid" })), fakeStripe, NOW));
       expect(await submitIntake(db, bounced.token, ANSWERS, NOW)).toEqual({ ok: true });
       out.push(await handleStripeEvent(db, event(session(bounced, { payment_status: "unpaid" }), "checkout.session.async_payment_failed"), fakeStripe, NOW));
-      // A settling payment whose result never arrived: purged after 30 days (the row is dated by the database clock).
-      const lost = await start("upfront", 4, { ...PAYER, email: "blake@example.com" });
-      out.push(await handleStripeEvent(db, event(session(lost, { payment_status: "unpaid" })), fakeStripe, NOW));
-      expect(await submitIntake(db, lost.token, ANSWERS, NOW)).toEqual({ ok: true });
-      out.push(String(await purgeUnpaidCheckouts(db, new Date(Date.now() + 31 * DAY))));
-      return out;
+      // A settling payment whose result never arrived: purged after 30 days.
+      const settling = await start("upfront", 4, { ...PAYER, email: "blake@example.com" });
+      out.push(await handleStripeEvent(db, event(session(settling, { payment_status: "unpaid" })), fakeStripe, NOW));
+      expect(await submitIntake(db, settling.token, ANSWERS, NOW)).toEqual({ ok: true });
+      return settling;
     });
-    expect(outcomes).toEqual(["pending", "payment_failed", "pending", "1"]);
+    await db.update(schema.checkouts).set({ createdAt: new Date(Date.now() - 31 * DAY) }).where(eq(schema.checkouts.id, lost.id));
+    out.push(String(await asSite(() => purgeUnpaidCheckouts(db, new Date()))));
+    expect(out).toEqual(["pending", "payment_failed", "pending", "1"]);
     expect(await db.select().from(schema.checkouts)).toHaveLength(0);
     expect(await db.select().from(schema.intakes)).toHaveLength(0);
   });
@@ -541,6 +571,8 @@ describe("site_public grants", () => {
     const c = await asSite(() => start("upfront", 4));
     await asSite(() => handleStripeEvent(db, event(session(c)), fakeStripe, NOW));
     await asSite(() => submitIntake(db, c.token, ANSWERS, NOW));
+    // Old enough that only being paid keeps it.
+    await db.update(schema.checkouts).set({ createdAt: new Date(Date.now() - 60 * DAY) }).where(eq(schema.checkouts.id, c.id));
     const call = <T>(q: string, params: unknown[] = []) => asSite(async () => (await pg.query<{ v: T }>(q, params)).rows[0].v);
     expect(await call<boolean>("select site_delete_checkout($1, '{paid,open,pending}') as v", [c.id])).toBe(false);
     expect(await call<number>("select site_purge_checkouts('infinity', 'infinity') as v")).toBe(0);
@@ -552,6 +584,25 @@ describe("site_public grants", () => {
     expect(await del("{pending}")).toBe(false);
     expect(await del("{open}")).toBe(true);
     expect(await db.select({ id: schema.checkouts.id }).from(schema.checkouts)).toHaveLength(1);
+  });
+
+  it("clamps the unpaid-checkout purge to 48 hours open and 30 days pending, whatever cut-offs it is given", async () => {
+    const HOUR = 3_600_000;
+    const row = async (email: string, status: "open" | "pending", ageMs: number) =>
+      db.insert(schema.checkouts).values({ ...PAYER, email, plan: "monthly", months: 1, amountCents: 20000, currency: "USD", status, createdAt: new Date(Date.now() - ageMs) });
+    await row("open-47h@example.com", "open", 47 * HOUR);
+    await row("open-49h@example.com", "open", 49 * HOUR);
+    await row("pending-29d@example.com", "pending", 29 * DAY);
+    await row("pending-31d@example.com", "pending", 31 * DAY);
+    const left = async () => (await db.select({ email: schema.checkouts.email }).from(schema.checkouts)).map((r) => r.email).sort();
+    const purge = (cut: string) => asSite(async () => (await pg.query<{ n: number }>(`select site_purge_checkouts(${cut}) as n`)).rows[0].n);
+    // An earlier cut-off is kept as given.
+    expect(await purge("now() - interval '50 hours', now() - interval '32 days'")).toBe(0);
+    // The count for a dry run is clamped the same way.
+    expect(await countUnpaidCheckouts(db, new Date(Date.now() + 365 * DAY))).toBe(2);
+    expect(await purge("'infinity', 'infinity'")).toBe(2);
+    expect(await left()).toEqual(["open-47h@example.com", "pending-29d@example.com"]);
+    expect(await purge("now(), now()")).toBe(0);
   });
 
   it("cannot move a paid checkout off paid, or change its client or paid time, so it cannot delete it that way", async () => {
@@ -730,6 +781,8 @@ describe("site_public and the waitlist", () => {
     await asSite(() => submitIntake(db, token, ANSWERS, new Date()));
     const [{ id }] = await db.select({ id: schema.checkouts.id }).from(schema.checkouts);
     const open = await asSite(() => start("upfront", 4, { ...PAYER, email: "blake@example.com" }));
+    // Both past the purge's 48 hours, so only being on the waitlist keeps the entry.
+    await db.update(schema.checkouts).set({ createdAt: new Date(Date.now() - 60 * DAY) });
     await asSite(async () => {
       for (const set of ["status = 'open'", "status = 'pending'", "status = 'paid'", "waitlisted_at = null", "offered_at = now()", "offer_token_hash = 'h'"]) {
         await expect(pg.query(`update checkouts set ${set} where id = $1`, [id]), set).rejects.toMatchObject({ code: "42501" });

@@ -29,10 +29,13 @@ export default function ClientList({
   clients,
   selectedId,
   q = "",
+  onboarding = 0,
 }: {
   clients: ClientListItem[];
   selectedId: string | null;
   q?: string;
+  /** How many are on the Pipeline but not on this list yet. */
+  onboarding?: number;
 }) {
   const needs = clients.filter((c) => c.status.needsAttention || c.reviewCount > 0);
   const rest = clients.filter((c) => !c.status.needsAttention && c.reviewCount === 0);
@@ -57,7 +60,7 @@ export default function ClientList({
       <Link href="/app/clients/new" className="dash-muted mb-[18px] block text-[13px] underline underline-offset-4">
         Add a client
       </Link>
-      {clients.length === 0 ? <p className="dash-muted m-0">{q ? `No clients match "${q}".` : "No clients yet."}</p> : null}
+      {clients.length === 0 ? <p className="dash-muted m-0">{q ? `No clients match "${q}".` : onboarding > 0 ? "No active clients yet." : "No clients yet."}</p> : null}
       {needs.length > 0 ? (
         <>
           <h2 className="dash-group">Needs you</h2>
@@ -68,12 +71,16 @@ export default function ClientList({
           </ul>
         </>
       ) : null}
-      <h2 className="dash-group">{needs.length > 0 ? "Everyone else" : "Clients"}</h2>
-      <ul className="dash-list">
-        {rest.map((c) => (
-          <Row key={c.id} c={c} active={c.id === selectedId} q={q} />
-        ))}
-      </ul>
+      {rest.length > 0 ? (
+        <>
+          <h2 className="dash-group">{needs.length > 0 ? "Everyone else" : "Clients"}</h2>
+          <ul className="dash-list">
+            {rest.map((c) => (
+              <Row key={c.id} c={c} active={c.id === selectedId} q={q} />
+            ))}
+          </ul>
+        </>
+      ) : null}
     </nav>
   );
 }

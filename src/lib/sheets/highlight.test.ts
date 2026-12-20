@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { type Plan, emptyPlan } from "../plan/types";
 import { VEG_PLACEHOLDER, slotRowShown } from "./day-tab-cells";
-import { type ConditionalFormatRule, HIGHLIGHT_MARKER, changedFoodRows, highlightProblems, highlightRequests, isAppHighlightRule } from "./highlight";
+import { type ConditionalFormatRule, HIGHLIGHT_FILL, HIGHLIGHT_MARKER, changedFoodRows, highlightProblems, highlightRequests, isAppHighlightRule } from "./highlight";
+import { RESTYLE_MAP } from "./restyle";
 
 /** Two copies of a blank plan (four meals a day, no foods), the second changed by `change`. */
 function pair(change: (plan: Plan) => void, setUp: (plan: Plan) => void = () => {}): [Plan, Plan] {
@@ -85,6 +86,19 @@ describe("changedFoodRows", () => {
   });
 });
 
+describe("HIGHLIGHT_FILL", () => {
+  it("stands out from the cells it is drawn on", () => {
+    const light = (hex: string) =>
+      [0.2126, 0.7152, 0.0722].reduce((sum, weight, i) => {
+        const c = parseInt(hex.slice(1 + 2 * i, 3 + 2 * i), 16) / 255;
+        return sum + weight * (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
+      }, 0);
+    const cell = RESTYLE_MAP.rows.find((r) => r.cells === "Cells written in")!.fill;
+    // The first colour, #EAEEFC, was 1.03 here and could not be seen.
+    expect((light(cell) + 0.05) / (light(HIGHLIGHT_FILL) + 0.05)).toBeGreaterThan(1.25);
+  });
+});
+
 describe("highlightRequests", () => {
   const tabIds = { "High Day": 2, "Low Day": 3, "Refeed Day": 7 };
   const none = { high: [], low: [], refeed: [] };
@@ -110,7 +124,7 @@ describe("highlightRequests", () => {
   });
 
   it("adds one rule per tab with changed rows, last, after the deletes, merging adjacent rows into one C:E range", () => {
-    const fill = { red: 0xea / 255, green: 0xee / 255, blue: 0xfc / 255 };
+    const fill = { red: 0xc9 / 255, green: 0xd5 / 255, blue: 0xff / 255 };
     const range = (sheetId: number, start: number, end: number) => ({ sheetId, startRowIndex: start, endRowIndex: end, startColumnIndex: 2, endColumnIndex: 5 });
     // High Day: two template rules and two old app rules, so the new rule goes in at 2, past the rules left.
     // Refeed Day: three template rules and no app rule, so it goes in at 3. Low Day: no rule at all, so at 0.
@@ -145,7 +159,7 @@ describe("highlightProblems", () => {
   it("passes exactly the rule written, last, after the tab's other rules, with the fill rounded as Google may", () => {
     expect(check([other, hide, highRule])).toEqual([]);
     const rounded = structuredClone(highRule);
-    rounded.booleanRule!.format!.backgroundColor = { red: 0.91764706, green: 0.93333334, blue: 0.9882353 };
+    rounded.booleanRule!.format!.backgroundColor = { red: 0.7882353, green: 0.8352941, blue: 1 };
     expect(check([rounded])).toEqual([]);
   });
 

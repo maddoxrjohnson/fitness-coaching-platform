@@ -1,11 +1,11 @@
-import { and, asc, count, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import { auditLog, checkouts, intakes } from "../../db/schema";
 import { type Db, rowsOf } from "../../db/types";
 import { lockEmail } from "../applications/convert";
 import { isDemo } from "../demo";
 import { type CheckoutIntake, getIntakeByCheckout } from "../intake/panel";
 import { newIntakeToken } from "../intake/token";
-import { normalName } from "../people/confirm-name";
+import { confirmsDelete } from "../people/confirm-name";
 import { RETENTION_MONTHS, monthsBefore } from "../people/purge";
 import { OFFER_TTL_MS } from "../site/capacity";
 import type { CheckoutInput } from "./checkout";
@@ -170,6 +170,40 @@ export async function listWaitlist(db: Db, now: Date): Promise<WaitlistEntry[]> 
   return out;
 }
 
+export type UnfinishedEntry = Pick<WaitlistEntry, "id" | "name" | "email" | "phone" | "plan" | "months" | "waitlistedAt">;
+
+/**
+ * People who sent the form while the spots were full but not the intake after it, the newest first. They hold no place
+ * in the queue (site_capacity and capacityStatus count only entries with an intake) and cannot be offered a spot; the
+ * purge deletes them 24 hours after they joined, so the coach sees them here while there is time to write to them.
+ * Someone who has paid since, when a spot opened, is left out (a client taking a spot, as isCountedClient counts them,
+ * or a bank payment settling): their unfinished row stays until the purge, but there is nothing left to finish.
+ */
+export async function listUnfinished(db: Db): Promise<UnfinishedEntry[]> {
+  const rows = await db
+    .select({
+      id: checkouts.id,
+      name: checkouts.name,
+      email: checkouts.email,
+      phone: checkouts.phone,
+      plan: checkouts.plan,
+      months: checkouts.months,
+      waitlistedAt: checkouts.waitlistedAt,
+    })
+    .from(checkouts)
+    .where(
+      and(
+        eq(checkouts.status, "waitlist"),
+        isNotNull(checkouts.waitlistedAt),
+        sql`not ${hasIntake}`,
+        sql`not exists (select 1 from clients c where c.status in ('paid', 'plan_in_progress', 'active') and lower(c.email) = lower(${checkouts.email}))`,
+        sql`not exists (select 1 from checkouts p where p.status = 'pending' and lower(p.email) = lower(${checkouts.email}))`,
+      ),
+    )
+    .orderBy(desc(checkouts.waitlistedAt), asc(checkouts.id));
+  return rows.flatMap((r) => (r.waitlistedAt ? [{ ...r, waitlistedAt: r.waitlistedAt }] : []));
+}
+
 /** Waitlist entries whose intake the coach has not marked seen, for the Questions nav badge. */
 export async function countNewWaitlistEntries(db: Db): Promise<number> {
   const [row] = await db
@@ -208,7 +242,7 @@ export async function markWaitlistSeen(db: Db, upTo: unknown, now: Date): Promis
 export type DeleteWaitlistResult = { ok: true } | { ok: false; message: string };
 
 /**
- * Deletes one waitlist entry, and its intake with it (intakes.checkout_id cascades), once its name is typed to confirm,
+ * Deletes one waitlist entry, and its intake with it (intakes.checkout_id cascades), once its name (or the word delete) is typed to confirm,
  * with an audit row holding the id only. Only a row still on the waitlist: one paid since is the client's. Not while it
  * is paying through an offer (a session stored on it, or pending): that payment could still go through, with nothing
  * left to record it against.
@@ -222,7 +256,7 @@ export async function deleteWaitlistEntry(db: Db, id: string, confirmName: strin
       .for("update");
     if ((row?.status === "pending" && row.waitlistedAt) || (row?.status === "waitlist" && row.sessionId)) return { ok: false, message: PAYING };
     if (!row || row.status !== "waitlist") return { ok: false, message: "That waitlist entry no longer exists." };
-    if (normalName(confirmName) !== normalName(row.name)) return { ok: false, message: "Type the name exactly as shown to confirm." };
+    if (!confirmsDelete(confirmName, row.name)) return { ok: false, message: "Type the name exactly as shown, or the word delete, to confirm." };
     await tx.delete(checkouts).where(and(eq(checkouts.id, id), eq(checkouts.status, "waitlist"), isNull(checkouts.stripeSessionId)));
     await tx.insert(auditLog).values({ action: "waitlist.delete", entity: "checkout", entityId: id, meta: null });
     return { ok: true };

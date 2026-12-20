@@ -1,4 +1,4 @@
-import { LIMITS } from "../applications/validate";
+import { CONTROL, LIMITS } from "../applications/validate";
 import { CHECKIN_DAY, LONG_MAX, type Question, QUESTIONS_V1, SHORT_MAX } from "./questions";
 
 export type IntakeAnswers = Record<string, string | string[]>;
@@ -16,9 +16,6 @@ export type IntakeInput = {
 export type IntakeErrors = Record<string, string>;
 
 export type IntakeResult = { ok: true; value: IntakeInput } | { ok: false; errors: IntakeErrors };
-
-// Control characters other than newline and tab (NUL among them) are dropped: nothing typed needs them.
-const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/g;
 
 const text = (raw: unknown) => (typeof raw === "string" ? raw.replace(/\r\n/g, "\n").replace(CONTROL, "").trim() : "");
 

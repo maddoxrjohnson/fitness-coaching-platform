@@ -64,7 +64,7 @@ describe("seedDemo", () => {
   });
 
   it("gives the Pipeline a new applicant and a converted one whose plan is in progress", async () => {
-    const p = await listPipeline(db);
+    const p = await listPipeline(db, DEMO_NOW);
     expect(p.applied.map((a) => a.status)).toEqual(["new"]);
     const onboarding = p.clients.filter((c) => c.status === "plan_in_progress");
     expect(onboarding).toHaveLength(1);

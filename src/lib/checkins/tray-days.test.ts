@@ -19,4 +19,9 @@ describe("trayDays", () => {
     expect(day.why).toBe("Questionnaire with no photos that day or sent back from a check-in");
     expect(day.items).toEqual(["a", "b"]);
   });
+
+  it("says when an item was sent before its day became a check-in day", () => {
+    const [day] = days([item("a", "2026-10-13T13:00:00Z", "now_due"), item("b", "2026-10-13T13:01:00Z", "questionnaire_without_photos")]);
+    expect(day.why).toBe("Sent before this day became a check-in day or questionnaire with no photos that day");
+  });
 });

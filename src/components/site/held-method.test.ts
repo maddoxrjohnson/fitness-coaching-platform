@@ -102,7 +102,7 @@ function fakePage(o: { held: boolean; top: number; ownTop?: number; reduced?: bo
   return { page, motion, advance, scrollTo };
 }
 
-const FINAL_ROWS = "56/0/6 | 7/71/1 | 0/0/10 | 1/17/0";
+const FINAL_ROWS = "54/0/6 | 7/71/1 | 0/0/10 | 1/17/0";
 const ZERO_ROWS = "0/0/0 | 0/0/0 | 0/0/0 | 0/0/0";
 
 describe("the held method's count", () => {
@@ -112,13 +112,13 @@ describe("the held method's count", () => {
     expect(below.page.rows.held).toBe(ZERO_ROWS);
     expect(below.page.liveTotals).toBe("0/0/0/0");
     // The strip is hidden on Sign up, so it keeps the final numbers it was served with.
-    expect(below.page.strip).toBe("63/88/17/761");
+    expect(below.page.strip).toBe("62/88/17/753");
     expect(below.page.counting.held).toBe(true);
 
     const reached = fakePage({ held: true, top: 400 });
     reached.motion.apply();
     expect(reached.page.rows.held).toBe("");
-    expect(reached.page.strip).toBe("63/88/17/761");
+    expect(reached.page.strip).toBe("62/88/17/753");
     expect(reached.page.counting.held).toBe(false);
   });
 
@@ -144,11 +144,11 @@ describe("the held method's count", () => {
     expect(page.strip).toBe("0/0/0/0");
     advance(1500);
     expect(page.counting.held).toBe(true);
-    expect(page.liveTotals).not.toBe("63/88/17/761");
+    expect(page.liveTotals).not.toBe("62/88/17/753");
     advance(1500);
     expect(page.rows.held).toBe(FINAL_ROWS);
-    expect(page.liveTotals).toBe("63/88/17/761");
-    expect(page.strip).toBe("63/88/17/761");
+    expect(page.liveTotals).toBe("62/88/17/753");
+    expect(page.strip).toBe("62/88/17/753");
     expect(page.counting.held).toBe(false);
   });
 
@@ -162,13 +162,13 @@ describe("the held method's count", () => {
     scrollTo(0.8);
     advance(3000);
     expect(page.rows.held).toBe(ZERO_ROWS);
-    expect(page.strip).toBe("61/59/12/590");
+    expect(page.strip).toBe("59/59/12/582");
     scrollTo(0.3);
     expect(page.state).toBe(1);
     expect(page.strip).toBe("0/0/0/0");
     advance(3000);
     expect(page.rows.held).toBe(FINAL_ROWS);
-    expect(page.strip).toBe("63/88/17/761");
+    expect(page.strip).toBe("62/88/17/753");
     expect(page.counting.held).toBe(false);
   });
 
@@ -184,7 +184,7 @@ describe("the held method's count", () => {
     expect(page.frames.size).toBe(1);
     motion.stop();
     expect(page.frames.size).toBe(0);
-    expect(page.liveTotals).toBe("63/88/17/761");
+    expect(page.liveTotals).toBe("62/88/17/753");
   });
 
   it("never counts twice, across layouts too", () => {
@@ -195,7 +195,7 @@ describe("the held method's count", () => {
     page.top = 1200;
     motion.apply();
     expect(page.counting.held).toBe(false);
-    expect(page.strip).toBe("63/88/17/761");
+    expect(page.strip).toBe("62/88/17/753");
     page.held = false;
     page.ownTop = 1500;
     motion.apply();
@@ -211,8 +211,8 @@ describe("the held method's count", () => {
     expect(page.rows.held).not.toBe(FINAL_ROWS);
     motion.stop();
     expect(page.rows.held).toBe(FINAL_ROWS);
-    expect(page.liveTotals).toBe("63/88/17/761");
-    expect(page.strip).toBe("63/88/17/761");
+    expect(page.liveTotals).toBe("62/88/17/753");
+    expect(page.strip).toBe("62/88/17/753");
     expect(page.counting.held).toBe(false);
     expect(page.frames.size).toBe(0);
     expect(page.tracking).toBe(false);
@@ -236,14 +236,14 @@ describe("the totals strip while held", () => {
     motion.apply();
     expect(page.state).toBe(3);
     expect(page.label).toBe("Meal 2 after the changes");
-    expect(page.strip).toBe("61/59/12/590");
+    expect(page.strip).toBe("59/59/12/582");
     expect(page.frames.size).toBe(0);
     scrollTo(0.3);
     expect(page.label).toBe("Meal 2 total");
     advance(300);
-    expect(page.strip).not.toBe("63/88/17/761");
+    expect(page.strip).not.toBe("62/88/17/753");
     advance(500);
-    expect(page.strip).toBe("63/88/17/761");
+    expect(page.strip).toBe("62/88/17/753");
   });
 
   it("hides on Sign up and Training, and steps back on the way up", () => {
@@ -255,20 +255,20 @@ describe("the totals strip while held", () => {
     advance(800);
     expect(page.state).toBe(1);
     expect(page.label).toBe("Meal 2 total");
-    expect(page.strip).toBe("63/88/17/761");
+    expect(page.strip).toBe("62/88/17/753");
     scrollTo(0.55);
     expect(page.state).toBe(2);
     expect(page.label).toBeNull();
     scrollTo(0.8);
     advance(800);
-    expect(page.strip).toBe("61/59/12/590");
+    expect(page.strip).toBe("59/59/12/582");
     scrollTo(0.55);
     expect(page.label).toBeNull();
     scrollTo(0.3);
     advance(800);
     expect(page.state).toBe(1);
     expect(page.label).toBe("Meal 2 total");
-    expect(page.strip).toBe("63/88/17/761");
+    expect(page.strip).toBe("62/88/17/753");
     scrollTo(0.1);
     expect(page.state).toBe(0);
     expect(page.label).toBeNull();
@@ -282,14 +282,14 @@ describe("the totals strip while held", () => {
     expect(page.state).toBe(1);
     advance(500);
     expect(page.counting.held).toBe(true);
-    expect(page.strip).not.toBe("63/88/17/761");
+    expect(page.strip).not.toBe("62/88/17/753");
     advance(3000);
     expect(page.rows.held).toBe(FINAL_ROWS);
-    expect(page.strip).toBe("63/88/17/761");
+    expect(page.strip).toBe("62/88/17/753");
     expect(page.counting.held).toBe(false);
     scrollTo(0.8);
     advance(800);
-    expect(page.strip).toBe("61/59/12/590");
+    expect(page.strip).toBe("59/59/12/582");
   });
 
   it("never lets a running count overwrite Adjust's numbers", () => {
@@ -300,11 +300,11 @@ describe("the totals strip while held", () => {
     scrollTo(0.8);
     advance(800);
     expect(page.counting.held).toBe(true);
-    expect(page.strip).toBe("61/59/12/590");
+    expect(page.strip).toBe("59/59/12/582");
     advance(3000);
     expect(page.counting.held).toBe(false);
     expect(page.rows.held).toBe(FINAL_ROWS);
-    expect(page.strip).toBe("61/59/12/590");
+    expect(page.strip).toBe("59/59/12/582");
   });
 
   it("leaves the hidden strip alone mid-count, and picks up the count's running totals on returning to Nutrition", () => {
@@ -314,22 +314,22 @@ describe("the totals strip while held", () => {
     advance(100);
     scrollTo(0.8);
     advance(800);
-    expect(page.strip).toBe("61/59/12/590");
+    expect(page.strip).toBe("59/59/12/582");
     // Training: the strip fades out showing Adjust's numbers; the count runs on without writing it.
     scrollTo(0.55);
     const writes = page.stripWrites;
     advance(200);
     expect(page.counting.held).toBe(true);
     expect(page.stripWrites).toBe(writes);
-    expect(page.strip).toBe("61/59/12/590");
+    expect(page.strip).toBe("59/59/12/582");
     // Nutrition: the strip is the count's running totals on arrival.
     scrollTo(0.3);
     expect(page.state).toBe(1);
     expect(page.counting.held).toBe(true);
-    expect(page.strip).not.toBe("61/59/12/590");
+    expect(page.strip).not.toBe("59/59/12/582");
     expect(page.strip).toBe(page.liveTotals);
     advance(3000);
-    expect(page.strip).toBe("63/88/17/761");
+    expect(page.strip).toBe("62/88/17/753");
   });
 });
 
@@ -345,7 +345,7 @@ describe("the stacked method", () => {
     expect(page.watching).toBeNull();
     advance(3000);
     expect(page.rows.stacked).toBe(FINAL_ROWS);
-    expect(page.stackedStrip).toBe("63/88/17/761");
+    expect(page.stackedStrip).toBe("62/88/17/753");
     expect(page.counting.stacked).toBe(false);
     expect(page.everListened).toBe(false);
   });
@@ -403,12 +403,12 @@ describe("the phone hold", () => {
     expect(f.page.counting.held).toBe(true);
     f.advance(3000);
     expect(f.page.rows.held).toBe(FINAL_ROWS);
-    expect(f.page.strip).toBe("63/88/17/761");
+    expect(f.page.strip).toBe("62/88/17/753");
     expect(f.page.counting.held).toBe(false);
     scrollPast(f, 2000);
     f.advance(800);
     expect(f.page.label).toBe("Meal 2 after the changes");
-    expect(f.page.strip).toBe("61/59/12/590");
+    expect(f.page.strip).toBe("59/59/12/582");
   });
 
   it("pins only while the section's top is at or above the screen's top and its bottom at or below its bottom", () => {

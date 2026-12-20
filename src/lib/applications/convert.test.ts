@@ -19,6 +19,7 @@ const APPLICANT = {
   notes: null,
 };
 
+const NOW = new Date("2026-12-01T12:00:00Z");
 const queries: string[] = [];
 let db: ReturnType<typeof drizzle<typeof schema>>;
 
@@ -179,7 +180,7 @@ describe("listPipeline", () => {
     await apply({ status: "converted" });
     const [c] = await db.insert(schema.clients).values({ displayName: "Avery", timezone: "UTC", status: "paid" }).returning();
     const [old] = await db.insert(schema.clients).values({ displayName: "Old", timezone: "UTC", status: "applied" }).returning();
-    const p = await listPipeline(db);
+    const p = await listPipeline(db, NOW);
     expect(p.applied.map((a) => a.id)).toEqual([fresh, seen]);
     expect(p.closedApplications.map((a) => a.id).sort()).toEqual([declined, archived].sort());
     expect(p.clients).toEqual([
@@ -208,7 +209,7 @@ describe("listPipeline", () => {
     // Paid earlier than Blake's upfront block but recorded last (a late event): not the plan shown, still the latest recorded.
     await pay(b.id, "pi_b1", "upfront", "2026-10-20T10:00:00Z");
     await pay(b.id, "in_b2", "monthly", "2026-10-01T10:00:00Z", "2026-11-14T08:00:00.250Z");
-    const p = await listPipeline(db);
+    const p = await listPipeline(db, NOW);
     expect(p.clients.map((c) => [c.name, c.plan])).toEqual([
       ["Avery", "upfront"],
       ["Blake", "upfront"],
@@ -226,9 +227,57 @@ describe("listPipeline", () => {
       paidThrough: "2027-01-01",
       source: "renewal",
     });
-    const after = await listPipeline(db);
+    const after = await listPipeline(db, NOW);
     expect(after.clients.find((c) => c.name === "Avery")?.plan).toBe("monthly");
     expect(after.paymentsRecordedUpTo).toEqual(new Date("2026-11-14T08:00:00.250Z"));
+  });
+
+  it("shows a running subscription's plan over a newer one-off linked from Stripe, as the Billing panel does", async () => {
+    const client = async (name: string) =>
+      (await db.insert(schema.clients).values({ displayName: name, timezone: "UTC", status: "active", paidThrough: "2027-01-01" }).returning())[0];
+    const [a, b, c] = [await client("Avery"), await client("Blake"), await client("Casey")];
+    const pay = (
+      clientId: string,
+      id: string,
+      kind: "monthly" | "upfront",
+      paidAt: string,
+      source: "checkout" | "renewal" | "linked",
+      sub: string | null = null,
+    ) =>
+      db.insert(schema.payments).values({
+        clientId,
+        stripeObjectId: id,
+        kind,
+        amountCents: 15000,
+        currency: "USD",
+        stripeSubscriptionId: sub,
+        paidAt: new Date(paidAt),
+        recordedAt: new Date(paidAt),
+        paidThrough: "2027-01-01",
+        source,
+      });
+    const sub = (id: string, clientId: string, status: "active" | "ended") =>
+      db.insert(schema.subscriptions).values({ stripeSubscriptionId: id, clientId, status, endsOn: status === "ended" ? "2026-10-15" : null, eventAt: NOW });
+    // Avery: a running subscription, then a newer linked one-off: still monthly.
+    await pay(a.id, "in_a1", "monthly", "2026-09-01T10:00:00Z", "checkout", "sub_a");
+    await sub("sub_a", a.id, "active");
+    await pay(a.id, "pi_a2", "upfront", "2026-11-01T10:00:00Z", "linked");
+    // Blake: the subscription ended, then a linked one-off: upfront.
+    await pay(b.id, "in_b1", "monthly", "2026-08-01T10:00:00Z", "linked", "sub_b");
+    await sub("sub_b", b.id, "ended");
+    await pay(b.id, "pi_b2", "upfront", "2026-11-01T10:00:00Z", "linked");
+    // Casey: an upfront checkout on the site after a running subscription: upfront.
+    await pay(c.id, "in_c1", "monthly", "2026-09-01T10:00:00Z", "checkout", "sub_c");
+    await sub("sub_c", c.id, "active");
+    await pay(c.id, "pi_c2", "upfront", "2026-11-02T10:00:00Z", "checkout");
+    const p = await listPipeline(db, NOW);
+    expect(p.clients.map((x) => [x.name, x.plan])).toEqual([
+      ["Avery", "monthly"],
+      ["Blake", "upfront"],
+      ["Casey", "upfront"],
+    ]);
+    // The seen mark still counts every client's checkout payments, whatever plan is shown.
+    expect(p.paymentsRecordedUpTo).toEqual(new Date("2026-11-02T10:00:00Z"));
   });
 
   it("has no recorded-at when the only payments are renewals", async () => {
@@ -244,6 +293,6 @@ describe("listPipeline", () => {
       paidThrough: "2027-01-01",
       source: "renewal",
     });
-    expect((await listPipeline(db)).paymentsRecordedUpTo).toBeNull();
+    expect((await listPipeline(db, NOW)).paymentsRecordedUpTo).toBeNull();
   });
 });

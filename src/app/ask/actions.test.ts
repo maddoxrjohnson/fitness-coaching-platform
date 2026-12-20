@@ -17,6 +17,15 @@ const BOT = { isHuman: false, isBot: true, isVerifiedBot: false, bypassed: false
 const checkBotId = vi.fn(async () => HUMAN);
 vi.mock("botid/server", () => ({ checkBotId: () => checkBotId() }));
 
+// Work left for after the response (reportSiteFailure), run by `reported`.
+const afterQueue: (() => unknown)[] = [];
+vi.mock("next/server", () => ({ after: (fn: () => unknown) => void afterQueue.push(fn) }));
+/** Runs what was left for after the response, then the site failures on record. */
+async function reported() {
+  for (const fn of afterQueue.splice(0)) await fn();
+  return (await db.select().from(schema.auditLog)).filter((a) => a.action === "site.failed").map((a) => a.meta);
+}
+
 const { askQuestionAction } = await import("./actions");
 
 // Fictional asker only.
@@ -38,6 +47,9 @@ beforeAll(async () => {
 });
 
 beforeEach(async () => {
+  afterQueue.length = 0;
+  await db.delete(schema.stripeEvents);
+  await db.delete(schema.auditLog);
   vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db"); // not the demo
   getDb.mockClear();
   checkBotId.mockReset();
@@ -91,6 +103,7 @@ describe("askQuestionAction", () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(await askQuestionAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
     expect(log.mock.calls).toEqual([["question bot check failed", { error: "Error" }]]);
+    expect(await reported()).toEqual([{ what: "question", error: "Error" }]);
     expect(await saved()).toHaveLength(0);
   });
 
@@ -99,6 +112,7 @@ describe("askQuestionAction", () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     expect(await askQuestionAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
     expect(log.mock.calls).toEqual([["question failed", { error: "PostgresError", code: "42501" }]]);
+    expect(await reported()).toEqual([{ what: "question", error: "PostgresError", code: "42501" }]);
   });
 
   it("refuses on the coach-only copy before anything else", async () => {
@@ -109,23 +123,23 @@ describe("askQuestionAction", () => {
   });
 
   describe("per-address limits", () => {
-    it("lets 5 valid posts an hour from one address through, counting those the bot check refuses", async () => {
+    it("lets 20 valid posts an hour from one address through, counting those the bot check refuses", async () => {
       checkBotId.mockResolvedValue(BOT);
       vi.spyOn(console, "warn").mockImplementation(() => {});
-      for (let i = 0; i < 5; i++) expect(await askQuestionAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
+      for (let i = 0; i < 20; i++) expect(await askQuestionAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
       expect(await askQuestionAction({ status: "idle" }, form())).toEqual(TOO_MANY);
-      expect(checkBotId).toHaveBeenCalledTimes(5);
+      expect(checkBotId).toHaveBeenCalledTimes(20);
     });
 
-    it("lets no more than 5 of a burst of concurrent posts through", async () => {
-      const results = await Promise.all(Array.from({ length: 8 }, () => askQuestionAction({ status: "idle" }, form())));
-      expect(results.filter((r) => r.status === "sent")).toHaveLength(5);
+    it("lets no more than 20 of a burst of concurrent posts through", async () => {
+      const results = await Promise.all(Array.from({ length: 23 }, () => askQuestionAction({ status: "idle" }, form())));
+      expect(results.filter((r) => r.status === "sent")).toHaveLength(20);
       expect(results.filter((r) => r.status !== "sent")).toEqual(Array(3).fill(TOO_MANY));
-      expect(await saved()).toHaveLength(5);
+      expect(await saved()).toHaveLength(20);
     });
 
-    it("locks an address after 40 invalid tries, and never a fresh address", async () => {
-      for (let i = 0; i < 40; i++) await askQuestionAction({ status: "idle" }, form({ email: "nope" }));
+    it("locks an address after 120 invalid tries, and never a fresh address", async () => {
+      for (let i = 0; i < 120; i++) await askQuestionAction({ status: "idle" }, form({ email: "nope" }));
       expect(await askQuestionAction({ status: "idle" }, form())).toEqual(TOO_MANY);
       ip = "192.0.2.250";
       expect(await askQuestionAction({ status: "idle" }, form())).toEqual({ status: "sent" });
@@ -133,7 +147,7 @@ describe("askQuestionAction", () => {
 
     it("counts an IPv6 address as its /64", async () => {
       ip = "2001:db8:1:2::a";
-      for (let i = 0; i < 5; i++) expect(await askQuestionAction({ status: "idle" }, form())).toEqual({ status: "sent" });
+      for (let i = 0; i < 20; i++) expect(await askQuestionAction({ status: "idle" }, form())).toEqual({ status: "sent" });
       ip = "2001:db8:1:2:ffff::b";
       expect(await askQuestionAction({ status: "idle" }, form())).toEqual(TOO_MANY);
       ip = "2001:db8:1:3::a";

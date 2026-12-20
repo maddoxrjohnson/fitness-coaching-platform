@@ -24,6 +24,14 @@ export function hashIntakeToken(token: unknown): string | null {
 }
 
 /**
+ * The name a browser tab keeps this link's unsent answers under (src/components/intake/draft.ts), or null when the token
+ * cannot be one of ours. Derived one way from the token, so neither the token nor its stored hash is left in the tab's storage.
+ */
+export function intakeDraftKey(token: unknown): string | null {
+  return hashIntakeToken(token) ? `intake-${hashToken(`draft:${token}`).slice(0, 32)}` : null;
+}
+
+/**
  * A fresh link token for a checkout, replacing the stored hash so any older link stops working, and dated `now`, so it
  * has the full time before an unused link expires. Returns the token to show once, or null when the checkout is gone.
  * For the coach ("New intake link" when a payer closed the tab, or let the link expire).

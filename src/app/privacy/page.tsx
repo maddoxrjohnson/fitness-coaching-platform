@@ -8,7 +8,7 @@ export const metadata: Metadata = {
 
 export default function PrivacyPage() {
   return (
-    <LegalPage title="Privacy Policy" updated="8 December 2026">
+    <LegalPage title="Privacy Policy" updated="19 December 2026">
       <h2>Who I am</h2>
       <p>
         I am Maddox Johnson, a sole proprietor in Virginia, USA, doing business as 777 Training and Nutrition. I run this site
@@ -22,7 +22,7 @@ export default function PrivacyPage() {
       <h2>What the service is</h2>
       <p>
         I offer online bodybuilding and physique coaching. I build your nutrition targets, meals, training and cardio by hand,
-        and I adjust them every week from your check-ins. You get a private Google Sheets workbook where you log your weight
+        and I adjust them as often as weekly, based on your check-ins. You get a private Google Sheets workbook where you log your weight
         and training. No AI or automated system makes any coaching decision. I read your information and I decide.
       </p>
       <p>
@@ -74,7 +74,7 @@ export default function PrivacyPage() {
       <h2>How I use it</h2>
       <ul>
         <li>To read your intake form and decide, myself, whether we are a good fit.</li>
-        <li>To build your plan, read your check-ins and adjust your plan each week.</li>
+        <li>To build your plan, read your check-ins and adjust your plan as often as weekly.</li>
         <li>To take payment and keep the records the law requires.</li>
         <li>To reply when you contact me.</li>
         <li>
@@ -104,12 +104,27 @@ export default function PrivacyPage() {
 
       <h2>Cookies and tracking</h2>
       <p>
-        The site sets no cookies for visitors. There are no analytics, no tracking pixels and no advertising tools. The fonts
+        The site sets no cookies for visitors. To see how many people visit and which pages they read, it counts page views
+        with Vercel Web Analytics, run by the company that hosts the website. It does not identify you
+        personally: it records the page&apos;s address (without anything after a &ldquo;?&rdquo;), the site that linked you
+        here, your approximate location (country, region and city), and your browser, operating system and device type,
+        without tying them to your IP address. Visits are told apart by a code worked out from your request, and each
+        visit&apos;s session is discarded after 24 hours. There are no tracking pixels and no advertising tools. The fonts
         are served from this site, not loaded from a font service.
       </p>
       <p>
-        When you send the payment form, your IP address is kept in the site&apos;s memory for about an hour to limit how many
-        payments can be started from one place. It is not stored. The company that hosts the website also sees IP addresses
+        If the payment or question form cannot be sent and asks you to reload, what you typed is kept in that browser tab so
+        you do not have to type it again. It stays on your device and is removed once the form has loaded again.
+      </p>
+      <p>
+        While you fill in the intake form, your answers, health answers included, are kept in that browser tab so a reload
+        does not lose them. This copy stays on your device and is removed from the tab when you send the form. If you never
+        send it, it goes when you close the tab, though some browsers bring it back if you reopen it. Your waiver agreement
+        and signature are not kept there.
+      </p>
+      <p>
+        When you send the payment form or the question form, your IP address is kept in the site&apos;s memory for about an
+        hour to limit how many can be sent from one place. It is not stored. The company that hosts the website also sees IP addresses
         as part of serving the site.
       </p>
 
@@ -117,7 +132,8 @@ export default function PrivacyPage() {
       <p>These providers handle data only as needed to run the service:</p>
       <ul>
         <li>Stripe, for payments.</li>
-        <li>Google, for Google Drive and Google Sheets.</li>
+        <li>Vercel, for hosting and for counting visits to the site.</li>
+        <li>Google, for Google Drive, Google Sheets and the alert emails my app sends to my own Gmail.</li>
         <li>WhatsApp (Meta), for the messages and check-ins you choose to send me there.</li>
       </ul>
       <p>
@@ -130,12 +146,16 @@ export default function PrivacyPage() {
 
       <h2>Google user data</h2>
       <p>
-        My app signs in only to my own Google account. It uses Google Drive and Google Sheets access to:
+        My app signs in only to my own Google account. It uses Google Drive, Google Sheets and Gmail access to:
       </p>
       <ul>
         <li>Create and update client workbooks.</li>
         <li>Read client workbooks, including the daily tracker, the training log and the dashboard details.</li>
         <li>Read, move and delete coaching files in my own Drive.</li>
+        <li>
+          Send alert emails from my own Gmail to myself, for example when a check-in is overdue or someone pays. They can
+          include your name. My app cannot read my email.
+        </li>
       </ul>
       <p>
         It does not sign in to your Google account and does not read your Drive.

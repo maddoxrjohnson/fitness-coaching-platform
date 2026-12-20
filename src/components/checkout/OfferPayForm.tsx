@@ -3,6 +3,7 @@
 import { startTransition, useActionState, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { unstable_rethrow } from "next/navigation";
 import type { OfferPayState } from "@/app/checkout/offer/actions";
+import AskLine from "@/components/site/AskLine";
 import { OFFER_TEXT } from "@/lib/billing/offer-text";
 import { RELOAD_MESSAGE } from "./CheckoutForm";
 
@@ -64,6 +65,7 @@ export default function OfferPayForm({ action, token, demo }: { action: Action; 
         <p id="offer-closed-text" className="m-0 text-[length:var(--text-body)] text-[var(--color-text-muted)]">
           {t.text}
         </p>
+        {t.ask ? <AskLine /> : null}
       </div>
     );
   }
@@ -79,7 +81,7 @@ export default function OfferPayForm({ action, token, demo }: { action: Action; 
   };
 
   return (
-    <form onSubmit={onSubmit} className="flex flex-col gap-6" noValidate>
+    <form method="post" onSubmit={onSubmit} className="flex flex-col gap-6" noValidate>
       {/* Honeypot: hidden from people and assistive tech; bots fill it. */}
       <div aria-hidden="true" style={{ position: "absolute", left: "-9999px" }}>
         <label>

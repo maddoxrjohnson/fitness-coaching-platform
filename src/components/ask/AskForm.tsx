@@ -1,8 +1,9 @@
 "use client";
 
-import { startTransition, useActionState, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { startTransition, useActionState, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { unstable_rethrow } from "next/navigation";
 import type { AskState } from "@/app/ask/actions";
+import { focusFirstError, keepInTab, pick, takeKept, typedSoFar } from "@/components/form/keep-typed";
 import { QUESTION_MAX } from "@/lib/questions/limits";
 
 type Name = "name" | "email" | "body";
@@ -12,6 +13,9 @@ const FIELDS: Record<Name, { label: string; hint?: string }> = {
   email: { label: "Email" },
   body: { label: "Your question", hint: `Up to ${QUESTION_MAX} characters.` },
 };
+
+const NAMES = ["name", "email", "body"] as const;
+const KEPT = "ask-form";
 
 const noSubscribe = () => () => {};
 
@@ -48,19 +52,31 @@ export default function AskForm({ action, demo }: { action: Action; demo: boolea
   // Every field lives in state and the form is sent from it: React resets form fields after a form action, and what
   // was typed must survive a failed attempt.
   const [values, setValues] = useState<Record<Name, string>>({ name: "", email: "", body: "" });
+  const form = useRef<HTMLFormElement>(null);
   const summary = useRef<HTMLSpanElement>(null);
   const done = useRef<HTMLParagraphElement>(null);
   const handled = useRef<AskState | null>(null);
   const errors = state.status === "error" ? state.errors : {};
-  // The button waits for hydration, as on the checkout form: before then a submit would be the browser's own GET of
-  // this page with the typed details in its URL, never the action with BotID's headers.
+  // The button waits for hydration, as on the checkout form: before then a submit would be the browser's own, never the
+  // action with BotID's headers; method="post" keeps the typed details out of the URL should one still happen.
   const hydrated = useSyncExternalStore(noSubscribe, () => true, () => false);
 
-  // Move focus once per result: to the error summary after a failed attempt, to the note after a sent one.
+  // Start from what was typed before the page was ready, or before the reload a failed send asked for.
+  useLayoutEffect(() => {
+    const before = { ...pick(NAMES, takeKept(KEPT)), ...pick(NAMES, typedSoFar(form.current?.elements ?? []).text) };
+    if (Object.keys(before).length) setValues((v) => ({ ...v, ...before }));
+  }, []);
+
+  const mustReload = state.status === "error" && state.message === RELOAD_MESSAGE;
+  useEffect(() => {
+    if (mustReload) keepInTab(KEPT, values);
+  }, [mustReload, values]);
+
+  // Move focus once per result: to the first field to fix after a failed attempt, to the note after a sent one.
   useEffect(() => {
     if (handled.current === state) return;
     handled.current = state;
-    if (state.status === "error") summary.current?.focus();
+    if (state.status === "error") focusFirstError(form.current, summary.current);
     if (state.status === "sent" || state.status === "demo") done.current?.focus();
   }, [state]);
 
@@ -109,7 +125,7 @@ export default function AskForm({ action, demo }: { action: Action; demo: boolea
   };
 
   return (
-    <form onSubmit={onSubmit} className="flex flex-col gap-6" noValidate>
+    <form ref={form} method="post" onSubmit={onSubmit} className="flex flex-col gap-6" noValidate>
       {field("name", (a) => (
         <input id={a.id} aria-describedby={a.describedBy} className="apply-input" name="name" value={values.name} onChange={set("name")} autoComplete="name" maxLength={80} required aria-invalid={a.invalid} />
       ))}

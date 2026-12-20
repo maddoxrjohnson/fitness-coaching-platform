@@ -88,6 +88,7 @@ describe("the intake panel", () => {
     await db.insert(schema.checkinSchedules).values({ clientId: c.id, effectiveFrom: "2026-11-01", days: [1], mainWeekday: 1 });
     const panel = await getIntakePanel(db, c.id, NOW);
     expect(panel?.intake?.answers.map((a) => a.id)).toEqual([
+      "checkinDay",
       "about",
       "goal",
       "meals",
@@ -101,7 +102,6 @@ describe("the intake panel", () => {
       "height",
       "weight",
       "health",
-      "checkinDay",
       "questions",
     ]);
     const byId = Object.fromEntries(panel!.intake!.answers.map((a) => [a.id, a.answer]));

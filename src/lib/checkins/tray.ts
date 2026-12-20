@@ -34,6 +34,10 @@ export type TrayItem = {
   viewWidth: number | null;
   viewHeight: number | null;
   problem: string | null;
+  /**
+   * The stored tray reason (off_day, questionnaire_without_photos, or null when sent back from a check-in), except
+   * that `listTray` shows an off_day message whose day has since become a check-in day as now_due. Never stored.
+   */
   reason: string | null;
 };
 
@@ -72,8 +76,23 @@ export async function listTray(db: Db, clientId: string): Promise<Tray> {
     .leftJoin(photos, eq(photos.sha256, checkinMessages.photoSha256))
     .where(and(eq(checkinMessages.clientId, clientId), isNull(checkinMessages.checkinId), inArray(checkinMessages.trayState, ["held", "dismissed"])))
     .orderBy(asc(checkinMessages.sentAt), asc(checkinMessages.id));
-  const items = (state: string) => rows.filter((r) => r.state === state).map((r): TrayItem => ({ id: r.id, kind: r.kind as TrayItem["kind"], sentAt: r.sentAt, timeFlag: r.timeFlag, text: r.text, sha256: r.sha256, viewWidth: r.viewWidth, viewHeight: r.viewHeight, problem: r.problem, reason: r.reason }));
+  const nowDue = await nowDueCheck(db, clientId, rows.some((r) => r.reason === "off_day"));
+  const reasonOf = (r: (typeof rows)[number]) => (r.reason === "off_day" && nowDue(r.sentAt) ? "now_due" : r.reason);
+  const items = (state: string) => rows.filter((r) => r.state === state).map((r): TrayItem => ({ id: r.id, kind: r.kind as TrayItem["kind"], sentAt: r.sentAt, timeFlag: r.timeFlag, text: r.text, sha256: r.sha256, viewWidth: r.viewWidth, viewHeight: r.viewHeight, problem: r.problem, reason: reasonOf(r) }));
   return { held: items("held"), dismissed: items("dismissed") };
+}
+
+/**
+ * Whether a message's day is a check-in day now, under today's schedule and every move. An off_day message stays
+ * stored as such when the coach moves a day onto it or changes the schedule, so the tray must not call it off-day.
+ */
+async function nowDueCheck(db: Db, clientId: string, needed: boolean): Promise<(sentAt: Date) => boolean> {
+  if (!needed) return () => false;
+  const [client] = await db.select({ timezone: clients.timezone }).from(clients).where(eq(clients.id, clientId));
+  if (!client) return () => false;
+  const schedule = { timezone: client.timezone, rules: await getSchedule(db, clientId) };
+  const exceptions = (await listExceptions(db, clientId, "0001-01-01")).map((e) => ({ originalDate: e.originalDate, newDate: e.newDate, deadlineHour: e.deadlineHour ?? undefined }));
+  return (sentAt) => isDueDate(schedule, localDate(sentAt, client.timezone), exceptions);
 }
 
 /** How many held messages each client has. */
@@ -159,7 +178,8 @@ export type MovedDayResult = { placed: number; week: number | null; left: number
  *
  * Only when one of them is a photo (a day with no photos is no arrival) and neither day has a check-in yet; otherwise
  * they stay held for the coach, and a questionnaire left without photos is relabelled as such, since its day is now a
- * check-in day. Messages the coach took out of a check-in or dismissed are left alone, and removing the move later
+ * check-in day. Anything else left held keeps off_day in the database, and `listTray` shows it as now_due ("Sent
+ * before this day became a check-in day"). Messages the coach took out of a check-in or dismissed are left alone, and removing the move later
  * takes nothing back out (the coach can return them to the tray).
  */
 export async function placeMovedDay(db: Db, clientId: string, move: { originalDate: string; newDate: string }): Promise<MovedDayResult> {

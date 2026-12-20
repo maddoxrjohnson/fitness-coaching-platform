@@ -173,6 +173,12 @@ describe("the tape", () => {
     expect(h).toMatch(/<button type="button" class="tape-btn">Pause<span class="sr-only"> the moving strip<\/span><\/button>/);
     expect(h.indexOf("<button")).toBeGreaterThan(h.indexOf("</div>"));
   });
+
+  it("shows the stop button only with keyboard focus, and lets taps through to the strip", () => {
+    const css = readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+    expect(/\n\.tape-btn \{[^}]*\}/.exec(css)?.[0]).toMatch(/opacity: 0;\s+pointer-events: none;/);
+    expect(/\n\.tape-btn:focus-visible \{[^}]*\}/.exec(css)?.[0]).toContain("opacity: 1;");
+  });
 });
 
 describe("revealOnce: nothing is hidden unless this code can show it again", () => {
@@ -477,7 +483,7 @@ describe("the frozen small viewport (--sv)", () => {
     };
     expect(rule(".hero-cin")).toContain("min-height: min(86 * var(--sv, 1svh), 840px);");
     expect(rule(".hero-cin", css.indexOf("@media (max-width: 900px) {\n  .hero-cin {"))).toContain(
-      "min-height: min(92 * var(--sv, 1svh), 760px);",
+      "min-height: clamp(240px, 100 * var(--sv, 1svh) - 108px, 760px);",
     );
     const phone = css.indexOf("@supports (height: 100svh) {\n    @media (max-width: 999.98px) {");
     expect(phone).toBeGreaterThan(-1);
@@ -524,6 +530,16 @@ describe("the held method", () => {
     expect([mt, ml]).toEqual([h / 2, w / 2]);
     const held = readFileSync(join(process.cwd(), "src/components/site/HeldStory.tsx"), "utf8");
     expect(held).toContain(`(h - 16) / ${h}, (w - 12) / ${w})`);
+    // Filling its row (8 px spare below it, then the row of step names' top margin), each turned slip, its 7 px paper
+    // teeth included, ends above the names.
+    const room = 8 + Number(/\.bw-row \{[^}]*?margin: (\d+)px/.exec(block)?.[1]);
+    const turns = [...block.matchAll(/\.obj\[data-s="\d"\] \.pap-pin \{\s+transform: rotate\((-?[\d.]+)deg\)(?: translateY\((-?\d+)px\))?(?: scale\(([\d.]+)\))?;/g)];
+    expect(turns).toHaveLength(4);
+    for (const [rule, deg, y = "0", scale = "1"] of turns) {
+      const a = (Math.abs(Number(deg)) * Math.PI) / 180;
+      const bottom = (Number(y) + Number(scale) * (h / 2 + 7)) * Math.cos(a) + Number(scale) * (w / 2) * Math.sin(a);
+      expect(bottom, rule).toBeLessThan(h / 2 + room);
+    }
     // Inside the motion block: from its opening brace, the braces first balance after the phone block.
     const open = css.lastIndexOf("@media screen and (prefers-reduced-motion: no-preference) {", at);
     expect(open).toBeGreaterThan(-1);
@@ -583,9 +599,9 @@ describe("the held method", () => {
     expect(s.map((x) => x?.label ?? null)).toEqual([null, "Meal 2 total", null, "Meal 2 after the changes"]);
     const printed = (q: readonly number[]) => q.map(fmt);
     expect(printed(s[1]!.values)).toEqual([totals.protein, totals.carbs, totals.fat, totals.calories]);
-    expect(printed(s[1]!.values)).toEqual(["63", "88", "17", "761"]);
+    expect(printed(s[1]!.values)).toEqual(["62", "88", "17", "753"]);
     expect(printed(s[3]!.values)).toEqual([after.protein, after.carbs, after.fat, after.calories]);
-    expect(printed(s[3]!.values)).toEqual(["61", "59", "12", "590"]);
+    expect(printed(s[3]!.values)).toEqual(["59", "59", "12", "582"]);
   });
 
   it("tweens the strip with the ease and lands exactly on the new numbers", () => {

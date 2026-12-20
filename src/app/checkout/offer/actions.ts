@@ -11,7 +11,7 @@ import type { OfferTextKey } from "@/lib/billing/offer-text";
 import { offerStripe, stripeConfigured } from "@/lib/billing/stripe";
 import { isCoachOnly, isDemo } from "@/lib/demo";
 import { hashIntakeToken } from "@/lib/intake/token";
-import { errorFields } from "@/lib/log/error-fields";
+import { NoPaymentPageError, NotConfiguredError, reportSiteFailure, siteErrorFields } from "@/lib/log/site-failure";
 import { getPricing } from "@/lib/site/pricing-store";
 
 export type OfferPayState =
@@ -22,10 +22,10 @@ export type OfferPayState =
   | { status: OfferTextKey };
 
 // As the checkout action's (src/app/checkout/actions.ts): presses that reach the bot check (and so may go on to
-// Stripe), 10 an hour per address, an IPv6 address counting as its /64; links that are not one of ours have their own,
+// Stripe), 30 an hour per address, an IPv6 address counting as its /64; links that are not one of ours have their own,
 // looser limit. Per instance only.
-const started = createMemoryRateLimiter({ perKey: 10, windowMs: 60 * 60 * 1000 });
-const invalid = createMemoryRateLimiter({ perKey: 40, windowMs: 60 * 60 * 1000 });
+const started = createMemoryRateLimiter({ perKey: 30, windowMs: 60 * 60 * 1000 });
+const invalid = createMemoryRateLimiter({ perKey: 120, windowMs: 60 * 60 * 1000 });
 
 const UNAVAILABLE: OfferPayState = { status: "error", message: "Payments are not available right now. Try again later." };
 
@@ -52,7 +52,10 @@ export async function payOfferAction(_prev: OfferPayState, formData: FormData): 
   if (isDemo()) return { status: "demo" };
 
   const origin = siteOrigin(process.env.SITE_URL, h);
-  if (!stripeConfigured() || !origin) return UNAVAILABLE;
+  if (!stripeConfigured() || !origin) {
+    reportSiteFailure("offer", new NotConfiguredError());
+    return UNAVAILABLE;
+  }
 
   // Checked again and counted with no await between, as in the checkout action.
   if (started.isLocked(key)) return TOO_MANY;
@@ -65,6 +68,7 @@ export async function payOfferAction(_prev: OfferPayState, formData: FormData): 
     bot = (await checkBotId()).isBot;
   } catch (err) {
     console.error("offer pay bot check failed", { error: err instanceof Error ? err.name : "unknown" });
+    reportSiteFailure("offer", err);
     return UNAVAILABLE;
   }
   if (bot) {
@@ -77,14 +81,18 @@ export async function payOfferAction(_prev: OfferPayState, formData: FormData): 
     const db = await getDb();
     const result = await payOffer(db, token, await getPricing(db), origin, offerStripe());
     if (!result.ok) {
-      if (result.reason === "unavailable") return UNAVAILABLE;
+      if (result.reason === "unavailable") {
+        reportSiteFailure("offer", new NoPaymentPageError());
+        return UNAVAILABLE;
+      }
       if (result.reason === "gone") invalid.recordFailure(key);
       return { status: result.reason };
     }
     url = result.url;
   } catch (err) {
     // The error name, and a short code (a SQLSTATE or Stripe's code) only.
-    console.error("offer pay failed", errorFields(err));
+    console.error("offer pay failed", siteErrorFields(err));
+    reportSiteFailure("offer", err);
   }
   if (!url) return UNAVAILABLE;
   // Outside the try: redirect works by throwing. An absolute URL: Stripe's payment page.

@@ -2,14 +2,15 @@ import { redirect } from "next/navigation";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { CheckoutState } from "@/app/checkout/actions";
+import { zoneGroups } from "@/lib/site/time-zones";
 
-// The form's state comes from useActionState, mocked to the idle form.
-const current: CheckoutState = { status: "idle" };
+// The form's state comes from useActionState, mocked to what each test sets (idle at first).
+let current: CheckoutState = { status: "idle" };
 vi.mock("react", async (original) => ({ ...(await original<typeof import("react")>()), useActionState: () => [current, () => {}, false] }));
 
 const { default: CheckoutForm, failSoft, RELOAD_MESSAGE } = await import("./CheckoutForm");
 
-const render = () => renderToStaticMarkup(<CheckoutForm action={async (s) => s} plan="upfront" months={3} demo={false} />);
+const render = () => renderToStaticMarkup(<CheckoutForm action={async (s) => s} plan="upfront" months={3} demo={false} zones={zoneGroups()} />);
 const fd = () => new FormData();
 
 describe("CheckoutForm", () => {
@@ -17,6 +18,26 @@ describe("CheckoutForm", () => {
     const button = render().match(/<button[^>]*type="submit"[^>]*>[^<]*<\/button>/)?.[0];
     expect(button).toMatch(/\sdisabled=""/);
     expect(button).toContain("Continue to payment");
+    expect(render().match(/<form[^>]*>/)?.[0]).toContain('method="post"');
+  });
+
+  it("names every field and marks each one with an error, which early typing and the focus on the first error rely on", () => {
+    current = { status: "error", message: "Fix the highlighted fields.", errors: { name: "e", email: "e", phone: "e", timezone: "e", agree: "e" } };
+    const inputs = [...render().matchAll(/<(?:input|select)[^>]*>/g)].map((m) => m[0]);
+    current = { status: "idle" };
+    for (const n of ["name", "email", "phone", "timezone", "agree"]) {
+      const input = inputs.find((i) => i.includes(` name="${n}"`));
+      expect(input, n).toContain('aria-invalid="true"');
+    }
+  });
+});
+
+describe("the time zone menu", () => {
+  it("starts on no zone, never a wrong one, until the browser's own is read", () => {
+    const menu = render().match(/<select.*<\/select>/)?.[0] ?? "";
+    expect(menu).toContain('<option value="" selected="">Choose your time zone</option>');
+    expect(menu.match(/ selected=""/g)).toHaveLength(1);
+    expect(menu).toContain('<option value="America/New_York">Eastern time (New York)</option>');
   });
 });
 

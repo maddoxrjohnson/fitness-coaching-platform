@@ -1,7 +1,8 @@
 import type { Metadata } from "next";
 import { Exo_2, Rubik } from "next/font/google";
+import SiteAnalytics from "@/components/site/SiteAnalytics";
 import { MOTION_GATE } from "@/components/site/motion";
-import { isHostedDemo } from "@/lib/demo";
+import { isCoachOnly, isDemo, isHostedDemo, isSiteOnly } from "@/lib/demo";
 import "./globals.css";
 
 // Headlines: Exo 2 Black Italic only (brand/fonts.md). No other Exo 2 weight or style is used.
@@ -51,6 +52,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
           </aside>
         ) : null}
         {children}
+        {/* Page-view counts on the public site only (Vercel Production and Preview, so the dev site can be checked), never in
+            the coach app, which holds health data, nor in a demo. VERCEL_ENV keeps a local `next start` smoke run off. */}
+        {(process.env.VERCEL_ENV === "production" || process.env.VERCEL_ENV === "preview") && isSiteOnly() && !isCoachOnly() && !isDemo() ? (
+          <SiteAnalytics />
+        ) : null}
       </body>
     </html>
   );

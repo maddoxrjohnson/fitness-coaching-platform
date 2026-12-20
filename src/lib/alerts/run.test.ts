@@ -159,6 +159,19 @@ describe("runAlerts", () => {
     expect(await sentKeys()).toContain(`audit:${lost}`);
   });
 
+  it("lists a failure on the website with its time and error, and skips a kind it does not know", async () => {
+    await run(MON_3PM);
+    const at = new Date(MON_3PM.getTime() + 60_000);
+    const failed = await audit("site.failed", at, { entity: "site", meta: { what: "checkout", error: "StripeAuthenticationError", code: "api_key_expired" } });
+    await audit("site.failed", at, { entity: "site", meta: { what: "webhook", error: "not a name: riley@example.com" } });
+    await audit("site.failed", at, { entity: "site", meta: { what: "constructor" } });
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 2 });
+    expect(sent[0].body).toMatch(/^Mon 23 Nov[^\n]*\d\d:\d\d  Website: a visitor could not start paying\. Try the checkout yourself \(StripeAuthenticationError, api_key_expired\)  \S+\/app\/pipeline$/m);
+    expect(sent[0].body).toContain("Stripe keeps trying for about 3 days  ");
+    expect(sent[0].body).not.toContain("riley");
+    expect(await sentKeys()).toContain(`audit:${failed}`);
+  });
+
   it("names a removed client by a fixed phrase and ignores a subscription becoming active", async () => {
     await run(MON_3PM);
     await audit("billing.lapsed", new Date(MON_3PM.getTime() + 60_000), { entityId: "00000000-0000-4000-8000-0000000000aa" });
@@ -188,6 +201,19 @@ describe("runAlerts", () => {
     await inbox({ state: "ok", waiting: 1, checkedAt: at(60).toISOString() });
     expect(await run(at(60))).toEqual({ outcome: "sent", items: 1 });
     expect(await sentKeys()).toEqual([`inbox:signin_expired:${at(30).toISOString()}`, `inbox:waiting:${at(0).toISOString()}`, `inbox:waiting:${at(60).toISOString()}`]);
+  });
+
+  it("says when a client paid again while another monthly plan still renews", async () => {
+    const id = await client("Jordan Fictional");
+    await db.delete(schema.checkinSchedules);
+    await run(MON_3PM);
+    await audit("checkout.paid", new Date(MON_3PM.getTime() + 60_000), { entity: "checkout", meta: { clientId: id, alsoRenewing: true } });
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body).toContain("Jordan Fictional: paid again while another monthly plan is still renewing.");
+    expect(sent[0].body).toContain(`/app?client=${id}#billing`);
+    await audit("checkout.paid", new Date(MON_3PM.getTime() + 20 * 60_000), { entity: "checkout", meta: { clientId: id, alsoRenewing: "archived" } });
+    expect(await run(new Date(MON_3PM.getTime() + 30 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[1].body).toContain("Jordan Fictional: new paid client, but an archived client with the same email has a monthly plan still renewing.");
   });
 
   it("records nothing on a failed send and sends the same items next pass", async () => {

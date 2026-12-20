@@ -12,7 +12,7 @@ export default function TermsPage() {
   // Read at build, like the contact email: the page is prerendered.
   const portal = portalLoginUrl();
   return (
-    <LegalPage title="Terms of Service" updated="17 November 2026">
+    <LegalPage title="Terms of Service" updated="19 December 2026">
       <h2>Who these terms are with</h2>
       <p>
         These terms are an agreement between you and me, Maddox Johnson, a sole proprietor in Virginia, USA, doing business as
@@ -26,7 +26,7 @@ export default function TermsPage() {
       <h2>The service</h2>
       <p>
         I offer online bodybuilding and physique coaching. I build your nutrition targets, meals, training and cardio by hand,
-        and I adjust them every week from your check-ins. You get a private Google Sheets workbook to log your weight and
+        and I adjust them as often as weekly, based on your check-ins. You get a private Google Sheets workbook to log your weight and
         training, and you check in with photos and a short questionnaire on WhatsApp. I read every check-in and decide every
         change myself.
       </p>

@@ -24,9 +24,10 @@ export const EXAMPLE_FOODS: readonly Food[] = [
   food("Banana", 1.1, 22.8, 2.6, 0.3),
 ];
 
+/** Grams chosen so that each printed column adds up to its printed total as well as to the unrounded one. */
 export const EXAMPLE_MEAL = {
   items: [
-    { food: "Chicken breast, cooked", grams: 180 },
+    { food: "Chicken breast, cooked", grams: 175 },
     { food: "White rice, cooked", grams: 250 },
     { food: "Coconut oil", grams: 10 },
     { food: "Banana", grams: 75 },

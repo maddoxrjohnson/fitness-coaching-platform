@@ -644,7 +644,7 @@ describe("updateClientSheet", () => {
       const kinds = requests.map((r) => Object.keys(r)[0]);
       expect(kinds.slice(-2)).toEqual(["addConditionalFormatRule", "addConditionalFormatRule"]);
       expect(kinds.lastIndexOf("addProtectedRange")).toBe(kinds.length - 3);
-      const fill = { red: 0xea / 255, green: 0xee / 255, blue: 0xfc / 255 };
+      const fill = { red: 0xc9 / 255, green: 0xd5 / 255, blue: 0xff / 255 };
       const rule = (sheetId: number, index: number, start: number, end: number) => ({ index, rule: { ranges: [{ sheetId, startRowIndex: start, endRowIndex: end, startColumnIndex: 2, endColumnIndex: 5 }], booleanRule: { condition: { type: "CUSTOM_FORMULA", values: [{ userEnteredValue: HIGHLIGHT_MARKER }] }, format: { backgroundColor: fill } } } });
       // Each rule goes in last, so the template's own rules (here one on High Day) keep priority.
       expect(requests.slice(-2)).toEqual([{ addConditionalFormatRule: rule(2, 1, 20, 22) }, { addConditionalFormatRule: rule(3, 0, 26, 27) }]);
@@ -674,7 +674,7 @@ describe("updateClientSheet", () => {
       // The old highlight (rows 41) sits between two template rules.
       const { api, calls, highlights } = fakeGoogle({ highlights: { "High Day": [hide, APP_RULE, otherRule("=Z1")] } });
       expect(await update(api)).toMatchObject({ ok: true, message: expect.stringContaining(" 3 food rows highlighted as changed") });
-      const fill = { red: 0xea / 255, green: 0xee / 255, blue: 0xfc / 255 };
+      const fill = { red: 0xc9 / 255, green: 0xd5 / 255, blue: 0xff / 255 };
       const highRule = { ranges: [{ sheetId: 2, startRowIndex: 20, endRowIndex: 22, startColumnIndex: 2, endColumnIndex: 5 }], booleanRule: { condition: { type: "CUSTOM_FORMULA", values: [{ userEnteredValue: HIGHLIGHT_MARKER }] }, format: { backgroundColor: fill } } };
       expect(highlightSent(calls).slice(0, 2)).toEqual([{ deleteConditionalFormatRule: { sheetId: 2, index: 1 } }, { addConditionalFormatRule: { index: 2, rule: highRule } }]);
       expect(highlights["High Day"]).toEqual([hide, otherRule("=Z1"), highRule]);

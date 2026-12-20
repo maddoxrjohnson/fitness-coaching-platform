@@ -1,8 +1,8 @@
-import { and, count, eq, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
+import { and, count, desc, eq, isNotNull, isNull, lt, or, sql } from "drizzle-orm";
 import type Stripe from "stripe";
 import { auditLog, checkouts } from "../../db/schema";
 import { type Db, rowsOf } from "../../db/types";
-import { canonicalZone, EMAIL, LIMITS, PHONE } from "../applications/validate";
+import { canonicalZone, EMAIL, LIMITS, PHONE, fieldText as text } from "../applications/validate";
 import { newIntakeToken } from "../intake/token";
 import type { Pricing } from "../site/pricing";
 
@@ -53,8 +53,6 @@ export type CheckoutErrors = Partial<Record<"name" | "email" | "phone" | "timezo
 
 export type CheckoutResult = { ok: true; value: CheckoutInput } | { ok: false; errors: CheckoutErrors };
 
-const text = (raw: unknown) => (typeof raw === "string" ? raw.trim() : "");
-
 /** Checks the checkout form (name, email, phone, time zone) and prices the plan from `pricing`. */
 export function validateCheckout(raw: Record<string, unknown>, pricing: Pricing): CheckoutResult {
   const errors: CheckoutErrors = {};
@@ -74,7 +72,7 @@ export function validateCheckout(raw: Record<string, unknown>, pricing: Pricing)
   if (!phone) errors.phone = "Enter your phone number.";
   else if (!PHONE.test(phone) || phone.replace(/\D/g, "").length < 7) errors.phone = "Enter a valid phone number.";
 
-  if (!timezone || zoneText.length > LIMITS.timezone) errors.timezone = "Choose your time zone, for example America/New_York.";
+  if (!timezone || zoneText.length > LIMITS.timezone) errors.timezone = "Choose your time zone.";
 
   if (raw.agree !== "on") errors.agree = "Tick the box to confirm you are 18 or over and agree to the Terms.";
 
@@ -87,14 +85,25 @@ export function validateCheckout(raw: Record<string, unknown>, pricing: Pricing)
 const planName = (c: PlanChoice) => (c.plan === "monthly" ? "Coaching, month to month" : `Coaching, ${c.months} months paid upfront`);
 
 /**
- * The Checkout Session for a saved checkout. Monthly is a subscription with a monthly price; upfront is one payment
+ * How long a checkout's Stripe page can be paid (Maddox, 18 Dec 2026; Stripe's default is 24 hours and its minimum 30
+ * minutes, so this leaves room for a slow call). An open checkout takes no spot (site_capacity), so everyone holding a
+ * payable page when the last spot goes can still pay: a short life keeps that few. A waitlist offer holds its spot, so
+ * its session keeps Stripe's 24 hours.
+ */
+export const CHECKOUT_SESSION_MS = 35 * 60 * 1000;
+
+/**
+ * The Checkout Session for a saved checkout, payable until CHECKOUT_SESSION_MS after `now`. Monthly is a subscription with a monthly price; upfront is one payment
  * for the block, with a Stripe customer made so later billing can find them. Promotion codes are made in the Stripe
  * dashboard. An existing `customer` is never passed: Checkout would show that customer's saved cards to whoever is
  * paying, so each checkout makes a new customer. After paying, Stripe sends the payer to their intake link, which
  * carries the checkout's one-time `intakeToken` (src/lib/intake/token.ts).
  */
-export function sessionParams(checkoutId: string, input: CheckoutInput, origin: string, intakeToken: string): Stripe.Checkout.SessionCreateParams {
-  return paramsFor(checkoutId, input, `${origin}/intake?t=${intakeToken}`, `${origin}/#pricing`);
+export function sessionParams(checkoutId: string, input: CheckoutInput, origin: string, intakeToken: string, now: Date): Stripe.Checkout.SessionCreateParams {
+  return {
+    ...paramsFor(checkoutId, input, `${origin}/intake?t=${intakeToken}`, `${origin}/#pricing`),
+    expires_at: Math.floor((now.getTime() + CHECKOUT_SESSION_MS) / 1000),
+  };
 }
 
 /**
@@ -147,9 +156,15 @@ export type CreateSession = (
   options: { idempotencyKey: string },
 ) => Promise<{ id: string; url: string | null }>;
 
+/**
+ * Closes a Checkout Session so it can no longer be paid; the real one is expireSession in ./stripe. One that is already
+ * paid, expired or unknown to Stripe is left as it is, without an error.
+ */
+export type ExpireSession = (id: string) => Promise<void>;
+
 export type StartResult = { ok: true; url: string } | { ok: false };
 
-/** Open checkouts older than this are deleted; a Checkout Session expires after 24 hours. */
+/** Open checkouts older than this are deleted; a Checkout Session expires after 24 hours at most. */
 export const OPEN_CHECKOUT_TTL_MS = 48 * 60 * 60 * 1000;
 
 /**
@@ -165,23 +180,25 @@ const unpaidCutoffs = (now: Date) => ({ open: new Date(now.getTime() - OPEN_CHEC
  * What the purge handles as of `now`: open checkouts older than 48 hours and pending ones older than 30 days (deleted,
  * as site_purge_checkouts does), and waitlist entries paying through an offer whose result never came (released, as
  * site_release_stale_offers does): one with an offer session made over 48 hours ago, or pending 30 days after its
- * session was made. The release's cut-offs are clamped to the database's clock as well, as there.
+ * session was made. Every cut-off is clamped to the database's clock as well, as in both functions.
  */
 const unpaidCheckouts = (now: Date) => {
   const cut = unpaidCutoffs(now);
+  const openBefore = sql`least(${cut.open.toISOString()}::timestamptz, now() - interval '48 hours')`;
+  const pendingBefore = sql`least(${cut.pending.toISOString()}::timestamptz, now() - interval '30 days')`;
   const sessionAt = sql`coalesce(${checkouts.sessionStartedAt}, '-infinity'::timestamptz)`;
   return or(
-    and(isNull(checkouts.waitlistedAt), or(and(eq(checkouts.status, "open"), lt(checkouts.createdAt, cut.open)), and(eq(checkouts.status, "pending"), lt(checkouts.createdAt, cut.pending)))),
+    and(isNull(checkouts.waitlistedAt), or(and(eq(checkouts.status, "open"), lt(checkouts.createdAt, openBefore)), and(eq(checkouts.status, "pending"), lt(checkouts.createdAt, pendingBefore)))),
     and(
       isNotNull(checkouts.waitlistedAt),
       eq(checkouts.status, "waitlist"),
       isNotNull(checkouts.stripeSessionId),
-      sql`${sessionAt} < least(${cut.open.toISOString()}::timestamptz, now() - interval '48 hours')`,
+      sql`${sessionAt} < ${openBefore}`,
     ),
     and(
       isNotNull(checkouts.waitlistedAt),
       eq(checkouts.status, "pending"),
-      sql`coalesce(${checkouts.sessionStartedAt}, ${checkouts.createdAt}) < least(${cut.pending.toISOString()}::timestamptz, now() - interval '30 days')`,
+      sql`coalesce(${checkouts.sessionStartedAt}, ${checkouts.createdAt}) < ${pendingBefore}`,
     ),
   );
 };
@@ -202,7 +219,7 @@ export async function countUnpaidCheckouts(db: Db, now: Date): Promise<number> {
  * Runs at each checkout start, from the daily cron (`/api/cron/purge`) and from `scripts/purge.ts`.
  */
 export async function purgeUnpaidCheckouts(db: Db, now: Date): Promise<number> {
-  // Through site_purge_checkouts (drizzle/0029_site_checkout_guard.sql, 0033_offer_spot.sql) and
+  // Through site_purge_checkouts (drizzle/0036_purge_clamp.sql) and
   // site_release_stale_offers (0033): the hosted site's role holds no DELETE on checkouts, so it can never delete a
   // paid one (and its intake) itself, nor move a waitlist entry.
   const cut = unpaidCutoffs(now);
@@ -238,13 +255,15 @@ export async function deleteUnpaidCheckout(db: Db, id: string, statuses: readonl
 /**
  * Saves the checkout with the hash of a fresh intake link token, asks Stripe for its session (returning to that link)
  * and stores the session id. Returns the Stripe page to send the visitor to. When Stripe fails the row is deleted at
- * once (the visitor never got a payment page). First it runs `purgeUnpaidCheckouts`.
+ * once (the visitor never got a payment page). First it runs `purgeUnpaidCheckouts`, and last it closes the payment pages
+ * this email opened before (closeEarlier).
  */
 export async function startCheckout(
   db: Db,
   input: CheckoutInput,
   origin: string,
   createSession: CreateSession,
+  expireSession: ExpireSession,
   now: Date = new Date(),
 ): Promise<StartResult> {
   await purgeUnpaidCheckouts(db, now);
@@ -260,7 +279,7 @@ export async function startCheckout(
   const drop = () => deleteUnpaidCheckout(db, row.id, ["open"]);
   let session: Awaited<ReturnType<CreateSession>>;
   try {
-    session = await createSession(sessionParams(row.id, input, origin, intake.token), { idempotencyKey: `checkout-${row.id}` });
+    session = await createSession(sessionParams(row.id, input, origin, intake.token, now), { idempotencyKey: `checkout-${row.id}` });
   } catch (err) {
     await drop();
     throw err;
@@ -270,7 +289,42 @@ export async function startCheckout(
     return { ok: false };
   }
   await db.update(checkouts).set({ stripeSessionId: session.id }).where(eq(checkouts.id, row.id));
+  await closeEarlier(db, row.id, input.email, expireSession);
   return { ok: true, url: session.url };
+}
+
+/** The most earlier payment pages one checkout start closes, the newest first. */
+const CLOSE_EARLIER_CAP = 5;
+
+/**
+ * Closes the payment pages the same email opened before checkout `id` and has not paid, so someone who starts again (a
+ * second tab, or back and another plan) cannot pay both and end up with two plans. Only older ones, so of two started at
+ * once the newer page always stays open. A waitlist entry's offer page is left alone. Stripe's expired event then deletes
+ * each row (sessionExpired in ./events). Best effort: a page that cannot be closed never stops the new checkout, and if
+ * both are paid after all the coach is told (checkout.paid's `alsoRenewing`).
+ */
+async function closeEarlier(db: Db, id: string, email: string, expireSession: ExpireSession): Promise<void> {
+  try {
+    const earlier = await db
+      .select({ session: checkouts.stripeSessionId })
+      .from(checkouts)
+      .where(
+        and(
+          sql`lower(${checkouts.email}) = lower(${email})`,
+          eq(checkouts.status, "open"),
+          isNull(checkouts.waitlistedAt),
+          isNotNull(checkouts.stripeSessionId),
+          sql`${checkouts.createdAt} < (select c.created_at from checkouts c where c.id = ${id}::uuid)`,
+        ),
+      )
+      .orderBy(desc(checkouts.createdAt))
+      .limit(CLOSE_EARLIER_CAP);
+    const results = await Promise.allSettled(earlier.map((e) => expireSession(e.session!)));
+    const failed = results.filter((r) => r.status === "rejected").length;
+    if (failed > 0) console.warn("earlier checkout not closed", { failed });
+  } catch (err) {
+    console.warn("earlier checkouts not read", { error: err instanceof Error ? err.name : "unknown" });
+  }
 }
 
 /**

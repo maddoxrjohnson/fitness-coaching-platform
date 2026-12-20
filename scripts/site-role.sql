@@ -139,7 +139,8 @@ GRANT UPDATE (stripe_session_id, status, client_id, paid_at, stripe_customer_id,
 -- No DELETE on checkouts: deleting one deletes its intake and signed waiver with it, so it deletes only through these
 -- two functions (drizzle/0029_site_checkout_guard.sql), which run as the owner and delete open or pending checkouts
 -- only, never a paid one. site_delete_checkout: a failed session, an expired or failed payment. site_purge_checkouts:
--- the unpaid-checkout purge. The REVOKEs repeat the migration's, as for site_pricing above.
+-- the unpaid-checkout purge, only open ones over 48 hours old and pending ones over 30 days old whatever cut-offs it
+-- is given (drizzle/0036_purge_clamp.sql). The REVOKEs repeat 0029's, as for site_pricing above.
 REVOKE EXECUTE ON FUNCTION site_delete_checkout(uuid, text[]) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION site_delete_checkout(uuid, text[]) TO site_public;
 REVOKE EXECUTE ON FUNCTION site_purge_checkouts(timestamptz, timestamptz) FROM PUBLIC;
@@ -180,8 +181,8 @@ REVOKE EXECUTE ON FUNCTION site_release_stale_offers(timestamptz, timestamptz) F
 GRANT EXECUTE ON FUNCTION site_release_stale_offers(timestamptz, timestamptz) TO site_public;
 
 -- Whether the coach's spots are full, only through this function (drizzle/0032_waitlist.sql), which runs as the owner
--- and returns {"full": true|false} alone: the max (in site_settings, no grant here), the clients' stages (not granted
--- below) and the waitlist's offers stay unreadable. The REVOKE repeats the migration's, as for site_pricing above.
+-- and returns {"full": true|false} alone: the max (in site_settings, no grant here) and the waitlist's offers stay
+-- unreadable. The REVOKE repeats the migration's, as for site_pricing above.
 REVOKE EXECUTE ON FUNCTION site_capacity() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION site_capacity() TO site_public;
 
@@ -205,7 +206,8 @@ GRANT SELECT, INSERT ON subscriptions TO site_public;
 GRANT UPDATE (status, ends_on, event_at, updated_at) ON subscriptions TO site_public;
 
 -- INSERT: each event id once, and once per lost checkout's session (`checkout.lost:<session id>`, so its audit row is
--- written once, src/lib/billing/events.ts). SELECT: its RETURNING id, which tells a repeat delivery apart.
+-- written once, src/lib/billing/events.ts), and once per kind of site failure in six hours
+-- (`site.failed:<kind>:<time>`, src/lib/log/site-failure.ts). SELECT: its RETURNING id, which tells a repeat delivery apart.
 GRANT SELECT, INSERT ON stripe_events TO site_public;
 
 -- Intakes are written, and their answers and waiver signature are never readable here. INSERT: the intake submit, only
