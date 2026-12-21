@@ -2,7 +2,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { IntakeState } from "@/app/intake/actions";
 import { INTAKE_DONE } from "@/lib/intake/done-text";
-import { LONG_MAX, QUESTIONS_V1 } from "@/lib/intake/questions";
+import { LONG_MAX, QUESTIONS } from "@/lib/intake/questions";
 
 // The form's state comes from useActionState; each test sets the result it renders.
 let current: IntakeState = { status: "idle" };
@@ -24,6 +24,7 @@ function render(state: IntakeState, action = async (s: IntakeState) => s): strin
       waiverSha256={"a".repeat(64)}
       intro={<h1>Tell me about you</h1>}
       portal={<p>Portal line</p>}
+      thisYear={2026}
     />,
   );
 }
@@ -42,7 +43,7 @@ describe("IntakeForm", () => {
   });
 
   it("names the waiver's tick and signature and marks fields with an error, which early typing and the focus rely on", () => {
-    const first = QUESTIONS_V1[0].id;
+    const first = QUESTIONS[0].id;
     const html = render({ status: "error", message: "Fix the highlighted answers.", errors: { [first]: "e", agree: "e", signedName: "e" } });
     const controls = [...html.matchAll(/<(?:input|textarea)[^>]*>/g)].map((m) => m[0]);
     for (const n of [first, "agree", "signedName"]) expect(controls.find((c) => c.includes(` name="${n}"`)), n).toContain('aria-invalid="true"');
@@ -81,21 +82,62 @@ describe("IntakeForm", () => {
 describe("the long answers", () => {
   it("say their limit, where the field names it as its description", () => {
     const html = render({ status: "idle" });
-    for (const q of QUESTIONS_V1.filter((x) => x.kind === "long")) {
+    for (const q of QUESTIONS.filter((x) => x.kind === "long")) {
       expect(html, q.id).toMatch(new RegExp(`<textarea[^>]*id="${q.id}"[^>]*aria-describedby="${q.id}-hint"`));
       expect(new RegExp(`id="${q.id}-hint"[^>]*>([^<]*)<`).exec(html)?.[1], q.id).toContain(`Up to ${LONG_MAX} characters.`);
     }
   });
 });
 
+describe("the date of birth", () => {
+  const menus = (html: string) => [...html.matchAll(/<select[^>]*>.*?<\/select>/g)].map((m) => m[0]);
+
+  it("is three named menus in a labelled group, month, day and year, each starting unpicked", () => {
+    const html = render({ status: "idle" });
+    expect(html).toMatch(/<fieldset[^>]*><legend[^>]*>Date of birth<\/legend>/);
+    const [month, day, year] = menus(html);
+    expect(menus(html)).toHaveLength(3);
+    for (const [menu, part, label] of [[month, "month", "Month"], [day, "day", "Day"], [year, "year", "Year"]]) {
+      expect(menu).toContain(`name="birthDate-${part}"`);
+      expect(menu).toContain(`aria-label="${label}"`);
+      expect(menu).toContain(`autoComplete="bday-${part}"`);
+      expect(menu).toMatch(new RegExp(`<option value="" selected="">${label}</option>`));
+    }
+    expect([...month.matchAll(/<option value="(\d+)">([^<]*)</g)].map((m) => m[2])).toEqual([
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ]);
+    expect([...day.matchAll(/<option value="(\d+)"/g)].map((m) => m[1])).toEqual(Array.from({ length: 31 }, (_, i) => String(i + 1)));
+    const years = [...year.matchAll(/<option value="(\d+)"/g)].map((m) => Number(m[1]));
+    expect([years[0], years.at(-1), years.length]).toEqual([2026, 1926, 101]);
+    expect(html.indexOf('name="birthDate-month"')).toBeLessThan(html.indexOf('name="height"'));
+  });
+
+  it("marks exactly the menus the send found at fault, so the focus lands on the first of them", () => {
+    // As validateIntake answers a send with the month picked and the day and year not.
+    const message = "Pick the month, day and year.";
+    const html = render({ status: "error", message: "Fix the highlighted answers.", errors: { birthDate: message, "birthDate-day": message, "birthDate-year": message } });
+    const [month, day, year] = menus(html);
+    expect(month).not.toContain("aria-invalid");
+    expect(day).toContain('aria-invalid="true"');
+    expect(year).toContain('aria-invalid="true"');
+    const firstMarked = [...html.matchAll(/<(?:select|input|textarea)[^>]*>/g)].map((m) => m[0]).find((c) => c.includes('aria-invalid="true"'));
+    expect(firstMarked).toContain('name="birthDate-day"');
+    expect(html).toContain(`<span id="birthDate-err" class="apply-err">${message}</span>`);
+  });
+});
+
 describe("answersFrom", () => {
   it("keeps each kind of answer as the form does, and only the form's own questions", () => {
-    const one = (kind: string) => QUESTIONS_V1.find((q) => q.kind === kind)!.id;
+    const one = (kind: string) => QUESTIONS.find((q) => q.kind === kind)!.id;
     const [long, choice, multi] = [one("long"), one("choice"), one("multi")];
-    expect(answersFrom({ text: { [long]: "Typed early", signedName: "Sam" }, ticked: { [choice]: ["a"], [multi]: ["b", "c"], agree: ["on"] } })).toEqual({
+    expect(
+      answersFrom({ text: { [long]: "Typed early", signedName: "Sam", "birthDate-month": "3", "birthDate-year": "2001", birthDate: "x" }, ticked: { [choice]: ["a"], [multi]: ["b", "c"], agree: ["on"] } }),
+    ).toEqual({
       [long]: "Typed early",
       [choice]: "a",
       [multi]: ["b", "c"],
+      "birthDate-month": "3",
+      "birthDate-year": "2001",
     });
   });
 });

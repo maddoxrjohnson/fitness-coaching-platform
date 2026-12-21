@@ -82,6 +82,7 @@ export default function PlanForm({
   contact,
   standardTextDefaults,
   today,
+  intakeDob = null,
   action,
 }: {
   clientId: string;
@@ -98,9 +99,18 @@ export default function PlanForm({
   standardTextDefaults: StandardTextsContent;
   /** Today's ISO date in the client's time zone, as the save checks it, so a date of birth after it is refused here too. */
   today: string;
+  /** The date of birth from the client's intake (ISO), or null: it starts an empty date of birth, as an unsaved edit. */
+  intakeDob?: string | null;
   action: (prev: PlanFormState, formData: FormData) => Promise<PlanFormState>;
 }) {
-  const [values, setValues] = useState<Values>(() => toStrings(initial) as Values);
+  // Whether the date of birth starts from the intake: only when the plan has none, never over a date already there, and
+  // not after today (the save would refuse it). Shown as an edit, so it reaches the plan (and the sheet, when the app
+  // writes its Dashboard details) only when the coach saves.
+  const [dobFromIntake] = useState(() => intakeDob !== null && !initial.dashboard.dob && intakeDob <= today);
+  const [values, setValues] = useState<Values>(() => {
+    const start = toStrings(initial) as Values;
+    return dobFromIntake && intakeDob ? setAt(start, ["dashboard.dob", intakeDob]) : start;
+  });
   const [reason, setReason] = useState("");
   const [day, setDay] = useState<DietKey>("high");
   const [swapFrom, setSwapFrom] = useState("");
@@ -836,6 +846,7 @@ export default function PlanForm({
           errors={errors}
           contact={contact}
           clientId={clientId}
+          dobFromIntake={dobFromIntake && getAt(values, "dashboard.dob") === intakeDob}
         />
       </PlanSection>
 

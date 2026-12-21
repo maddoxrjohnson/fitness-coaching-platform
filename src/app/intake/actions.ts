@@ -2,7 +2,8 @@
 
 import { getDb } from "@/db/client";
 import { isCoachOnly, isDemo } from "@/lib/demo";
-import { QUESTIONS_V1 } from "@/lib/intake/questions";
+import { FORM_CHANGED } from "@/lib/intake/form-data";
+import { fieldNames, INTAKE_FORM_VERSION, QUESTIONS } from "@/lib/intake/questions";
 import { type IntakeLinkState, submitIntake } from "@/lib/intake/submit";
 import type { IntakeErrors } from "@/lib/intake/validate";
 import { errorFields } from "@/lib/log/error-fields";
@@ -26,9 +27,11 @@ export async function submitIntakeAction(_prev: IntakeState, formData: FormData)
   // The demo is shared by every visitor and its links are fictional, so it never looks up a token or keeps answers.
   if (isDemo()) return { status: "error", message: "Demo only: your answers were not kept.", errors: {} };
   const str = (name: string) => (typeof formData.get(name) === "string" ? String(formData.get(name)) : "");
+  if (str("formVersion") !== String(INTAKE_FORM_VERSION)) return { status: "error", message: FORM_CHANGED, errors: {} };
   const raw: Record<string, unknown> = { agree: str("agree"), signedName: str("signedName"), waiverVersion: str("waiverVersion"), waiverSha256: str("waiverSha256") };
-  for (const q of QUESTIONS_V1) {
-    raw[q.id] = q.kind === "multi" ? formData.getAll(q.id).filter((v) => typeof v === "string") : str(q.id);
+  for (const q of QUESTIONS) {
+    if (q.kind === "multi") raw[q.id] = formData.getAll(q.id).filter((v) => typeof v === "string");
+    else for (const name of fieldNames(q)) raw[name] = str(name);
   }
   try {
     const result = await submitIntake(await getDb(), str("t"), raw);

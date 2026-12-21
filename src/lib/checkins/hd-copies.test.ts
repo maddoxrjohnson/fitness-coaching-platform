@@ -1,7 +1,7 @@
 import sharp from "sharp";
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ExportMessage } from "./export-parse";
-import { findSmallCopies } from "./hd-copies";
+import { MAX_PAIR_SCAN, findSmallCopies } from "./hd-copies";
 
 const T0 = Date.parse("2026-11-02T16:30:30Z");
 
@@ -107,6 +107,45 @@ describe("findSmallCopies", () => {
   it("keeps a small copy whose caption the full photo does not carry", async () => {
     expect(await find([msg("s1", 1, 0, "front pose"), msg("f1", 2, 1)])).toEqual([]);
     expect(await find([msg("s1", 1, 0, "front pose"), msg("f1", 2, 1, "front pose")])).toEqual(["s1>f1"]);
+  });
+
+  it("reads a file once however many messages name it, and pairs a crafted run of them quickly", async () => {
+    // A crafted export: 2,000 lines at one second naming one small copy, then its full photo.
+    const fileOf = new Map<string, string>();
+    const many = Array.from({ length: 2_000 }, (_, i) => {
+      const m = msg(`copy-${i}`, i + 1);
+      fileOf.set(m.fingerprint, "s1");
+      return m;
+    });
+    const full = msg("f1", 2_001, 1);
+    fileOf.set(full.fingerprint, "f1");
+    const reads = new Map<string, number>();
+    const readFile = (m: ExportMessage) => {
+      const file = fileOf.get(m.fingerprint)!;
+      reads.set(file, (reads.get(file) ?? 0) + 1);
+      return files.get(file) ?? null;
+    };
+    const found = await findSmallCopies([...many, full], readFile, () => "2026-11-02", (m) => fileOf.get(m.fingerprint)!);
+    // Each file is read once for its shape and once for its thumbnail.
+    expect(Object.fromEntries(reads)).toEqual({ s1: 2, f1: 2 });
+    expect(found).toHaveLength(1);
+    expect(found[0].full).toBe(full);
+  });
+
+  it(`looks at most ${MAX_PAIR_SCAN} photos past a small copy, keeping both when its full photo is further`, async () => {
+    // The small copy, then `between` photos of something else at the same second, then its full photo.
+    const run = (between: number) => {
+      const fileOf = new Map<string, string>([["s1", "s1"], ["f1", "f1"]]);
+      const others = Array.from({ length: between }, (_, i) => {
+        const m = msg(`other-${i}`, i + 2);
+        fileOf.set(m.fingerprint, "other");
+        return m;
+      });
+      const file = (m: ExportMessage) => fileOf.get(m.fingerprint)!;
+      return findSmallCopies([msg("s1", 1), ...others, msg("f1", between + 2, 1)], (m) => files.get(file(m)) ?? null, () => "2026-11-02", file);
+    };
+    expect((await run(MAX_PAIR_SCAN - 1)).map((c) => `${c.small.fingerprint}>${c.full.fingerprint}`)).toEqual(["s1>f1"]);
+    expect(await run(MAX_PAIR_SCAN)).toEqual([]);
   });
 
   it("reads turned photos by their shown shape", async () => {

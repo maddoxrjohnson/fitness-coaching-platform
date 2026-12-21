@@ -452,6 +452,28 @@ describe("importExport", () => {
     expect(await checkinsOf(id)).toHaveLength(0);
   });
 
+  it("stores a zip file once however many messages name it", async () => {
+    const id = await addClient("Quinn Repeat");
+    const photo = await sharp({ create: { width: 40, height: 30, channels: 3, background: { r: 7, g: 77, b: 177 } } }).jpeg().toBuffer();
+    const name = "00000001-PHOTO-2026-10-12-08-00-00.jpg";
+    // A crafted export: many header lines, each a second apart, all naming the one file in the zip.
+    const lines = Array.from({ length: 200 }, (_, i) => `[10/12/26, 8:${String(Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}${NNBSP}AM] Quinn Repeat: ${LRM}<attached: ${name}>`);
+    let puts = 0;
+    const counting: PhotoStore = { ...store, put: async (bytes) => (puts++, store.put(bytes)) };
+    const r = await run(makeZip([{ name: "_chat.txt", data: lines.join("\n") + "\n" }, { name, data: photo, method: 0 }]), undefined, counting);
+    expect(r).toMatchObject({ status: "imported", counts: { messagesNew: 200, photosStored: 1, photoProblems: 0 } });
+    expect(puts).toBe(1);
+    expect(new Set((await messagesOf(id)).map((m) => m.photoSha256))).toEqual(new Set([sha(photo)]));
+  });
+
+  it("records a failed import, with a reason the coach is shown, for an export past a limit", async () => {
+    const lines = Array.from({ length: 1_001 }, (_, i) => `[10/12/26, 8:00:00${NNBSP}AM] Fake Sender ${i}: x`);
+    const r = await run(makeZip([{ name: "_chat.txt", data: lines.join("\n") + "\n" }]));
+    expect(r).toMatchObject({ status: "failed", clientId: null, error: "The export has more than 1,000 senders, so it is not one client's chat" });
+    const [row] = await db.select().from(schema.checkinImports).where(eq(schema.checkinImports.id, r.importId));
+    expect(row.status).toBe("failed");
+  });
+
   it("records a failed import when the client is deleted mid-import", async () => {
     const id = await addClient("Casey Gone");
     const deleting: PhotoStore = {

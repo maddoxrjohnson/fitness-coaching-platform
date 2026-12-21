@@ -103,7 +103,7 @@ describe("the privacy page's cookies and tracking section", () => {
     expect(html).toContain("each visit&#x27;s session is discarded after 24 hours");
     expect(html).toContain("does not identify you personally");
     expect(html).not.toContain("There are no analytics");
-    expect(html).toContain("Last updated 19 December 2026");
+    expect(html).toContain("Last updated 20 December 2026");
     // The page names the host twice: here and in the providers list (the marketing test below keeps Neon and the exports
     // off it).
     expect(html.match(/Vercel/g)).toHaveLength(2);

@@ -14,7 +14,7 @@ vi.mock("@/lib/auth", () => ({ requireCoach: () => requireCoach() }));
 const revalidatePath = vi.fn();
 vi.mock("next/cache", () => ({ revalidatePath: (...a: unknown[]) => revalidatePath(...a) }));
 
-const { deleteQuestionAction, deleteQuestionsAction, setQuestionAnsweredAction } = await import("./question-actions");
+const { deleteQuestionAction, deleteQuestionsAction, deleteWaitlistEntriesAction, setQuestionAnsweredAction } = await import("./question-actions");
 
 function form(fields: Record<string, string>): FormData {
   const f = new FormData();
@@ -42,7 +42,7 @@ beforeEach(async () => {
   revalidatePath.mockClear();
   requireCoach.mockReset();
   requireCoach.mockResolvedValue(undefined);
-  for (const t of [schema.questions, schema.auditLog]) await db.delete(t);
+  for (const t of [schema.questions, schema.checkouts, schema.auditLog]) await db.delete(t);
 });
 
 afterEach(() => vi.unstubAllEnvs());
@@ -122,5 +122,47 @@ describe("question actions", () => {
     expect(await several(ids.slice(1), "delete")).toEqual({ status: "saved", message: "Deleted 1 question." });
     expect(await answeredAt()).toEqual([]);
     expect(revalidatePath.mock.calls.slice(0, 2)).toEqual([["/app/questions"], ["/app", "layout"]]);
+  });
+
+  it("delete several waitlist entries once the word delete is typed, skipping one paying, with an audit row each", async () => {
+    const several = (ids: string[], confirm: string) => {
+      const f = form({ confirm });
+      for (const id of ids) f.append("id", id);
+      return deleteWaitlistEntriesAction({ status: "idle" }, f);
+    };
+    // Fictional waiters; the last is paying through an offer (its Stripe page made).
+    const waiter = async (n: number, sessionId: string | null = null) => {
+      const [r] = await db
+        .insert(schema.checkouts)
+        .values({ name: `Waiter ${n}`, email: `waiter${n}@example.com`, phone: "(555) 555-0100", timezone: "UTC", plan: "monthly", months: 1, amountCents: 20000, currency: "USD", status: "waitlist", intakeNeeded: true, waitlistedAt: new Date(), stripeSessionId: sessionId })
+        .returning({ id: schema.checkouts.id });
+      return r.id;
+    };
+    const ids = [await waiter(1), await waiter(2), await waiter(3, "cs_test_paying")];
+    vi.stubEnv("DATABASE_URL", "");
+    expect(await several(ids, "delete")).toEqual({ status: "error", message: "Waitlist entries cannot be deleted in the shared demo." });
+    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+    requireCoach.mockRejectedValueOnce(signedOut());
+    await expect(several(ids, "delete")).rejects.toThrow("signed out");
+    expect(await several([ids[0], "x'; drop"], "delete")).toEqual({ status: "error", message: "Those waitlist entries no longer exist." });
+    expect(getDb).not.toHaveBeenCalled();
+    expect(await several(ids, "Waiter 1")).toEqual({ status: "error", message: "Type the word delete to confirm." });
+    const many = Array.from({ length: 51 }, (_, i) => `00000000-0000-4000-8000-${String(i).padStart(12, "0")}`);
+    expect(await several(many, "delete")).toEqual({ status: "error", message: "Delete at most 50 waitlist entries at a time." });
+    expect(await several([ids[2]], "delete")).toMatchObject({ status: "error", message: expect.stringMatching(/^They are paying right now/) });
+    expect(revalidatePath).not.toHaveBeenCalled();
+    expect(await several(ids, "delete")).toEqual({ status: "saved", message: "Deleted 2 waitlist entries. Skipped 1 paying right now." });
+    expect(revalidatePath.mock.calls).toEqual([["/app/questions"], ["/app", "layout"], ["/"]]);
+    expect(await db.select({ id: schema.checkouts.id }).from(schema.checkouts)).toEqual([{ id: ids[2] }]);
+    const audit = await db.select({ action: schema.auditLog.action, entityId: schema.auditLog.entityId, meta: schema.auditLog.meta }).from(schema.auditLog);
+    expect(audit.sort((a, b) => String(a.entityId).localeCompare(String(b.entityId)))).toEqual(
+      ids.slice(0, 2).sort().map((entityId) => ({ action: "waitlist.delete", entityId, meta: null })),
+    );
+    expect(await several(ids.slice(0, 1), "delete")).toEqual({ status: "error", message: "Those waitlist entries no longer exist." });
+    // The "Not finished" list's form names its own entries in the result.
+    const unfinished = form({ confirm: "delete", list: "unfinished" });
+    unfinished.append("id", await waiter(4));
+    expect(await deleteWaitlistEntriesAction({ status: "idle" }, unfinished)).toEqual({ status: "saved", message: "Deleted 1 unfinished entry." });
+    expect(await deleteWaitlistEntriesAction({ status: "idle" }, unfinished)).toEqual({ status: "error", message: "Those unfinished entries no longer exist." });
   });
 });

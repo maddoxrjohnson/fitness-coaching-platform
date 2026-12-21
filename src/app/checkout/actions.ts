@@ -32,6 +32,9 @@ const FIELD_NAMES = ["name", "email", "phone", "timezone", "agree", "plan", "mon
 
 const UNAVAILABLE = "Payments are not available right now. Try again later.";
 
+// The waitlist holds at most WAITLIST_MAX entries (joinWaitlist); a real queue never comes near it.
+const WAITLIST_FULL: CheckoutState = { status: "error", message: "The waitlist is full right now. Try again in a few days.", errors: {} };
+
 const TOO_MANY: CheckoutState = { status: "error", message: "Too many checkouts right now. Try again later.", errors: {} };
 
 // A public endpoint. The price is worked out here from the saved pricing; the page never sends one. While the spots are
@@ -96,7 +99,7 @@ export async function startCheckoutAction(_prev: CheckoutState, formData: FormDa
     // A client already taking a spot may still pay while full (see isCountedClient for the trade-off).
     if (full && !(await isCountedClient(db, checked.value.email))) {
       const joined = await joinWaitlist(db, checked.value);
-      if (!joined.ok) return { status: "waitlisted" };
+      if (!joined.ok) return "full" in joined ? WAITLIST_FULL : { status: "waitlisted" };
       url = `/intake?t=${joined.token}`;
     } else {
       const result = await startCheckout(db, checked.value, origin, (params, options) => getStripe().checkout.sessions.create(params, options), expireSession);

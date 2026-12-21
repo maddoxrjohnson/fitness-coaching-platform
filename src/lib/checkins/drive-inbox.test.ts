@@ -13,7 +13,7 @@ import { openDiskPhotoStore } from "../photos/disk-store";
 import type { PhotoStore } from "../photos/store";
 import { GoogleNotConnected, GoogleTokenExpired } from "../sheets/google-api";
 import type { DriveClient, DriveFile, DrivePermission } from "./drive-client";
-import { DONE_STAMP, LEASE_MS, getInboxStatus, loadInboxFolders, pollInbox, retryWaitMs, takeLease, zipTimeNeededMs, type PollDeps } from "./drive-inbox";
+import { CUT_OFF, DONE_STAMP, LEASE_MS, MAX_CUT_OFFS, getInboxStatus, loadInboxFolders, pollInbox, retryWaitMs, takeLease, zipTimeNeededMs, type PollDeps } from "./drive-inbox";
 import { setImportSettings } from "./import-settings";
 import { makeZip } from "./zip-test-helpers";
 import { testPg } from "../../db/test-pg";
@@ -496,6 +496,118 @@ describe("pollInbox", () => {
     // A timeout before the deadline (a stuck call) is the zip's problem as before: a retry entry with its back-off.
     const t = await timedOut(() => false);
     expect(t?.retries[id]).toMatchObject({ count: 1 });
+  });
+
+  it("records an import as cut off while it runs, and removes the record once it ends", async () => {
+    const id = drive.add("a.zip", exportZip(" watched"));
+    let during: string[] = [];
+    // The photo is already stored by earlier tests, so the import checks it rather than writing it.
+    const watching: PhotoStore = { ...store, verify: async (ref) => ((during = (await importsFor(id)).map((r) => r.error ?? "")), store.verify(ref)) };
+    expect(await pollInbox(deps({ photoStore: watching }))).toMatchObject({ imported: 1 });
+    expect(during).toEqual([CUT_OFF]);
+    expect((await importsFor(id)).map((r) => r.status)).toEqual(["imported"]);
+  });
+
+  /** The test database, with `insert`, `select` or `delete` swapped by `over` (each given the real database's call). */
+  const dbWith = (over: Partial<Record<"insert" | "select" | "delete", (real: typeof db) => unknown>>) =>
+    new Proxy(db, {
+      get(target, key, receiver) {
+        const swap = over[key as keyof typeof over];
+        if (swap) return swap(target);
+        const v = Reflect.get(target, key, receiver);
+        return typeof v === "function" ? v.bind(target) : v;
+      },
+    }) as typeof db;
+
+  it("removes the cut-off record when the import throws", async () => {
+    const id = drive.add("a.zip", exportZip(" throws"));
+    let armed = false;
+    // The first read after the record is written (the import's own first query) fails.
+    const flaky = dbWith({
+      insert: (real) => (table: typeof schema.checkinImports) => ((armed ||= table === schema.checkinImports), real.insert(table)),
+      select: (real) => (...args: Parameters<typeof real.select>) => {
+        if (armed) {
+          armed = false;
+          throw new Error("fake database failure");
+        }
+        return real.select(...args);
+      },
+    });
+    const s = await pollInbox(deps({ db: flaky }));
+    expect(s).toMatchObject({ state: "error", imported: 0, message: "fake database failure" });
+    expect(await importsFor(id)).toEqual([]);
+  });
+
+  it("keeps the import's own result when the cut-off record cannot be removed, leaving the record as one cut-off", async () => {
+    const id = drive.add("a.zip", exportZip(" stuck record"));
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const noDelete = dbWith({
+      delete: (real) => (table: typeof schema.checkinImports) =>
+        table === schema.checkinImports ? { where: () => Promise.reject(new Error("fake delete failure")) } : real.delete(table),
+    });
+    try {
+      expect(await pollInbox(deps({ db: noDelete }))).toMatchObject({ state: "ok", imported: 1 });
+      expect(logged).toHaveBeenCalledWith(expect.any(String), "Error");
+    } finally {
+      logged.mockRestore();
+    }
+    expect(drive.inFolder(DONE)).toContain(id);
+    expect((await importsFor(id)).map((r) => r.error ?? r.status).sort()).toEqual([CUT_OFF, "imported"].sort());
+  });
+
+  it("records the cut-off under the downloaded bytes' sha256 when Drive gives none yet", async () => {
+    const bytes = exportZip(" no hash yet");
+    const id = drive.add("a.zip", bytes, { sha256: null });
+    let during: string[] = [];
+    const watching: PhotoStore = { ...store, verify: async (ref) => ((during = (await importsFor(id)).map((r) => r.zipSha256)), store.verify(ref)) };
+    await pollInbox(deps({ photoStore: watching }));
+    expect(during).toEqual([createHash("sha256").update(bytes).digest("hex")]);
+  });
+
+  /** What a pass killed mid-import leaves behind: its cut-off record, `minutesAgo` before now. */
+  const killedAttempt = (id: string, minutesAgo: number) =>
+    db.insert(schema.checkinImports).values({
+      source: id,
+      zipSha256: drive.files.get(id)!.sha256!,
+      status: "failed",
+      startedAt: new Date(now.getTime() - minutesAgo * 60_000),
+      finishedAt: new Date(now.getTime() - minutesAgo * 60_000),
+      error: CUT_OFF,
+    });
+
+  it("tries a zip whose last import was cut off after the others, with the usual wait", async () => {
+    const stuck = drive.add("a.zip", exportZip(" stuck"), { createdTime: new Date("2026-11-03T12:30:00Z") });
+    const next = drive.add("b.zip", exportZip(" next"), { createdTime: new Date("2026-11-03T13:30:00Z") });
+    await killedAttempt(stuck, 20);
+    expect(await pollInbox(deps())).toMatchObject({ imported: 2, waiting: 0 });
+    const order = (await db.select().from(schema.checkinImports).orderBy(schema.checkinImports.finishedAt))
+      .filter((r) => r.status === "imported" && (r.source === stuck || r.source === next))
+      .map((r) => r.source);
+    expect(order).toEqual([next, stuck]);
+
+    // Within the 15-minute wait after one cut-off, it is not tried, and the coach is told why.
+    const waiting = drive.add("c.zip", exportZip(" waiting"));
+    await killedAttempt(waiting, 5);
+    expect(await pollInbox(deps())).toMatchObject({ imported: 0, waiting: 1, reasons: [CUT_OFF] });
+  });
+
+  it(`gives up on a zip cut off ${MAX_CUT_OFFS} times, even with retryNow, and imports the next one`, async () => {
+    const poison = drive.add("a.zip", exportZip(" poison"), { createdTime: new Date("2026-11-03T12:30:00Z") });
+    const next = drive.add("b.zip", exportZip(" after poison"), { createdTime: new Date("2026-11-03T13:30:00Z") });
+    for (let i = 0; i < MAX_CUT_OFFS; i++) await killedAttempt(poison, 600 - i * 100);
+    const s = await pollInbox(deps({ retryNow: true }));
+    expect(s).toMatchObject({ state: "ok", imported: 1, waiting: 1, reasons: [expect.stringMatching(/^This export stopped the import 3 times before it finished/)] });
+    expect(drive.inFolder(INBOX)).toEqual([poison]);
+    expect(drive.inFolder(DONE)).toEqual([next]);
+    // Not downloaded, and nothing more recorded for it, so it stays given up.
+    expect(drive.calls.filter((c) => c === "download")).toHaveLength(1);
+    expect(await importsFor(poison)).toHaveLength(MAX_CUT_OFFS);
+
+    // New content under the same id starts over.
+    const f = drive.files.get(poison)!;
+    f.bytes = exportZip(" poison re-exported");
+    f.sha256 = createHash("sha256").update(f.bytes).digest("hex");
+    expect(await pollInbox(deps())).toMatchObject({ imported: 1, waiting: 0 });
   });
 
   it("allows 30 s plus a second a megabyte for a zip", () => {

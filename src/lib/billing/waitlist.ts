@@ -3,9 +3,9 @@ import { auditLog, checkouts, intakes } from "../../db/schema";
 import { type Db, rowsOf } from "../../db/types";
 import { lockEmail } from "../applications/convert";
 import { isDemo } from "../demo";
-import { type CheckoutIntake, getIntakeByCheckout } from "../intake/panel";
+import { type CheckoutIntake, getIntakesByCheckouts } from "../intake/panel";
 import { newIntakeToken } from "../intake/token";
-import { confirmsDelete } from "../people/confirm-name";
+import { confirmsDelete, isDeleteWord } from "../people/confirm-name";
 import { RETENTION_MONTHS, monthsBefore } from "../people/purge";
 import { OFFER_TTL_MS } from "../site/capacity";
 import type { CheckoutInput } from "./checkout";
@@ -30,7 +30,21 @@ export async function isCountedClient(db: Db, email: string): Promise<boolean> {
   return rowsOf<{ yes: boolean }>(res)[0]?.yes === true;
 }
 
-export type JoinResult = { ok: true; token: string } | { ok: false; already: true };
+/**
+ * The most entries queued on the waitlist at once, with or without their intake. Spots open one at a time, so a real
+ * queue never comes near it; it stops a script that gets past the bot check from adding entries without end, each of
+ * which (once its intake is in) keeps the site full and is one more for the coach to delete.
+ */
+export const WAITLIST_MAX = 50;
+
+/**
+ * The advisory lock every waitlist join takes, so joins run one at a time and a burst cannot pass the cap together. The
+ * two-number form has its own key space, apart from lockEmail's one-number hashtext keys, so it never meets an email's
+ * lock; 777 marks this app's locks, 1 the waitlist join.
+ */
+const JOIN_LOCK = sql`select pg_advisory_xact_lock(777, 1)`;
+
+export type JoinResult = { ok: true; token: string } | { ok: false; already: true } | { ok: false; full: true };
 
 /**
  * Saves a waitlist entry while the spots are full: the checkout form's details, the plan and today's price, and its
@@ -44,6 +58,9 @@ export type JoinResult = { ok: true; token: string } | { ok: false; already: tru
  * emails could learn that one is queued, which tells them less than the current-client check already does). An earlier
  * entry with no intake and no offer (someone who went back and sent the form again) is deleted first, through
  * site_drop_unstarted_waitlist (drizzle/0032_waitlist.sql), as the hosted site's role holds no DELETE on checkouts.
+ *
+ * With WAITLIST_MAX entries already queued, nothing is saved and `full` is returned. Joins take one shared lock
+ * (JOIN_LOCK) so that a burst of them cannot pass the cap together.
  */
 export async function joinWaitlist(db: Db, input: CheckoutInput): Promise<JoinResult> {
   return db.transaction(async (tx): Promise<JoinResult> => {
@@ -55,6 +72,18 @@ export async function joinWaitlist(db: Db, input: CheckoutInput): Promise<JoinRe
           and exists (select 1 from intakes i where i.checkout_id = c.id)
       ) as yes`);
     if (rowsOf<{ yes: boolean }>(res)[0]?.yes === true) return { ok: false, already: true };
+    // Taken after the email's lock, always in that order, so joins under different emails wait for each other here and
+    // each counts the ones before it (each statement reads what has committed by then). Held until the transaction ends.
+    await tx.execute(JOIN_LOCK);
+    // Every queued entry, with its intake or not, but this email's own without one and without a Stripe session, which
+    // the drop below replaces anyway. The drop also needs no offer (offered_at null), which this role cannot read; an
+    // entry without its intake is never offered (offerSpot needs the intake), so leaving that out changes nothing.
+    const queued = await tx.execute(sql`
+      select count(*)::int as n from checkouts c
+      where c.status = 'waitlist' and c.waitlisted_at is not null
+        and not (lower(c.email) = lower(${input.email}) and c.stripe_session_id is null
+          and not exists (select 1 from intakes i where i.checkout_id = c.id))`);
+    if ((rowsOf<{ n: number }>(queued)[0]?.n ?? 0) >= WAITLIST_MAX) return { ok: false, full: true };
     await tx.execute(sql`select site_drop_unstarted_waitlist(${input.email})`);
     const intake = newIntakeToken();
     await tx.execute(sql`
@@ -159,9 +188,11 @@ export async function listWaitlist(db: Db, now: Date): Promise<WaitlistEntry[]> 
     .from(checkouts)
     .where(and(listed(), hasIntake))
     .orderBy(asc(checkouts.waitlistedAt), asc(checkouts.id));
+  // The intakes in one query rather than one per entry, so a long list does not slow the page.
+  const intakesFor = await getIntakesByCheckouts(db, rows.map((r) => r.id), now);
   const out: WaitlistEntry[] = [];
   for (const r of rows) {
-    const intake = await getIntakeByCheckout(db, r.id);
+    const intake = intakesFor.get(r.id);
     if (!intake || !r.waitlistedAt) continue;
     const offerEnds = r.offeredAt ? new Date(r.offeredAt.getTime() + OFFER_TTL_MS) : null;
     const state = r.status === "pending" || r.sessionId ? "paying" : !offerEnds ? "waiting" : offerEnds > now ? "offered" : "expired";
@@ -195,6 +226,9 @@ export async function listUnfinished(db: Db): Promise<UnfinishedEntry[]> {
       and(
         eq(checkouts.status, "waitlist"),
         isNotNull(checkouts.waitlistedAt),
+        // Never one with a Stripe session (one without its intake cannot be offered, so none has), so every entry listed
+        // is one deleteWaitlistEntries deletes.
+        isNull(checkouts.stripeSessionId),
         sql`not ${hasIntake}`,
         sql`not exists (select 1 from clients c where c.status in ('paid', 'plan_in_progress', 'active') and lower(c.email) = lower(${checkouts.email}))`,
         sql`not exists (select 1 from checkouts p where p.status = 'pending' and lower(p.email) = lower(${checkouts.email}))`,
@@ -260,5 +294,42 @@ export async function deleteWaitlistEntry(db: Db, id: string, confirmName: strin
     await tx.delete(checkouts).where(and(eq(checkouts.id, id), eq(checkouts.status, "waitlist"), isNull(checkouts.stripeSessionId)));
     await tx.insert(auditLog).values({ action: "waitlist.delete", entity: "checkout", entityId: id, meta: null });
     return { ok: true };
+  });
+}
+
+/** The most waitlist entries one "Delete several" deletes, as many as the waitlist holds (WAITLIST_MAX). */
+export const WAITLIST_DELETE_MAX = WAITLIST_MAX;
+
+export type DeleteWaitlistEntriesResult = { ok: true; deleted: number; paying: number } | { ok: false; message: string };
+
+/**
+ * Deletes the waitlist entries ticked in "Delete several", with their intakes, once the word "delete" is typed, with an
+ * audit row for each holding its id only, as deleteWaitlistEntry writes. The same rules as that: only a row still on
+ * the waitlist, never one paying through an offer, which is skipped and counted in `paying`. One already gone, or paid
+ * since, is skipped. Lets the coach clear a flood of entries without deleting them one at a time.
+ */
+export async function deleteWaitlistEntries(db: Db, ids: readonly string[], confirm: string): Promise<DeleteWaitlistEntriesResult> {
+  const wanted = [...new Set(ids.map((id) => id.toLowerCase()))];
+  if (wanted.length === 0) return { ok: false, message: "Tick the waitlist entries to delete." };
+  if (wanted.length > WAITLIST_DELETE_MAX) return { ok: false, message: `Delete at most ${WAITLIST_DELETE_MAX} waitlist entries at a time.` };
+  if (!isDeleteWord(confirm)) return { ok: false, message: "Type the word delete to confirm." };
+  return db.transaction(async (tx): Promise<DeleteWaitlistEntriesResult> => {
+    // Locked first, as deleteWaitlistEntry does, so a payment starting through an offer at the same moment runs before or after.
+    const rows = await tx
+      .select({ id: checkouts.id, status: checkouts.status, sessionId: checkouts.stripeSessionId, waitlistedAt: checkouts.waitlistedAt })
+      .from(checkouts)
+      .where(inArray(checkouts.id, wanted))
+      .for("update");
+    const paying = rows.filter((r) => (r.status === "pending" && r.waitlistedAt) || (r.status === "waitlist" && r.sessionId)).length;
+    const due = rows.filter((r) => r.status === "waitlist" && !r.sessionId).map((r) => r.id);
+    const gone = due.length
+      ? await tx
+          .delete(checkouts)
+          .where(and(inArray(checkouts.id, due), eq(checkouts.status, "waitlist"), isNull(checkouts.stripeSessionId)))
+          .returning({ id: checkouts.id })
+      : [];
+    if (gone.length === 0) return { ok: false, message: paying > 0 ? PAYING : "Those waitlist entries no longer exist." };
+    await tx.insert(auditLog).values(gone.map((r) => ({ action: "waitlist.delete", entity: "checkout", entityId: r.id, meta: null })));
+    return { ok: true, deleted: gone.length, paying };
   });
 }

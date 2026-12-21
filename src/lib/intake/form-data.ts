@@ -1,3 +1,11 @@
+import { INTAKE_FORM_VERSION } from "./questions";
+
+/**
+ * A page from before the questions changed (or one that sends no version, from before the version was sent): its
+ * answers would be checked against questions it never showed. Its draft survives the reload.
+ */
+export const FORM_CHANGED = "The questions changed since this page opened, so your answers were not sent. Reload this page: your answers should still be here. Then answer any new question, sign the waiver and press Submit.";
+
 /** What the intake form holds when it is sent. */
 export type IntakeFormInput = {
   token: string;
@@ -24,5 +32,7 @@ export function intakeFormData(input: IntakeFormInput): FormData {
   data.set("signedName", input.signedName);
   data.set("waiverVersion", input.waiverVersion);
   data.set("waiverSha256", input.waiverSha256);
+  // The questions this page asked; the server refuses another version's answers (submitIntakeAction).
+  data.set("formVersion", String(INTAKE_FORM_VERSION));
   return data;
 }

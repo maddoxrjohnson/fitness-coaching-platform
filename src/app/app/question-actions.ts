@@ -3,7 +3,7 @@
 import { revalidatePath } from "next/cache";
 import { getDb } from "@/db/client";
 import { requireCoach } from "@/lib/auth";
-import { deleteWaitlistEntry, markWaitlistSeen } from "@/lib/billing/waitlist";
+import { deleteWaitlistEntries, deleteWaitlistEntry, markWaitlistSeen } from "@/lib/billing/waitlist";
 import { getNow, isDemo } from "@/lib/demo";
 import { safeAction, safeVoidAction } from "@/lib/log/safe-action";
 import { deleteQuestion, deleteQuestions, setQuestionAnswered } from "@/lib/questions/store";
@@ -76,4 +76,28 @@ export const deleteWaitlistAction = safeAction("deleteWaitlistAction", async (_p
   revalidateQuestions();
   revalidatePath("/");
   return { status: "saved", message: "Deleted." };
+});
+
+const entries = (n: number) => (n === 1 ? "1 waitlist entry" : `${n} waitlist entries`);
+
+/**
+ * Deletes the waitlist entries ticked in "Delete several" (each an `id` field), with their intakes, once the word
+ * "delete" is typed (`confirm`). One paying through an offer is skipped, and the message says how many were. The
+ * "Not finished" list's form sends `list=unfinished`, which only changes the wording of its messages.
+ */
+export const deleteWaitlistEntriesAction = safeAction("deleteWaitlistEntriesAction", async (_prev: SettingsFormState, formData: FormData): Promise<SettingsFormState> => {
+  const unfinished = formData.get("list") === "unfinished";
+  const named = (state: SettingsFormState): SettingsFormState =>
+    unfinished && state.message ? { ...state, message: state.message.replace(/waitlist entr/g, "unfinished entr").replace(/Waitlist entr/g, "Unfinished entr") } : state;
+  await requireCoach();
+  if (isDemo()) return named({ status: "error", message: "Waitlist entries cannot be deleted in the shared demo." });
+  const ids = formData.getAll("id").map(String);
+  if (!ids.every((id) => ID.test(id))) return named({ status: "error", message: "Those waitlist entries no longer exist." });
+  const result = await deleteWaitlistEntries(await getDb(), ids, String(formData.get("confirm") ?? "")).catch(() => null);
+  if (!result) return named({ status: "error", message: "The waitlist entries could not be deleted. Try again." });
+  if (!result.ok) return named({ status: "error", message: result.message });
+  revalidateQuestions();
+  revalidatePath("/");
+  const skipped = result.paying === 0 ? "" : ` Skipped ${result.paying} paying right now.`;
+  return named({ status: "saved", message: `Deleted ${entries(result.deleted)}.${skipped}` });
 });

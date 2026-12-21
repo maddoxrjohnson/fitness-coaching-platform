@@ -20,7 +20,7 @@ vi.mock("@/lib/plan/form", async (importOriginal) => {
   };
 });
 
-const render = (plan: Plan) =>
+const render = (plan: Plan, intakeDob: string | null = null) =>
   renderToStaticMarkup(
     <PlanForm
       clientId="test"
@@ -32,6 +32,7 @@ const render = (plan: Plan) =>
       contact={{ name: "Test Client", email: null, phone: null }}
       standardTextDefaults={MASTER_STANDARD_TEXTS}
       today="2026-11-13"
+      intakeDob={intakeDob}
       action={async () => ({ status: "idle" })}
     />,
   );
@@ -107,6 +108,30 @@ describe("PlanForm sections", () => {
     expect(html).toContain('<div id="err-supplements.managed" class="dash-err">Choose on or off</div>');
     expect(html).toContain("Fix the fields marked in Supplements and Cardio and steps first.");
     expect(saveButton(html)).not.toContain("disabled");
+  });
+});
+
+describe("the date of birth from the intake", () => {
+  const dobInput = (html: string) => html.match(/<input[^>]*name="dashboard.dob"[^>]*>/)?.[0] ?? "";
+
+  it("fills an empty date of birth as an unsaved edit, with a note saying where it came from", () => {
+    const html = render(emptyPlan(), "2001-03-14");
+    expect(dobInput(html)).toContain('value="2001-03-14"');
+    expect(dobInput(html)).toContain('data-changed="true"');
+    expect(dobInput(html)).toContain('aria-describedby="dashboard-dob-note"');
+    expect(html).toContain('id="dashboard-dob-note"');
+    expect(header(html, "dashboard")).toContain(">Edited<");
+  });
+
+  it("never replaces a date already in the plan, and skips one after today", () => {
+    const plan = emptyPlan();
+    plan.dashboard.dob = "1999-01-02";
+    const kept = render(plan, "2001-03-14");
+    expect(dobInput(kept)).toContain('value="1999-01-02"');
+    expect(kept).not.toContain("dashboard-dob-note");
+    expect(kept).not.toContain(">Edited<");
+    expect(dobInput(render(emptyPlan(), "2026-11-14"))).toContain('value=""');
+    expect(dobInput(render(emptyPlan()))).toContain('value=""');
   });
 });
 

@@ -11,6 +11,7 @@ import AskLine from "@/components/site/AskLine";
 import FormLoading from "@/components/site/FormLoading";
 import SiteFooter from "@/components/site/SiteFooter";
 import { getDb } from "@/db/client";
+import { latestDate } from "@/lib/intake/dates";
 import { INTAKE_DONE } from "@/lib/intake/done-text";
 import { type IntakeLinkState, intakeLink } from "@/lib/intake/submit";
 import { intakeDraftKey } from "@/lib/intake/token";
@@ -65,12 +66,12 @@ async function Intake({ searchParams }: { searchParams: PageProps<"/intake">["se
   return (
     <>
       {draftKey && draftIsOver(state) ? <ForgetDraft draftKey={draftKey} /> : null}
-      <LinkPage state={state} waitlist={waitlist} token={token} draftKey={draftKey} />
+      <LinkPage state={state} waitlist={waitlist} token={token} draftKey={draftKey} thisYear={Number(latestDate(new Date()).slice(0, 4))} />
     </>
   );
 }
 
-function LinkPage({ state, waitlist, token, draftKey }: { state: IntakeLinkState | "error"; waitlist: boolean; token: string; draftKey: string }) {
+function LinkPage({ state, waitlist, token, draftKey, thisYear }: { state: IntakeLinkState | "error"; waitlist: boolean; token: string; draftKey: string; thisYear: number }) {
   switch (state) {
     case "error":
       return (
@@ -134,6 +135,7 @@ function LinkPage({ state, waitlist, token, draftKey }: { state: IntakeLinkState
           waiver={WAIVER.text}
           waiverVersion={WAIVER.version}
           waiverSha256={WAIVER.sha256}
+          thisYear={thisYear}
           intro={
             <>
               <h1 className="display display-md m-0">Tell me about you</h1>

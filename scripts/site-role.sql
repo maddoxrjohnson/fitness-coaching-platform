@@ -55,7 +55,8 @@
 -- a uuid with gen_random_uuid() or a text id, so no sequence USAGE is needed (the only sequence is drizzle's own).
 -- A column-level INSERT grant needs plain SQL naming only those columns: drizzle's insert names every column
 -- (`default` for those it does not set), and Postgres checks INSERT on each named one.
--- pg_advisory_xact_lock and hashtext (lockEmail) are executable by PUBLIC, so they need no grant. Our own functions
+-- pg_advisory_xact_lock and hashtext (lockEmail, and joinWaitlist's two-int lock that queues joins one at a time)
+-- are executable by PUBLIC, so they need no grant. Our own functions
 -- are not (their migration revokes EXECUTE from PUBLIC), so each one the site calls is granted below.
 
 BEGIN;

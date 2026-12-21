@@ -6,6 +6,7 @@ import { testPg } from "../../db/test-pg";
 import { newIntakeToken } from "../../lib/intake/token";
 import { WAIVER } from "../../lib/intake/waiver";
 import { intakeFormData } from "../../lib/intake/form-data";
+import { INTAKE_FORM_VERSION } from "../../lib/intake/questions";
 
 let db: ReturnType<typeof drizzle<typeof schema>>;
 const getDb = vi.fn(async () => db);
@@ -21,11 +22,12 @@ async function reported() {
 }
 
 const { submitIntakeAction } = await import("./actions");
+const { FORM_CHANGED } = await import("@/lib/intake/form-data");
 
 // A fictional payer's answers.
 function form(token: string, over: Record<string, string | string[]> = {}): FormData {
   const f = new FormData();
-  const fields = { t: token, goal: "Build muscle", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "2", agree: "on", signedName: "Avery Test", waiverVersion: "1", waiverSha256: WAIVER.sha256, ...over };
+  const fields = { t: token, goal: "Build muscle", "birthDate-month": "3", "birthDate-day": "14", "birthDate-year": "2001", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "2", agree: "on", signedName: "Avery Test", waiverVersion: "1", waiverSha256: WAIVER.sha256, formVersion: String(INTAKE_FORM_VERSION), ...over };
   for (const [k, v] of Object.entries(fields)) for (const one of Array.isArray(v) ? v : [v]) f.append(k, one);
   return f;
 }
@@ -72,11 +74,23 @@ describe("submitIntakeAction", () => {
 
   it("accepts the form exactly as the page's form builds it, waiver version and hash included", async () => {
     const token = await pendingCheckout();
-    const values = { goal: "Build muscle", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "2", restDays: ["0"] };
+    const values = { goal: "Build muscle", "birthDate-month": "3", "birthDate-day": "14", "birthDate-year": "2001", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "2", restDays: ["0"] };
     const data = intakeFormData({ token, values, agree: true, signedName: "Avery Test", waiverVersion: String(WAIVER.version), waiverSha256: WAIVER.sha256 });
     expect(await submitIntakeAction({ status: "idle" }, data)).toEqual({ status: "sent" });
     const [row] = await db.select().from(schema.intakes);
-    expect(row).toMatchObject({ waiverVersion: WAIVER.version, waiverSha256: WAIVER.sha256, answers: expect.objectContaining({ restDays: ["0"] }) });
+    expect(row).toMatchObject({ waiverVersion: WAIVER.version, waiverSha256: WAIVER.sha256, answers: expect.objectContaining({ restDays: ["0"], birthDate: "2001-03-14" }) });
+  });
+
+  it("asks a page from before the questions changed to reload, without saving: one that sends no version, or another", async () => {
+    const token = await pendingCheckout();
+    // As a version 1 page sends it: its questions only, and no form version.
+    const v1 = form(token);
+    for (const name of ["formVersion", "birthDate-month", "birthDate-day", "birthDate-year"]) v1.delete(name);
+    expect(await submitIntakeAction({ status: "idle" }, v1)).toEqual({ status: "error", message: FORM_CHANGED, errors: {} });
+    expect(await submitIntakeAction({ status: "idle" }, form(token, { formVersion: String(INTAKE_FORM_VERSION - 1) }))).toEqual({ status: "error", message: FORM_CHANGED, errors: {} });
+    expect(await submitIntakeAction({ status: "idle" }, form(token, { formVersion: "x" }))).toEqual({ status: "error", message: FORM_CHANGED, errors: {} });
+    expect(await db.select().from(schema.intakes)).toHaveLength(0);
+    expect(await submitIntakeAction({ status: "idle" }, form(token))).toEqual({ status: "sent" });
   });
 
   it("returns field errors without saving", async () => {

@@ -4,9 +4,10 @@ import { connection } from "next/server";
 import DeleteQuestionForm from "@/components/dashboard/questions/DeleteQuestionForm";
 import DeleteSeveralForm from "@/components/dashboard/questions/DeleteSeveralForm";
 import OfferSpotButton from "@/components/dashboard/questions/OfferSpotButton";
+import Under18Badge from "@/components/dashboard/Under18Badge";
 import { getDb } from "@/db/client";
 import { requireCoach } from "@/lib/auth";
-import { listUnfinished, listWaitlist, purgeWaitlistOnLoad, type UnfinishedEntry, type WaitlistEntry } from "@/lib/billing/waitlist";
+import { WAITLIST_DELETE_MAX, listUnfinished, listWaitlist, purgeWaitlistOnLoad, type UnfinishedEntry, type WaitlistEntry } from "@/lib/billing/waitlist";
 import { COACH_TIMEZONE, getNow } from "@/lib/demo";
 import { mailto } from "@/lib/mailto";
 import { listQuestions, pageNumber, purgeOnQuestionsLoad, type QuestionPage, type QuestionRow } from "@/lib/questions/store";
@@ -143,7 +144,10 @@ function WaitlistCard({ e }: { e: WaitlistEntry }) {
           {intake.answers.map((a) => (
             <div key={a.id}>
               <dt className="dash-muted text-[13px]">{a.label}</dt>
-              <dd className={a.answer === null ? "dash-muted m-0" : "m-0 whitespace-pre-wrap break-words"}>{a.answer ?? "Not answered"}</dd>
+              <dd className={a.answer === null ? "dash-muted m-0" : "m-0 whitespace-pre-wrap break-words"}>
+                {a.answer ?? "Not answered"}
+                {a.under18 ? <Under18Badge /> : null}
+              </dd>
             </div>
           ))}
         </dl>
@@ -170,39 +174,57 @@ function WaitlistCard({ e }: { e: WaitlistEntry }) {
   );
 }
 
-/** The most unfinished sign-ups shown, the newest; a flood of them must not bury the questions below. */
-const UNFINISHED_SHOWN = 30;
+/**
+ * The most unfinished sign-ups shown, the newest; a flood of them must not bury the questions below. Never more than one
+ * "Delete several" takes (WAITLIST_DELETE_MAX), as it lists every one shown.
+ */
+const UNFINISHED_SHOWN = Math.min(30, WAITLIST_DELETE_MAX);
 
-// People who joined while the spots were full but never sent the intake: how to reach them, before the purge.
+// People who joined while the spots were full but never sent the intake: how to reach them, before the purge. They
+// count toward the waitlist's cap (WAITLIST_MAX), so a flood of them is cleared with "Delete several" rather than
+// left to the purge. The wrapper and the form stay rendered when the list empties, so the form's "Deleted" line
+// outlives a delete that clears it; with nothing in it, the wrapper hides and takes no gap.
 function Unfinished({ entries }: { entries: UnfinishedEntry[] }) {
-  if (entries.length === 0) return null;
-  const more = entries.length - UNFINISHED_SHOWN;
+  const shown = entries.slice(0, UNFINISHED_SHOWN);
+  const more = entries.length - shown.length;
   return (
-    <div className="flex flex-col gap-3">
-      <h3 className="m-0 text-[16px] font-semibold">Not finished ({entries.length})</h3>
-      <p className="dash-muted m-0 max-w-[60ch]">
-        They filled in the first form but have not sent the intake, so they are not in the queue. Each one is deleted about a day
-        after joining. They can still send the intake if they have that page open. Otherwise they start again on the site.
-      </p>
-      <ul role="list" className="dash-panel m-0 flex list-none flex-col gap-4 p-5">
-        {entries.slice(0, UNFINISHED_SHOWN).map((e) => (
-          <li key={e.id} className="flex flex-col gap-1">
-            <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
-              <span className="min-w-0 break-words font-semibold">{e.name}</span>
-              <span className="dash-muted">Joined {when.format(e.waitlistedAt)}</span>
-              <span className="dash-muted">{planWanted(e)}</span>
-            </div>
-            <p className="m-0 break-words">
-              <a href={mailto(e.email)} className="underline underline-offset-4">
-                {e.email}
-              </a>
-              {" · "}
-              {e.phone}
-            </p>
-          </li>
-        ))}
-      </ul>
-      {more > 0 ? <p className="dash-muted m-0">And {more} more, older.</p> : null}
+    <div className="flex flex-col gap-3 empty:hidden">
+      {entries.length === 0 ? null : (
+        <>
+          <h3 className="m-0 text-[16px] font-semibold">Not finished ({entries.length})</h3>
+          <p className="dash-muted m-0 max-w-[60ch]">
+            They filled in the first form but have not sent the intake, so they are not in the queue. Each one is deleted about a day
+            after joining. They can still send the intake if they have that page open. Otherwise they start again on the site.
+          </p>
+        </>
+      )}
+      <DeleteSeveralForm
+        which="unfinished"
+        rows={shown.map((e) => ({ id: e.id, name: e.name, sent: `Joined ${when.format(e.waitlistedAt)}`, start: e.email }))}
+      />
+      {entries.length === 0 ? null : (
+        <>
+          <ul role="list" className="dash-panel m-0 flex list-none flex-col gap-4 p-5">
+            {shown.map((e) => (
+              <li key={e.id} className="flex flex-col gap-1">
+                <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
+                  <span className="min-w-0 break-words font-semibold">{e.name}</span>
+                  <span className="dash-muted">Joined {when.format(e.waitlistedAt)}</span>
+                  <span className="dash-muted">{planWanted(e)}</span>
+                </div>
+                <p className="m-0 break-words">
+                  <a href={mailto(e.email)} className="underline underline-offset-4">
+                    {e.email}
+                  </a>
+                  {" · "}
+                  {e.phone}
+                </p>
+              </li>
+            ))}
+          </ul>
+          {more > 0 ? <p className="dash-muted m-0">And {more} more, older.</p> : null}
+        </>
+      )}
     </div>
   );
 }
@@ -253,6 +275,16 @@ async function Questions({ searchParams }: { searchParams: Promise<Params> }) {
           spot opens, Offer a spot makes a pay link for you to send them yourself. Once they pay, they become a client at Paid. An
           entry is deleted 12 months after it joins.
         </p>
+        {/* Above the cards, as for questions, and kept when the list empties so its "Deleted" line outlives the delete.
+            Not an entry paying right now, which cannot be deleted; and at most as many as one delete takes, the latest to
+            join, as a flood of entries comes after the real queue. */}
+        <DeleteSeveralForm
+          which="waitlist"
+          rows={waitlist
+            .filter((e) => e.state !== "paying")
+            .slice(-WAITLIST_DELETE_MAX)
+            .map((e) => ({ id: e.id, name: e.name, sent: `Joined ${when.format(e.waitlistedAt)}`, start: e.email }))}
+        />
         {waitlist.length === 0 ? (
           <p className="dash-muted m-0">Nobody is on the waitlist.</p>
         ) : (

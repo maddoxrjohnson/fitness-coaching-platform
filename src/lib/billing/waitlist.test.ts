@@ -9,7 +9,7 @@ import { capacityStatus, getMaxClients, saveMaxClients } from "../site/capacity-
 import { hashIntakeToken } from "../intake/token";
 import { WAIVER } from "../intake/waiver";
 import { PAYING, offerSpot } from "./offer";
-import { countNewWaitlistEntries, countWaitlistPurge, deleteWaitlistEntry, listUnfinished, listWaitlist, markWaitlistSeen } from "./waitlist";
+import { countNewWaitlistEntries, countWaitlistPurge, deleteWaitlistEntries, deleteWaitlistEntry, listUnfinished, listWaitlist, markWaitlistSeen } from "./waitlist";
 
 // Fictional people only: example.com addresses and 555 numbers.
 const DAY = 86_400_000;
@@ -217,6 +217,29 @@ describe("the waitlist on the Questions page", () => {
     expect(await db.select().from(schema.checkouts)).toHaveLength(1);
   });
 
+  it("deletes several entries and their intakes with the word delete, an audit row each, and never a checkout off the waitlist", async () => {
+    const queued = await entry("Queued Test", 2);
+    const unstarted = await entry("Unstarted Test", 0.5, { intake: false });
+    const [paid] = await db
+      .insert(schema.checkouts)
+      .values({ name: "Paid Test", email: "paid@example.com", phone: "555", timezone: "UTC", plan: "monthly", months: 1, amountCents: 100, currency: "USD", status: "paid" })
+      .returning({ id: schema.checkouts.id });
+    expect(await deleteWaitlistEntries(db, [queued], "Queued Test")).toEqual({ ok: false, message: "Type the word delete to confirm." });
+    expect(await deleteWaitlistEntries(db, [], "delete")).toEqual({ ok: false, message: "Tick the waitlist entries to delete." });
+    const [open] = await db
+      .insert(schema.checkouts)
+      .values({ name: "Open Test", email: "open@example.com", phone: "555", timezone: "UTC", plan: "monthly", months: 1, amountCents: 100, currency: "USD", status: "open" })
+      .returning({ id: schema.checkouts.id });
+    expect(await deleteWaitlistEntries(db, [paid.id], "delete")).toEqual({ ok: false, message: "Those waitlist entries no longer exist." });
+    expect(await deleteWaitlistEntries(db, [open.id], "delete")).toEqual({ ok: false, message: "Those waitlist entries no longer exist." });
+    expect(await deleteWaitlistEntries(db, [queued, unstarted, queued, paid.id, open.id], " Delete ")).toEqual({ ok: true, deleted: 2, paying: 0 });
+    expect((await db.select({ id: schema.checkouts.id }).from(schema.checkouts)).map((r) => r.id).sort()).toEqual([paid.id, open.id].sort());
+    expect(await db.select().from(schema.intakes)).toEqual([]);
+    const audit = await db.select({ action: schema.auditLog.action, entityId: schema.auditLog.entityId, meta: schema.auditLog.meta }).from(schema.auditLog);
+    expect(audit).toHaveLength(2);
+    expect(audit).toEqual(expect.arrayContaining([queued, unstarted].map((entityId) => ({ action: "waitlist.delete", entityId, meta: null }))));
+  });
+
   it("counts for a dry run what the purge would delete", async () => {
     await entry("Unstarted Test", 30 / 24, { intake: false });
     await entry("Recent Unstarted Test", 20 / 24, { intake: false });
@@ -270,6 +293,10 @@ describe("offering a spot", () => {
     expect(await countNewWaitlistEntries(db)).toBe(2);
     expect(await deleteWaitlistEntry(db, open, "Jordan Test")).toEqual({ ok: false, message: PAYING });
     expect(await deleteWaitlistEntry(db, settling, "Casey Test")).toEqual({ ok: false, message: PAYING });
+    expect(await db.select({ id: schema.checkouts.id }).from(schema.checkouts)).toHaveLength(2);
+    expect(await deleteWaitlistEntries(db, [open, settling], "delete")).toEqual({ ok: false, message: PAYING });
+    const waiting = await entry("Riley Test", 1);
+    expect(await deleteWaitlistEntries(db, [open, settling, waiting.toUpperCase()], "delete")).toEqual({ ok: true, deleted: 1, paying: 2 });
     expect(await db.select({ id: schema.checkouts.id }).from(schema.checkouts)).toHaveLength(2);
     // Neither is purged or counted as due.
     await db.update(schema.checkouts).set({ waitlistedAt: new Date(Date.now() - 400 * DAY) });

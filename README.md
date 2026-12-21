@@ -4,7 +4,7 @@
 the coach's back office: client CRM, plan editor, Google Sheets sync and check-in tracking.
 
 [![CI](https://github.com/maddoxrjohnson/fitness-coaching-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/maddoxrjohnson/fitness-coaching-platform/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-2655%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-2699%20passing-brightgreen)
 
 Next.js 16 · React 19 · TypeScript · Postgres (Drizzle) · Stripe · Google Drive and Sheets APIs · Vercel
 
@@ -75,7 +75,7 @@ snapshot comes from works; this copy runs its own CI on GitHub's runners.
 
 ## Testing
 
-**<!-- tests -->2,655<!-- /tests --> tests**, run with Vitest on every push.
+**<!-- tests -->2,699<!-- /tests --> tests**, run with Vitest on every push.
 
 - **Real Postgres, not mocks.** Database tests run on PGlite with the real migrations applied. Each instance starts
   from a snapshot taken once per run, so it skips initdb, and an ESLint rule stops a test from opening a cold one.

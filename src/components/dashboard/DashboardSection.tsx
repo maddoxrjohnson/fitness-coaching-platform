@@ -29,6 +29,7 @@ export default function DashboardSection({
   errors,
   contact,
   clientId,
+  dobFromIntake = false,
 }: {
   get: (path: string) => string;
   set: (...pairs: [string, string][]) => void;
@@ -38,6 +39,8 @@ export default function DashboardSection({
   /** The client record's name, email and phone; null when not set. */
   contact: { name: string; email: string | null; phone: string | null };
   clientId: string;
+  /** The date of birth shown is the intake's, filled in because the plan had none; a note says so until it changes. */
+  dobFromIntake?: boolean;
 }) {
   const managed = get(MANAGED) === "true";
   const row = (i: number) => `dashboard.keyDates.${i}`;
@@ -67,7 +70,7 @@ export default function DashboardSection({
     ) : null;
   const describedBy = (path: string, note?: string) => [note, errors[path] ? `err-${path}` : undefined].filter(Boolean).join(" ") || undefined;
 
-  const input = (path: string, label: string, kind: "date" | "decimal" | "numeric" | "text") => (
+  const input = (path: string, label: string, kind: "date" | "decimal" | "numeric" | "text", note?: string) => (
     <>
       <input
         className="dash-input"
@@ -79,11 +82,12 @@ export default function DashboardSection({
         onChange={(e) => set([path, e.target.value])}
         aria-label={label}
         aria-invalid={errors[path] ? true : undefined}
-        aria-describedby={describedBy(path)}
+        aria-describedby={describedBy(path, note)}
       />
       {err(path)}
     </>
   );
+  const dobNote = dobFromIntake ? "dashboard-dob-note" : undefined;
 
   return (
     <div className="flex flex-col gap-4">
@@ -131,7 +135,12 @@ export default function DashboardSection({
         {DETAILS.map(([key, label, kind]) => (
           <label key={key} className="flex flex-col gap-1">
             <span className="dash-muted text-[13px]">{label}</span>
-            {input(`dashboard.${key}`, label, kind)}
+            {input(`dashboard.${key}`, label, kind, key === "dob" ? dobNote : undefined)}
+            {key === "dob" && dobNote ? (
+              <span id={dobNote} className="dash-muted text-[13px]">
+                From the intake form. Save the plan to keep it.
+              </span>
+            ) : null}
           </label>
         ))}
       </div>

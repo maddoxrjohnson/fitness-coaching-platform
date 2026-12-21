@@ -184,6 +184,7 @@ export async function importExport(
       }
     },
     (m) => localDate(m.at, client.timezone),
+    (m) => baseName(m.attachment!.name),
   );
   const dropped = new Set(smallCopies.map((c) => c.small.fingerprint));
   parsed = { ...parsed, messages: parsed.messages.filter((m) => !dropped.has(m.fingerprint)) };
@@ -241,8 +242,10 @@ export async function importExport(
   const healthy = new Set<string>(); // stored shas that verified or were rewritten from this export
   const damaged = new Map<string, string>(); // stored sha -> a message fingerprint, until repaired
 
-  const putFromZip = async (m: ExportMessage): Promise<StoredPhoto | string> => {
-    const entry = byBase.get(baseName(m.attachment!.name));
+  // Each zip entry is read and stored once, however many messages name it (a crafted export can name one many times).
+  const stored = new Map<string, StoredPhoto | string>();
+  const storeEntry = async (name: string): Promise<StoredPhoto | string> => {
+    const entry = byBase.get(name);
     if (entry === undefined) return MISSING_FROM_ZIP;
     if (entry === null) return "several files in the zip have this name";
     if (entry.size > MAX_INPUT_BYTES) return "photo is larger than 50 MB";
@@ -254,14 +257,23 @@ export async function importExport(
       throw e;
     }
     try {
-      const p = await photoStore.put(bytes);
-      if (!p.alreadyStored && !puts.has(p.sha256)) counts.photosStored++;
-      puts.set(p.sha256, p);
-      return p;
+      return await photoStore.put(bytes);
     } catch (e) {
       if (e instanceof PhotoError) return e.message;
       throw e;
     }
+  };
+  const putFromZip = async (m: ExportMessage): Promise<StoredPhoto | string> => {
+    const name = baseName(m.attachment!.name);
+    let p = stored.get(name);
+    if (p === undefined) {
+      p = await storeEntry(name);
+      stored.set(name, p);
+    }
+    if (typeof p === "string") return p;
+    if (!p.alreadyStored && !puts.has(p.sha256)) counts.photosStored++;
+    puts.set(p.sha256, p);
+    return p;
   };
 
   // A disk or store failure (not a bad photo) fails the whole import before any row is written.

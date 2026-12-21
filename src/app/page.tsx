@@ -14,10 +14,11 @@ import TapeStrip from "@/components/site/TapeStrip";
 import Tick from "@/components/site/Tick";
 import Words from "@/components/site/Words";
 import { type ExampleTicket, type ExampleTotals, exampleTicket } from "@/lib/site/example-ticket";
+import { SITE_OPEN_GRAPH } from "@/lib/site/open-graph";
 
 // Title and description are the layout's. Shared links arrive with the platforms' own query parameters, so the one address
-// is named for search engines.
-export const metadata: Metadata = { alternates: { canonical: "/" } };
+// is named for search engines and link previews. A page's openGraph replaces the layout's whole, so it is repeated here.
+export const metadata: Metadata = { alternates: { canonical: "/" }, openGraph: { ...SITE_OPEN_GRAPH, url: "/" } };
 
 /** The method's four steps: a big word, its headline and one line (brand guide, Public site). Each carries its own slip. */
 const CHAPTERS = [

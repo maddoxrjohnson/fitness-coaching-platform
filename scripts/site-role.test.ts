@@ -10,7 +10,7 @@ import { testPg } from "../src/db/test-pg";
 import { type CheckoutInput, type CreateSession, choosePlan, countUnpaidCheckouts, purgeUnpaidCheckouts, startCheckout } from "../src/lib/billing/checkout";
 import { handleStripeEvent, type StripeCalls } from "../src/lib/billing/events";
 import { type OfferStripe, offerSpot, payOffer, readOffer } from "../src/lib/billing/offer";
-import { isCountedClient, joinWaitlist, purgeWaitlist } from "../src/lib/billing/waitlist";
+import { WAITLIST_MAX, isCountedClient, joinWaitlist, purgeWaitlist } from "../src/lib/billing/waitlist";
 import { intakeLink, intakeLinkState, submitIntake } from "../src/lib/intake/submit";
 import { WAIVER } from "../src/lib/intake/waiver";
 import { recordSiteFailure } from "../src/lib/log/site-failure";
@@ -29,7 +29,7 @@ const DAY = 86_400_000;
 const SAVED: Pricing = { currency: "USD", monthly: { perMonth: 200 }, upfront: { perMonth: 160, minMonths: 4 } };
 const PAYER = { name: "Avery Test", email: "avery@example.com", phone: "(555) 555-0100", timezone: "America/Chicago" };
 const APPLICANT = { ...PAYER, goal: "Stronger", experience: "Some", trainingDays: 3, notes: null };
-const ANSWERS = { goal: "Build muscle", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "4", agree: "on", signedName: "Avery Test", waiverVersion: "1", waiverSha256: WAIVER.sha256 };
+const ANSWERS = { goal: "Build muscle", "birthDate-month": "3", "birthDate-day": "14", "birthDate-year": "2001", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "4", agree: "on", signedName: "Avery Test", waiverVersion: "1", waiverSha256: WAIVER.sha256 };
 
 let pg: PGlite;
 let db: ReturnType<typeof drizzle<typeof schema>>;
@@ -817,6 +817,35 @@ describe("site_public and the waitlist", () => {
     // Another email is untouched.
     await join({ ...WAITER, email: "other@example.com" });
     expect(await db.select({ id: schema.checkouts.id }).from(schema.checkouts)).toHaveLength(2);
+  });
+
+  it("saves no entry once 50 are queued, with their intake or not, but never counts the email's own unfinished one", async () => {
+    expect(WAITLIST_MAX).toBe(50);
+    for (let i = 0; i < 48; i++) await entry(`queued${i}@example.com`, { intake: i % 2 === 0 });
+    // Only open checkouts and anything not on the waitlist never count.
+    await db.insert(schema.checkouts).values({ ...WAITER, email: "open@example.com", plan: "monthly", months: 1, amountCents: 20000, currency: "USD" });
+    await join({ ...WAITER, email: "fortyninth@example.com" });
+    // 49 queued: the 50th joins.
+    await join();
+    // 50 queued, Jordan's own unfinished one among them: Jordan sending the form again replaces it rather than counting it.
+    await join({ ...WAITER, email: "JORDAN@example.com" });
+    const count = async () => (await db.select({ id: schema.checkouts.id }).from(schema.checkouts)).length;
+    expect(await count()).toBe(51);
+    expect(await asSite(() => joinWaitlist(db, input({ ...WAITER, email: "late@example.com" })))).toEqual({ ok: false, full: true });
+    expect(await count()).toBe(51);
+    // Someone already queued with their intake still hears they are on the waitlist, not that it is full.
+    expect(await asSite(() => joinWaitlist(db, input({ ...WAITER, email: "queued0@example.com" })))).toEqual({ ok: false, already: true });
+    // Every join takes the shared join lock (pg_advisory_xact_lock(777, 1)), which PUBLIC may call, so no grant is needed.
+    expect((await pg.query<{ ok: boolean }>("select has_function_privilege('site_public', 'pg_advisory_xact_lock(integer, integer)', 'execute') as ok")).rows[0].ok).toBe(true);
+  });
+
+  it("counts the email's own unfinished entry against the cap once it has a Stripe session, as the drop would keep it", async () => {
+    for (let i = 0; i < 49; i++) await entry(`queued${i}@example.com`, { intake: false });
+    const own = await entry(WAITER.email, { intake: false });
+    await db.update(schema.checkouts).set({ stripeSessionId: "cs_test_own" }).where(eq(schema.checkouts.id, own));
+    expect(await asSite(() => joinWaitlist(db, input()))).toEqual({ ok: false, full: true });
+    await db.update(schema.checkouts).set({ stripeSessionId: null }).where(eq(schema.checkouts.id, own));
+    await join();
   });
 
   it("drops only unfinished, never-offered waitlist entries under the email through site_drop_unstarted_waitlist", async () => {

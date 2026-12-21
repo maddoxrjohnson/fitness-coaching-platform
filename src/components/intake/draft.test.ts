@@ -19,9 +19,9 @@ describe("the intake draft", () => {
     const values = { goal: "Build muscle", height: "5 ft 10", meals: "4", restDays: ["6", "0"], about: "", lagging: "" };
     keepDraft("intake-a", values, store);
     const kept = { goal: "Build muscle", height: "5 ft 10", meals: "4", restDays: ["6", "0"] };
-    expect(readDraft("intake-a", store)).toEqual(kept);
-    expect(readDraft("intake-a", store)).toEqual(kept);
-    expect(readDraft("intake-b", store)).toEqual({});
+    expect(readDraft("intake-a", 2026, store)).toEqual(kept);
+    expect(readDraft("intake-a", 2026, store)).toEqual(kept);
+    expect(readDraft("intake-b", 2026, store)).toEqual({});
   });
 
   it("is removed once every answer is cleared", () => {
@@ -34,9 +34,31 @@ describe("the intake draft", () => {
   it("takes only answers the form can hold, never a tick or signature", () => {
     const { m, store } = tab();
     m.set("k", JSON.stringify({ goal: 5, height: ["x"], meals: "99", restDays: ["1", "x", 2], checkinDay: "1", agree: "on", signedName: "Sam Sample", gone: "old" }));
-    expect(readDraft("k", store)).toEqual({ restDays: ["1"], checkinDay: "1" });
+    expect(readDraft("k", 2026, store)).toEqual({ restDays: ["1"], checkinDay: "1" });
     m.set("k", JSON.stringify({ restDays: "1" }));
-    expect(readDraft("k", store)).toEqual({});
+    expect(readDraft("k", 2026, store)).toEqual({});
+  });
+
+  it("gives back the date of birth's three menus, each only if the menu can hold it", () => {
+    const { m, store } = tab();
+    const parts = { "birthDate-month": "3", "birthDate-day": "14", "birthDate-year": "2001" };
+    keepDraft("k", { goal: "x", ...parts }, store);
+    expect(readDraft("k", 2026, store)).toEqual({ goal: "x", ...parts });
+    m.set("k", JSON.stringify({ "birthDate-month": "13", "birthDate-day": "31", "birthDate-year": "01", birthDate: "2001-03-14" }));
+    expect(readDraft("k", 2026, store)).toEqual({ "birthDate-day": "31" });
+    // Only years the menu offers: 2026 back to 1926.
+    m.set("k", JSON.stringify({ "birthDate-year": "2027" }));
+    expect(readDraft("k", 2026, store)).toEqual({});
+    m.set("k", JSON.stringify({ "birthDate-year": "1925" }));
+    expect(readDraft("k", 2026, store)).toEqual({});
+    m.set("k", JSON.stringify({ "birthDate-year": "1926" }));
+    expect(readDraft("k", 2026, store)).toEqual({ "birthDate-year": "1926" });
+  });
+
+  it("loads a draft kept before the date of birth was asked", () => {
+    const { m, store } = tab();
+    m.set("k", JSON.stringify({ goal: "Build muscle", height: "5 ft 10", restDays: ["6"] }));
+    expect(readDraft("k", 2026, store)).toEqual({ goal: "Build muscle", height: "5 ft 10", restDays: ["6"] });
   });
 
   it("lets what was typed before the page was ready win, and adds its ticked days to the draft's", () => {

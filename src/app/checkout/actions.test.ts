@@ -304,6 +304,16 @@ describe("startCheckoutAction", () => {
       expect(create).not.toHaveBeenCalled();
     });
 
+    it("says the waitlist is full once it holds 50 entries, saving nothing", async () => {
+      // Fictional waiters, without their intake: those count too.
+      await db.insert(schema.checkouts).values(
+        Array.from({ length: 50 }, (_, i) => ({ name: "Waiter Test", email: `waiter${i}@example.com`, phone: "(555) 555-0100", timezone: "UTC", plan: "monthly" as const, months: 1, amountCents: 20000, currency: "USD", status: "waitlist" as const, intakeNeeded: true, waitlistedAt: new Date() })),
+      );
+      expect(await startCheckoutAction({ status: "idle" }, form({ waitlist: "1" }))).toEqual({ status: "error", message: "The waitlist is full right now. Try again in a few days.", errors: {} });
+      expect(await db.select().from(schema.checkouts)).toHaveLength(50);
+      expect(create).not.toHaveBeenCalled();
+    });
+
     it("lets a client already taking a spot pay, whatever the email's case", async () => {
       await expect(startCheckoutAction({ status: "idle" }, form({ email: "Client@Example.com", waitlist: "1" }))).rejects.toThrow("redirect:https://checkout.stripe.example/");
       expect(create).toHaveBeenCalledTimes(1);

@@ -94,11 +94,25 @@ describe("alertEmail", () => {
     }
   });
 
+  it("turns C1 controls, separators and invisible format characters into spaces, so a name cannot start a fake line", () => {
+    const chars = ["\u0085", "\u0080", "\u009f", "\u2028", "\u2029", "\ufeff", "\u200b", "\u200c", "\u200d", "\u2060", "\u061c", "\u00ad"];
+    for (const c of chars) {
+      const e = alertEmail([item({ kind: "question", name: `Riley${c}${c}Example${c}`, what: "asked a question", link: "/app/questions" })], "https://coach.example.test", "UTC");
+      expect(e.body.split("\n")[0], `U+${c.codePointAt(0)?.toString(16)}`).toBe("Tue 24 Nov  Riley Example: asked a question  https://coach.example.test/app/questions");
+    }
+    const spoof = alertEmail([item({ kind: "question", name: "Bob\u0085Mon 21 Dec  new paid client", what: "asked a question", link: "/app/questions" })], "https://coach.example.test", "UTC");
+    expect(spoof.body.split("\n")[0]).toBe("Tue 24 Nov  Bob Mon 21 Dec  new paid client: asked a question  https://coach.example.test/app/questions");
+  });
+
   it("breaks a web address in a name, so a visitor cannot put a link in the coach's mail", () => {
     const line = (name: string) => alertEmail([item({ kind: "question", name, what: "asked a question", link: "/app/questions" })], "https://coach.example.test", "UTC").body.split("\n")[0];
     expect(line("Sign in at https://evil.example/app")).toBe("Tue 24 Nov  Sign in at https: //evil. example/app: asked a question  https://coach.example.test/app/questions");
     expect(line("www.evil\u3002example")).toContain("www. evil\u3002 example: ");
     expect(line("J. Test Jr.")).toContain("J. Test Jr.: ");
+    // Dot look-alikes (one dot leader, small full stop), and a dot hidden behind U+FEFF.
+    expect(line("evil\u2024example\u2024com")).toContain("evil\u2024 example\u2024 com: ");
+    expect(line("evil\ufe52example")).toContain("evil\ufe52 example: ");
+    expect(line("evil.\ufeffexample")).toContain("evil. example: ");
   });
 
   it("has a fixed test message", () => {

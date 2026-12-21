@@ -142,7 +142,7 @@ export async function submitIntake(db: Db, token: unknown, raw: Record<string, u
     if (state !== "form") return { ok: false, state };
     if (raw.waiverVersion !== String(WAIVER.version) || raw.waiverSha256 !== WAIVER.sha256) return { ok: false, waiverChanged: true };
 
-    const checked = validateIntake(raw);
+    const checked = validateIntake(raw, now);
     if (!checked.ok) return { ok: false, errors: checked.errors };
     const { answers, checkinWeekday, signedName } = checked.value;
 

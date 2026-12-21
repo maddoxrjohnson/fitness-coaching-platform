@@ -3,6 +3,7 @@ import { Exo_2, Rubik } from "next/font/google";
 import SiteAnalytics from "@/components/site/SiteAnalytics";
 import { MOTION_GATE } from "@/components/site/motion";
 import { isCoachOnly, isDemo, isHostedDemo, isSiteOnly } from "@/lib/demo";
+import { SITE_OPEN_GRAPH } from "@/lib/site/open-graph";
 import "./globals.css";
 
 // Headlines: Exo 2 Black Italic only (brand/fonts.md). No other Exo 2 weight or style is used.
@@ -25,6 +26,9 @@ export const metadata: Metadata = {
   metadataBase: new URL("https://777training.com"),
   title: { default: "777 Training and Nutrition", template: "%s | 777 Training and Nutrition" },
   description: "Bodybuilding and physique coaching, calculated to the gram. Every plan is built and adjusted by me.",
+  // Title and description still come from each page's own (Next fills og:title and og:description from them); og:url
+  // is set on the home page only, as its canonical address, since a page that inherited it would point at the home page.
+  openGraph: SITE_OPEN_GRAPH,
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {

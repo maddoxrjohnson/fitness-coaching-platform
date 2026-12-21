@@ -10,6 +10,7 @@ import { requireCoach } from "@/lib/auth";
 import { localDate } from "@/lib/checkins/schedule";
 import { getClientDetail, getSeasoningBlocks, listExerciseNames, listFoods, listSupplementNames } from "@/lib/dashboard/queries";
 import { getNow } from "@/lib/demo";
+import { intakeBirthDate } from "@/lib/intake/panel";
 import { firstPlan } from "@/lib/plan/first-plan";
 import { dayNamesOf } from "@/lib/plan/labels";
 import { getStandardTextDefaults } from "@/lib/plan/standard-texts-defaults";
@@ -30,6 +31,8 @@ async function Editor({ params }: { params: Promise<{ id: string }> }) {
   const plan = detail.plan ?? firstPlan(detail.sheetFileId !== null, standardTextDefaults);
   // Today in the client's time zone, as the save checks a date of birth against it; read after connection() above.
   const today = localDate(getNow(), detail.timezone);
+  // Starts an empty date of birth; read only when the plan has none, so a date already there is never replaced.
+  const intakeDob = plan.dashboard.dob ? null : await intakeBirthDate(db, detail.id);
 
   return (
     <div className="dash-shell">
@@ -43,7 +46,7 @@ async function Editor({ params }: { params: Promise<{ id: string }> }) {
             {detail.planVersion ? `Current plan is version ${detail.planVersion}.` : "No plan yet."}
           </p>
         </div>
-        <PlanForm clientId={detail.id} initial={plan} foods={foods} seasoning={seasoning} exerciseNames={exerciseNames} supplementNames={supplementNames} contact={{ name: detail.name, email: detail.email, phone: detail.phone }} standardTextDefaults={standardTextDefaults} today={today} action={savePlanAction} />
+        <PlanForm clientId={detail.id} initial={plan} foods={foods} seasoning={seasoning} exerciseNames={exerciseNames} supplementNames={supplementNames} contact={{ name: detail.name, email: detail.email, phone: detail.phone }} standardTextDefaults={standardTextDefaults} today={today} intakeDob={intakeDob} action={savePlanAction} />
       </section>
       <aside className="dash-side">
         <h2 className="dash-group">Plan history</h2>

@@ -6,7 +6,7 @@ import { MASTER_STANDARD_TEXTS } from "../lib/plan/standard-texts-master";
 import { dayTotals } from "../lib/plan/totals";
 import { DIETS, type DietKey, type Plan, type PlanMode, type Slot, type Weekday, emptyPlan } from "../lib/plan/types";
 import { DEMO_NOW } from "../lib/demo";
-import { INTAKE_FORM_VERSION } from "../lib/intake/questions";
+import { BIRTH_DATE, datePartNames, INTAKE_FORM_VERSION } from "../lib/intake/questions";
 import { newIntakeToken } from "../lib/intake/token";
 import { validateIntake } from "../lib/intake/validate";
 import { WAIVER } from "../lib/intake/waiver";
@@ -310,6 +310,12 @@ const SPECS: Spec[] = [
 ];
 
 const MIN = 60_000;
+
+/** A fictional date of birth as the intake form's three menus send it. */
+function demoBirthDate(year: number, month: number, day: number): Record<string, string> {
+  const names = datePartNames(BIRTH_DATE);
+  return { [names.year]: String(year), [names.month]: String(month), [names.day]: String(day) };
+}
 /** As if the newest chat export was imported just before the demo clock, so a missing check-in reads as overdue. */
 const EXPORT_COVERED_UNTIL = new Date(DEMO_NOW.getTime() - 5 * MIN);
 
@@ -414,7 +420,7 @@ export async function seedDemo(db: Db): Promise<void> {
       waitlistedAt: joinedAt,
     })
     .returning({ id: checkouts.id });
-  const intake = validateIntake({ goal: "Build muscle without losing my running.", height: "5 ft 8", weight: "160 lb", health: "None", checkinDay: "1", agree: "on", signedName: "Jordan Demo" });
+  const intake = validateIntake({ goal: "Build muscle without losing my running.", ...demoBirthDate(1994, 6, 12), height: "5 ft 8", weight: "160 lb", health: "None", checkinDay: "1", agree: "on", signedName: "Jordan Demo" }, DEMO_NOW);
   if (!intake.ok) throw new Error("demo intake does not validate");
   const sentAt = new Date(joinedAt.getTime() + 20 * MIN);
   await db.insert(intakes).values({
@@ -451,7 +457,7 @@ export async function seedDemo(db: Db): Promise<void> {
       offeredAt: new Date(DEMO_NOW.getTime() - 24 * 60 * MIN),
     })
     .returning({ id: checkouts.id });
-  const offeredIntake = validateIntake({ goal: "Lose fat and keep my strength.", height: "5 ft 5", weight: "150 lb", health: "None", checkinDay: "3", agree: "on", signedName: "Taylor Demo" });
+  const offeredIntake = validateIntake({ goal: "Lose fat and keep my strength.", ...demoBirthDate(1989, 11, 3), height: "5 ft 5", weight: "150 lb", health: "None", checkinDay: "3", agree: "on", signedName: "Taylor Demo" }, DEMO_NOW);
   if (!offeredIntake.ok) throw new Error("demo intake does not validate");
   const offeredSent = new Date(offeredJoined.getTime() + 30 * MIN);
   await db.insert(intakes).values({

@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   ExportParseError,
+  MAX_ATTACHMENTS,
+  MAX_MESSAGES,
+  MAX_SENDERS,
   alignToStored,
   attachmentKey,
   attachmentKind,
@@ -413,6 +416,18 @@ describe("alignToStored", () => {
     expect(alignToStored(parseExport(text([["8:00:09", "Jordan Test", "Weight: 180.4"], ["8:00:10", "Jordan Test", "Sleep: 6"]]), NY), storeOf(one)).messages[1].fingerprint).toBe(out.messages[1].fingerprint);
   });
 
+  it("counts several new same-key messages on past every fingerprint others took, in order", () => {
+    // Three stored texts at 8:00:10 (counts 0-2) arrive a second early; three new ones at 8:00:10 then find counts 0-2
+    // taken, and go on to 3, 4 and 5, as six messages at 8:00:10 would number them.
+    const stored3: Line[] = [["8:00:10", "Jordan Test", "A"], ["8:00:10", "Jordan Test", "B"], ["8:00:10", "Jordan Test", "C"]];
+    const fresh: Line[] = [["8:00:10", "Jordan Test", "D"], ["8:00:10", "Jordan Test", "E"], ["8:00:10", "Jordan Test", "F"]];
+    const had = parseExport(text(stored3), NY);
+    const out = alignToStored(parseExport(text([...shifted(stored3, -1), ...fresh]), NY), storeOf(had));
+    const six = parseExport(text([...stored3, ...fresh]), NY);
+    expect(fps(out)).toEqual(fps(six));
+    expect(out.messages.slice(3).map((m) => m.at)).toEqual(six.messages.slice(3).map((m) => m.at));
+  });
+
   it("prefers the reading that finds the most stored rows, then fills in from the others", () => {
     const at = (t: string, body = "ok") => parseExport(text([[t, "Jordan Test", body]]), NY).messages[0];
     const p = parseExport(text([["8:00:10", "Jordan Test", "ok"]]), NY);
@@ -453,6 +468,43 @@ describe("parseExport: long messages", () => {
       text: "a <attached: > ",
       attachment: { name: "b.jpg", kind: "photo" },
     });
+  });
+});
+
+describe("parseExport: limits on a crafted export", () => {
+  // Header-shaped lines a client could type: each one is a message, here each from its own made-up sender.
+  const line = (i: number, sender: string, body = "x") => `[10/26/26, 8:01:20${NNBSP}AM] ${sender}: ${body}`;
+  const forged = (n: number, senderOf: (i: number) => string, body?: string) =>
+    Array.from({ length: n }, (_, i) => line(i, senderOf(i), body)).join("\n");
+
+  it("lists many distinct senders once each, in order of first appearance", () => {
+    // Every sender up to the limit, then each again: the list is built in one pass, not one search per message.
+    const p = parseExport(forged(MAX_SENDERS * 20, (i) => `Fake Sender ${i % MAX_SENDERS}`), NY);
+    expect(p.messages).toHaveLength(MAX_SENDERS * 20);
+    expect(p.senders).toHaveLength(MAX_SENDERS);
+    expect(p.senders[0]).toBe("Fake Sender 0");
+    expect(p.senders[MAX_SENDERS - 1]).toBe(`Fake Sender ${MAX_SENDERS - 1}`);
+  }, 20_000);
+
+  it("refuses more senders than the limit", () => {
+    const text = forged(MAX_SENDERS + 1, (i) => `Fake Sender ${i}`);
+    expect(() => parseExport(text, NY)).toThrow(ExportParseError);
+    expect(() => parseExport(text, NY)).toThrow(/^The export has more than 1,000 senders/);
+  });
+
+  it("takes an export of exactly the message limit", () => {
+    expect(parseExport(forged(MAX_MESSAGES, () => "Jordan Test"), NY).messages).toHaveLength(MAX_MESSAGES);
+  }, 30_000);
+
+  it("refuses more messages than the limit", () => {
+    // Refused while the lines are read, before any message is built.
+    expect(() => parseExport(forged(MAX_MESSAGES + 1, () => "Jordan Test"), NY)).toThrow(/^The export has more than 100,000 messages/);
+  }, 20_000);
+
+  it("refuses more attachment lines than the limit, even all naming one file", () => {
+    const body = `${LRM}<attached: 00000001-PHOTO-2026-10-26-08-01-15.jpg>`;
+    expect(parseExport(forged(MAX_ATTACHMENTS, () => "Jordan Test", body), NY).messages).toHaveLength(MAX_ATTACHMENTS);
+    expect(() => parseExport(forged(MAX_ATTACHMENTS + 1, () => "Jordan Test", body), NY)).toThrow(/^The export has more than 10,000 attachments/);
   });
 });
 

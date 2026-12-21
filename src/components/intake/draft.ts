@@ -1,6 +1,6 @@
 import { forgetKept, keepInTab, readKept } from "@/components/form/keep-typed";
 import type { IntakeState } from "@/app/intake/actions";
-import { QUESTIONS_V1 } from "@/lib/intake/questions";
+import { DATE_PARTS, datePartNames, type DatePart, MAX_AGE_YEARS, QUESTIONS } from "@/lib/intake/questions";
 import type { IntakeLinkState } from "@/lib/intake/submit";
 
 /** Answers as the intake form keeps them, by question id. */
@@ -42,13 +42,31 @@ export function forgetWhenOver(action: Action, key: string, store?: Parameters<t
   };
 }
 
-/** The draft, with only answers the form can hold: it may be from before a release that changed the questions. */
-export function readDraft(key: string, store?: Parameters<typeof readKept>[1]): Values {
+/** What each menu of a date question offers: a month 1-12, a day 1-31, a year from `thisYear` back MAX_AGE_YEARS. */
+const datePartOk = (thisYear: number): Record<DatePart, (v: string) => boolean> => ({
+  month: (v) => /^(?:[1-9]|1[0-2])$/.test(v),
+  day: (v) => /^(?:[1-9]|[12]\d|3[01])$/.test(v),
+  year: (v) => /^\d{4}$/.test(v) && Number(v) <= thisYear && Number(v) >= thisYear - MAX_AGE_YEARS,
+});
+
+/**
+ * The draft, with only answers the form can hold: it may be from before a release that changed the questions, or from
+ * a page whose year menu began at another year (`thisYear`, the newest year the menu offers now).
+ */
+export function readDraft(key: string, thisYear: number, store?: Parameters<typeof readKept>[1]): Values {
   const kept = readKept(key, store);
   const out: Values = {};
-  for (const q of QUESTIONS_V1) {
+  const ok = datePartOk(thisYear);
+  for (const q of QUESTIONS) {
     const v = kept[q.id];
-    if (q.kind === "multi") {
+    if (q.kind === "date") {
+      // Each menu by its own field name, as the form keeps them.
+      const names = datePartNames(q.id);
+      for (const p of DATE_PARTS) {
+        const part = kept[names[p]];
+        if (typeof part === "string" && ok[p](part)) out[names[p]] = part;
+      }
+    } else if (q.kind === "multi") {
       const picked = Array.isArray(v) ? q.options.map((o) => o.value).filter((o) => v.includes(o)) : [];
       if (picked.length) out[q.id] = picked;
     } else if (typeof v === "string" && v && (q.kind !== "choice" || q.options.some((o) => o.value === v))) {

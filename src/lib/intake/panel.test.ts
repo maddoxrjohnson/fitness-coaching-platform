@@ -4,7 +4,7 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as schema from "../../db/schema";
 import { applyMigrations } from "../../db/migrate-sql";
 import { testPg } from "../../db/test-pg";
-import { answersInOrder, getIntakePanel, markIntakesSeen, newIntakeLink, signedWaiver } from "./panel";
+import { answersInOrder, getIntakeByCheckout, getIntakePanel, getIntakesByCheckouts, intakeBirthDate, markIntakesSeen, newIntakeLink, signedWaiver } from "./panel";
 import { newIntakes } from "./notice";
 import { intakeLinkState } from "./submit";
 import { newIntakeToken } from "./token";
@@ -128,8 +128,64 @@ describe("the intake panel", () => {
     expect(signedWaiver(9, WAIVER.sha256)).toEqual({ text: null, problem: "unknown_version" });
   });
 
+  it("shows a date of birth with the age on the client's own date, and flags one under 18", async () => {
+    const c = await client();
+    // NOW is still 14 Nov in Chicago: the 15 Nov birthday has not come there yet.
+    await intake((await checkout(c)).id, c.id, { formVersion: 2, answers: { goal: "Build muscle", birthDate: "2008-11-15", checkinDay: "4" } });
+    const answers = (await getIntakePanel(db, c.id, NOW))!.intake!.answers;
+    expect(answers.map((a) => a.id).slice(10, 13)).toEqual(["lagging", "birthDate", "height"]);
+    expect(answers.find((a) => a.id === "birthDate")).toEqual({ id: "birthDate", label: "Date of birth", answer: "15 November 2008, age 17", under18: true });
+    expect(answersInOrder(2, { birthDate: "2008-11-15" }, "2026-11-15").find((a) => a.id === "birthDate")).toEqual({
+      id: "birthDate",
+      label: "Date of birth",
+      answer: "15 November 2008, age 18",
+    });
+  });
+
+  it("ages a waitlist entry's date of birth in the time zone given at checkout, not in UTC", async () => {
+    const c = await client();
+    // NOW is 15 Nov in UTC but still 14 Nov in Chicago, the checkout's zone: the 18th birthday has not come there yet.
+    const row = await checkout(c, { clientId: null, status: "waitlist", timezone: "America/Chicago", waitlistedAt: NOW, intakeNeeded: true });
+    await intake(row.id, null, { formVersion: 2, answers: { birthDate: "2008-11-15" } });
+    const dob = (await getIntakeByCheckout(db, row.id, NOW))!.answers.find((a) => a.id === "birthDate");
+    expect(dob).toEqual({ id: "birthDate", label: "Date of birth", answer: "15 November 2008, age 17", under18: true });
+    expect(answersInOrder(2, { birthDate: "2008-11-15" }, NOW.toISOString().slice(0, 10)).find((a) => a.id === "birthDate")?.under18).toBeUndefined();
+  });
+
+  it("loads many checkouts' intakes in one call exactly as one at a time, leaving out a checkout with none", async () => {
+    const c = await client();
+    const chicago = await checkout(c, { clientId: null, status: "waitlist", timezone: "America/Chicago", waitlistedAt: NOW, intakeNeeded: true });
+    const utc = await checkout(c, { clientId: null, status: "waitlist", timezone: "UTC", waitlistedAt: NOW, intakeNeeded: true });
+    const none = await checkout(c, { clientId: null, status: "waitlist", waitlistedAt: NOW, intakeNeeded: true });
+    await intake(chicago.id, null, { formVersion: 2, answers: { birthDate: "2008-11-15" }, seenAt: NOW });
+    await intake(utc.id, null, { formVersion: 2, answers: { birthDate: "2008-11-15" } });
+    const many = await getIntakesByCheckouts(db, [chicago.id, utc.id, none.id], NOW);
+    expect([...many.keys()].sort()).toEqual([chicago.id, utc.id].sort());
+    expect(many.get(chicago.id)).toEqual(await getIntakeByCheckout(db, chicago.id, NOW));
+    expect(many.get(utc.id)).toEqual(await getIntakeByCheckout(db, utc.id, NOW));
+    expect(many.get(chicago.id)?.answers.find((a) => a.id === "birthDate")?.under18).toBe(true);
+    expect(many.get(utc.id)?.answers.find((a) => a.id === "birthDate")?.under18).toBeUndefined();
+    expect((await getIntakesByCheckouts(db, [], NOW)).size).toBe(0);
+  });
+
+  it("still shows a version 1 intake, which has no date of birth, as it was asked", () => {
+    const answers = answersInOrder(1, { goal: "Build muscle" }, "2026-11-15");
+    expect(answers.map((a) => a.id)).not.toContain("birthDate");
+    expect(answers).toHaveLength(15);
+  });
+
+  it("finds the date of birth of the newest intake that has one, for the plan editor", async () => {
+    const c = await client();
+    expect(await intakeBirthDate(db, c.id)).toBeNull();
+    await intake((await checkout(c)).id, c.id, { formVersion: 2, answers: { birthDate: "1990-12-05" }, submittedAt: new Date(NOW.getTime() - DAY) });
+    await intake((await checkout(c)).id, c.id, { submittedAt: NOW });
+    expect(await intakeBirthDate(db, c.id)).toBe("1990-12-05");
+    await intake((await checkout(c)).id, c.id, { formVersion: 2, answers: { birthDate: "not a date" }, submittedAt: new Date(NOW.getTime() + DAY) });
+    expect(await intakeBirthDate(db, c.id)).toBe("1990-12-05");
+  });
+
   it("lists a form version it does not know by the stored answers", () => {
-    expect(answersInOrder(9, { goal: "Build muscle", days: ["1", "2"] })).toEqual([
+    expect(answersInOrder(9, { goal: "Build muscle", days: ["1", "2"] }, "2026-11-15")).toEqual([
       { id: "goal", label: "goal", answer: "Build muscle" },
       { id: "days", label: "days", answer: "1, 2" },
     ]);

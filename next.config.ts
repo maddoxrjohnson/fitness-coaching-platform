@@ -76,7 +76,8 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
-  /* config options here */
+  // No "X-Powered-By: Next.js" on responses.
+  poweredByHeader: false,
   // The in-memory demo database is a WASM module; keep it out of the server bundle.
   serverExternalPackages: ["@electric-sql/pglite"],
   // The demo database applies drizzle/*.sql when it starts (src/db/migrate-sql.ts), read from disk at run time, so

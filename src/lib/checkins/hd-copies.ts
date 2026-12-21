@@ -25,10 +25,17 @@ const THUMB_SIDE = 32;
  */
 const MAX_THUMB_DIFFERENCE = 5;
 
-export type SmallCopy = { small: ExportMessage; full: ExportMessage; difference: number };
-type Shape = { message: ExportMessage; width: number; height: number; longSide: number };
+/**
+ * The most photos after a small copy, within the window, that are looked at for its full photo. A real pair is next to
+ * each other; this keeps a crafted export (thousands of photo lines at one time) from making the pairing quadratic.
+ */
+export const MAX_PAIR_SCAN = 50;
 
-async function shapeOf(message: ExportMessage, bytes: Buffer): Promise<Shape | null> {
+export type SmallCopy = { small: ExportMessage; full: ExportMessage; difference: number };
+type Size = { width: number; height: number; longSide: number };
+type Shape = Size & { message: ExportMessage };
+
+async function sizeOf(bytes: Buffer): Promise<Size | null> {
   // Only the formats the store keeps ever reach sharp.
   if (photoFormat(bytes) === null) return null;
   try {
@@ -38,7 +45,7 @@ async function shapeOf(message: ExportMessage, bytes: Buffer): Promise<Shape | n
     const turned = (meta.orientation ?? 1) >= 5;
     const width = turned ? meta.height : meta.width;
     const height = turned ? meta.width : meta.height;
-    return width && height ? { message, width, height, longSide: Math.max(width, height) } : null;
+    return width && height ? { width, height, longSide: Math.max(width, height) } : null;
   } catch {
     return null;
   }
@@ -63,37 +70,57 @@ function thumbDifference(a: Buffer, b: Buffer): number {
  * The small copies among a client's photos, each with its full photo. `read` gives a photo's file, or null when it
  * cannot be read; `dayOf` gives its client-local date, as a pair split over midnight would lose the due day's check-in.
  * The closest pairs are taken first and each photo is used once, so a near-identical retake cannot take another's match.
+ * `fileOf` names the file a message's photo is in (default its fingerprint): messages that share one are read and
+ * measured once.
  */
 export async function findSmallCopies(
   photos: readonly ExportMessage[],
   read: (m: ExportMessage) => Buffer | null,
   dayOf: (m: ExportMessage) => string,
+  fileOf: (m: ExportMessage) => string = (m) => m.fingerprint,
 ): Promise<SmallCopy[]> {
+  const sizes = new Map<string, Size | null>();
   const shapes: Shape[] = [];
   for (const m of [...photos].sort((a, b) => a.line - b.line)) {
-    const bytes = read(m);
-    const shape = bytes && (await shapeOf(m, bytes));
-    if (shape) shapes.push(shape);
+    const file = fileOf(m);
+    if (!sizes.has(file)) {
+      const bytes = read(m);
+      sizes.set(file, bytes && (await sizeOf(bytes)));
+    }
+    const size = sizes.get(file);
+    if (size) shapes.push({ ...size, message: m });
   }
 
   const thumbs = new Map<string, Buffer | null>();
   const thumb = async ({ message }: Shape) => {
-    if (!thumbs.has(message.fingerprint)) {
+    const file = fileOf(message);
+    if (!thumbs.has(file)) {
       const bytes = read(message);
-      thumbs.set(message.fingerprint, bytes && (await thumbOf(bytes)));
+      thumbs.set(file, bytes && (await thumbOf(bytes)));
     }
-    return thumbs.get(message.fingerprint) ?? null;
+    return thumbs.get(file) ?? null;
+  };
+  const days = new Map<ExportMessage, string>();
+  const day = (m: ExportMessage) => {
+    if (!days.has(m)) days.set(m, dayOf(m));
+    return days.get(m)!;
   };
 
+  // In send order (file order on a tie), so a small copy's full photos are the ones just after it, up to the window.
+  const byTime = [...shapes].sort((a, b) => a.message.at.getTime() - b.message.at.getTime() || a.message.line - b.message.line);
   const candidates: SmallCopy[] = [];
-  for (const [i, s] of shapes.entries()) {
+  for (const [i, s] of byTime.entries()) {
     if (s.longSide > MAX_SMALL_LONG_SIDE) continue;
-    for (const f of shapes.slice(i + 1)) {
+    const end = Math.min(byTime.length, i + 1 + MAX_PAIR_SCAN);
+    for (let j = i + 1; j < end; j++) {
+      const f = byTime[j];
       const gap = f.message.at.getTime() - s.message.at.getTime();
-      if (gap < 0 || gap > WINDOW_MS) continue;
+      if (gap > WINDOW_MS) break;
+      // The full photo comes after its small copy in the file too.
+      if (f.message.line < s.message.line) continue;
       if (f.longSide < s.longSide * MIN_SIZE_RATIO) continue;
       if (Math.abs(f.width / f.height - s.width / s.height) > MAX_ASPECT_DIFFERENCE) continue;
-      if (dayOf(s.message) !== dayOf(f.message)) continue;
+      if (day(s.message) !== day(f.message)) continue;
       // The sorter keeps one exact spelling of the client's name, so a full under another spelling would be lost too.
       if (s.message.sender !== f.message.sender) continue;
       // A caption on the small copy alone would be lost with it.

@@ -8,7 +8,8 @@ import { forgetWhenOver, keepDraft, readDraft, resultIsOver, type Values, withTy
 import AskLine from "@/components/site/AskLine";
 import { INTAKE_DONE } from "@/lib/intake/done-text";
 import { intakeFormData } from "@/lib/intake/form-data";
-import { LONG_MAX, type Question, QUESTIONS_V1, SHORT_MAX } from "@/lib/intake/questions";
+import { MONTHS } from "@/lib/intake/dates";
+import { DATE_PARTS, datePartNames, type DatePart, LONG_MAX, MAX_AGE_YEARS, type Option, type Question, QUESTIONS, SHORT_MAX } from "@/lib/intake/questions";
 
 const noSubscribe = () => () => {};
 
@@ -22,11 +23,18 @@ const hintClass = "text-[length:var(--text-caption)] font-medium text-[var(--col
 const labelClass = "text-[length:var(--text-body-sm)] font-medium";
 const tick = "h-5 w-5 flex-none [accent-color:var(--color-primary)]";
 
+const DATE_PART_LABEL: Record<DatePart, string> = { month: "Month", day: "Day", year: "Year" };
+/** Short names ("Sep"): a full "September" does not fit beside the day and year on a 320 px phone. */
+const MONTH_OPTIONS: Option[] = MONTHS.map((name, i) => ({ value: String(i + 1), label: name.slice(0, 3) }));
+const DAY_OPTIONS: Option[] = Array.from({ length: 31 }, (_, i) => ({ value: String(i + 1), label: String(i + 1) }));
+
 /** Answers as the form keeps them, from what was already in the page's fields. */
 export function answersFrom({ text, ticked }: ReturnType<typeof typedSoFar>): Values {
   const out: Values = {};
-  for (const q of QUESTIONS_V1) {
-    if (q.kind === "long" || q.kind === "short") {
+  for (const q of QUESTIONS) {
+    if (q.kind === "date") {
+      for (const name of Object.values(datePartNames(q.id))) if (text[name]) out[name] = text[name];
+    } else if (q.kind === "long" || q.kind === "short") {
       if (text[q.id]) out[q.id] = text[q.id];
     } else if (ticked[q.id]) {
       out[q.id] = q.kind === "multi" ? ticked[q.id] : ticked[q.id][0];
@@ -70,6 +78,7 @@ export default function IntakeForm({
   waiverSha256: shownSha256,
   intro,
   portal,
+  thisYear,
 }: {
   action: Action;
   token: string;
@@ -87,6 +96,8 @@ export default function IntakeForm({
   /** The monthly plan's portal line, shown where the page shows it: after a send, or when the link closed as sent or
    * as a returning client's. */
   portal?: ReactNode;
+  /** The newest year the date of birth's year menu offers (latestDate's year, read by the page). */
+  thisYear: number;
 }) {
   const [safeAction] = useState(() => forgetWhenOver(failSoft(action), draftKey));
   const [state, formAction, pending] = useActionState(safeAction, { status: "idle" } as IntakeState);
@@ -112,12 +123,12 @@ export default function IntakeForm({
   // The waiver's tick and signature are never taken from an earlier load (Back, a reload): its text may have changed since.
   useLayoutEffect(() => {
     const typed = typedSoFar(form.current?.elements ?? []);
-    const before = withTyped(readDraft(draftKey), answersFrom(typed));
+    const before = withTyped(readDraft(draftKey, thisYear), answersFrom(typed));
     if (Object.keys(before).length) setValues((v) => ({ ...v, ...before }));
     if (!openedAfresh()) return;
     if (typed.ticked.agree) setAgree(true);
     if (typed.text.signedName) setSignedName(typed.text.signedName);
-  }, [draftKey]);
+  }, [draftKey, thisYear]);
 
   // Keep the answers in this tab until they are sent or the link is closed. forgetWhenOver removes them too; this also
   // covers what was typed while the form was sending.
@@ -191,6 +202,48 @@ export default function IntakeForm({
 
   const field = (q: Question) => {
     const invalid = errors[q.id] ? true : undefined;
+    if (q.kind === "date") {
+      const names = datePartNames(q.id);
+      const options: Record<DatePart, Option[]> = {
+        month: MONTH_OPTIONS,
+        day: DAY_OPTIONS,
+        year: Array.from({ length: MAX_AGE_YEARS + 1 }, (_, i) => ({ value: String(thisYear - i), label: String(thisYear - i) })),
+      };
+      // The send's result names the menus at fault (validate.ts), so the focus lands on the first of them; the marks stay
+      // as that result left them until the next send.
+      const bad = (p: DatePart) => (errors[names[p]] ? true : undefined);
+      return (
+        <fieldset key={q.id} className="m-0 flex flex-col gap-1.5 border-0 p-0" aria-describedby={describedBy(q)}>
+          <legend className={`${labelClass} mb-1.5 p-0`}>{title(q)}</legend>
+          {hint(q)}
+          {/* Month widest, for its placeholder; at 320 px each menu just fits its widest text. */}
+          <div className="grid max-w-[360px] grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1.15fr)] gap-1">
+            {DATE_PARTS.map((p) => (
+              <select
+                key={p}
+                id={names[p]}
+                name={names[p]}
+                className="apply-input date-menu"
+                aria-label={DATE_PART_LABEL[p]}
+                autoComplete={`bday-${p}`}
+                value={typeof values[names[p]] === "string" ? (values[names[p]] as string) : ""}
+                onChange={(e) => setValues((v) => ({ ...v, [names[p]]: e.target.value }))}
+                required={q.required}
+                aria-invalid={bad(p)}
+              >
+                <option value="">{DATE_PART_LABEL[p]}</option>
+                {options[p].map((o) => (
+                  <option key={o.value} value={o.value}>
+                    {o.label}
+                  </option>
+                ))}
+              </select>
+            ))}
+          </div>
+          {after(q)}
+        </fieldset>
+      );
+    }
     if (q.kind === "long" || q.kind === "short") {
       const common = {
         id: q.id,
@@ -253,7 +306,7 @@ export default function IntakeForm({
     <>
       {intro}
       <form ref={form} method="post" onSubmit={onSubmit} className="flex flex-col gap-6" noValidate>
-        {QUESTIONS_V1.map(field)}
+        {QUESTIONS.map(field)}
 
         <section className="flex flex-col gap-4" aria-labelledby="waiver-title">
           <h2 id="waiver-title" className="m-0 text-[length:var(--text-body-lg)] font-medium">

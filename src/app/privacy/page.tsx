@@ -8,7 +8,7 @@ export const metadata: Metadata = {
 
 export default function PrivacyPage() {
   return (
-    <LegalPage title="Privacy Policy" updated="19 December 2026">
+    <LegalPage title="Privacy Policy" updated="20 December 2026">
       <h2>Who I am</h2>
       <p>
         I am Maddox Johnson, a sole proprietor in Virginia, USA, doing business as 777 Training and Nutrition. I run this site
@@ -43,7 +43,7 @@ export default function PrivacyPage() {
       <p>Right after you pay, on the site:</p>
       <ul>
         <li>
-          An intake form: your training history and schedule, your goal, your height and weight, how many meals a day you
+          An intake form: your training history and schedule, your goal, your date of birth, your height and weight, how many meals a day you
           prefer, your favorite protein, carb and fat sources and fruits, which days you prefer to train and to rest, and
           any food allergies, pre-existing conditions or other health matters you tell me about, the muscle groups you want
           to prioritize and your preferred weekly check-in day.

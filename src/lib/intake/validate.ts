@@ -1,5 +1,6 @@
 import { CONTROL, LIMITS } from "../applications/validate";
-import { CHECKIN_DAY, LONG_MAX, type Question, QUESTIONS_V1, SHORT_MAX } from "./questions";
+import { daysInMonth, isoDate, latestDate, MONTHS } from "./dates";
+import { CHECKIN_DAY, DATE_PARTS, type DatePart, datePartNames, LONG_MAX, MAX_AGE_YEARS, type Question, QUESTIONS, SHORT_MAX } from "./questions";
 
 export type IntakeAnswers = Record<string, string | string[]>;
 
@@ -12,7 +13,10 @@ export type IntakeInput = {
   signedName: string;
 };
 
-/** By question id, plus `agree` and `signedName` for the waiver. */
+/**
+ * By question id, plus `agree` and `signedName` for the waiver. A date question's error is also under the field name of
+ * each menu at fault (datePartNames), so the form marks exactly those.
+ */
 export type IntakeErrors = Record<string, string>;
 
 export type IntakeResult = { ok: true; value: IntakeInput } | { ok: false; errors: IntakeErrors };
@@ -21,6 +25,30 @@ const text = (raw: unknown) => (typeof raw === "string" ? raw.replace(/\r\n/g, "
 
 /** The raw values as a list: a form sends one string, or several for checkboxes. */
 const list = (raw: unknown): string[] => (Array.isArray(raw) ? raw : raw === undefined || raw === null || raw === "" ? [] : [raw]).map(text);
+
+/** A menu's whole number, or null for anything else (empty, a decimal, words). */
+const whole = (v: string) => (/^\d{1,4}$/.test(v) ? Number(v) : null);
+
+/**
+ * A date question's three menus, by their field names, as an ISO date; `today` is the latest date anywhere now. An error
+ * names the menus at fault (`parts`).
+ */
+function checkDate(q: Question, raw: Record<string, unknown>, today: string): { value?: string; error?: string; parts?: DatePart[] } {
+  const names = datePartNames(q.id);
+  const parts = DATE_PARTS.map((p) => (Array.isArray(raw[names[p]]) ? "" : text(raw[names[p]])));
+  const missing = DATE_PARTS.filter((_, i) => !parts[i]);
+  if (missing.length === DATE_PARTS.length && !q.required) return {};
+  if (missing.length) return { error: "Pick the month, day and year.", parts: missing };
+  const [month, day, year] = parts.map(whole);
+  const thisYear = Number(today.slice(0, 4));
+  const offMenu = DATE_PARTS.filter((p) => (p === "month" ? month === null || month < 1 || month > 12 : p === "day" ? day === null || day < 1 || day > 31 : year === null));
+  if (offMenu.length || month === null || day === null || year === null) return { error: "Pick from the menus.", parts: offMenu };
+  if (year > thisYear || year < thisYear - MAX_AGE_YEARS) return { error: `Pick a year from ${thisYear - MAX_AGE_YEARS} to ${thisYear}.`, parts: ["year"] };
+  const iso = isoDate(year, month, day);
+  if (!iso) return { error: `${MONTHS[month - 1]} ${year} has ${daysInMonth(year, month)} days. Check the day.`, parts: ["day"] };
+  if (iso > today) return { error: "That date is in the future. Check the year.", parts: ["year"] };
+  return { value: iso };
+}
 
 function checkOne(q: Question, raw: unknown): { value?: string | string[]; error?: string } {
   if (q.kind === "multi") {
@@ -40,11 +68,23 @@ function checkOne(q: Question, raw: unknown): { value?: string | string[]; error
   return { value: v };
 }
 
-/** Checks a submitted intake form (version 1) and its waiver signature. Pure: no database, no clock. */
-export function validateIntake(raw: Record<string, unknown>): IntakeResult {
+/**
+ * Checks a submitted intake form (the current version, QUESTIONS) and its waiver signature. A date question is read
+ * from its three menus' fields (datePartNames). Pure: no database, and the clock is `now`, which only bounds a date.
+ */
+export function validateIntake(raw: Record<string, unknown>, now: Date): IntakeResult {
   const errors: IntakeErrors = {};
   const answers: IntakeAnswers = {};
-  for (const q of QUESTIONS_V1) {
+  const today = latestDate(now);
+  for (const q of QUESTIONS) {
+    if (q.kind === "date") {
+      const r = checkDate(q, raw, today);
+      if (r.error) {
+        errors[q.id] = r.error;
+        for (const p of r.parts ?? []) errors[datePartNames(q.id)[p]] = r.error;
+      } else if (r.value !== undefined) answers[q.id] = r.value;
+      continue;
+    }
     const r = checkOne(q, raw[q.id]);
     if (r.error) errors[q.id] = r.error;
     else if (r.value !== undefined) answers[q.id] = r.value;

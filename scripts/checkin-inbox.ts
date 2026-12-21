@@ -9,7 +9,7 @@
  * After each pass it reads the Daily Tracker of every client with a sheet; a problem there never touches the inbox status.
  * Photos go to PHOTO_DIR (default ~/.local/share/coach-platform/photos), never to Blob: the server's inbox pass imports
  * into Blob against its own database, so this local runner refuses PHOTO_STORE=blob and COACH_ONLY. Output is counts
- * only, never file names.
+ * only, never file names. Quitting mid-import (the second Ctrl+C) counts as a cut-off for that zip (MAX_CUT_OFFS).
  */
 import { randomUUID } from "node:crypto";
 import { drizzle } from "drizzle-orm/postgres-js";

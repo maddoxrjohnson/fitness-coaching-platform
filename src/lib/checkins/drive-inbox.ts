@@ -5,9 +5,14 @@
  * in the inbox and is tried again later, less often each time (15 minutes doubling to 6 hours), or at once with
  * `retryNow`. The outcome of every pass is saved as the inbox status, which the dashboard shows ("Google sign-in
  * expired" included). Nothing here reads or changes a client's chat beyond the zips in these two folders.
+ *
+ * A pass killed at the function's limit saves nothing, so each import is recorded as cut off before it starts and the
+ * record removed once it ends. A zip cut off before goes after the others; one cut off MAX_CUT_OFFS times is not tried
+ * again (even with `retryNow`) until its content changes, so it cannot hold up the inbox, the tracker reads and the
+ * alerts for ever.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { checkinImports, siteSettings } from "../../db/schema";
 import type { Db } from "../../db/types";
 import type { PhotoStore } from "../photos/store";
@@ -86,6 +91,11 @@ const FIRST_RETRY_MS = 15 * 60_000;
 const MAX_RETRY_MS = 6 * 3_600_000;
 /** Set on a zip when it is moved to Done; only zips with it are ever purged. */
 export const DONE_STAMP = "coachPlatformDoneAt";
+/** Import attempts in a row cut off before they finished (the pass was killed) after which a zip is left alone. */
+export const MAX_CUT_OFFS = 3;
+/** The error of an attempt's record while it runs; left behind only when the pass is killed mid-import. */
+export const CUT_OFF = "The import of this export was cut off before it finished.";
+const GIVEN_UP = `This export stopped the import ${MAX_CUT_OFFS} times before it finished, so it is no longer tried. Take it out of the inbox, or export the chat again.`;
 const INBOX_FILE = "checkin-inbox-folder-id";
 const DONE_FILE = "checkin-done-folder-id";
 
@@ -157,6 +167,9 @@ const SAFE_REASONS = [
   "A stored photo failed its check",
   "Writing photos to the photo store failed",
   "Saving the import failed",
+  CUT_OFF,
+  GIVEN_UP,
+  "The export has more than ",
   "That client no longer exists",
   "The export is larger than 1 GB",
   // The rest of this one is a number of megabytes only (tooBigReason).
@@ -176,8 +189,11 @@ function reasonOf(status: string, error: string | null): string {
   return redact(text.split(": ")[0]).slice(0, 200);
 }
 
-/** How many imports of this file in a row, newest first, did not succeed, when the last one started, and why. */
-async function failuresInARow(db: Db, file: DriveFile): Promise<{ count: number; lastAt: Date | null; reason: string | null }> {
+/**
+ * How many imports of this file in a row, newest first, did not succeed, how many of those were cut off, when the last
+ * one started, and why.
+ */
+async function failuresInARow(db: Db, file: DriveFile): Promise<{ count: number; cutOffs: number; lastAt: Date | null; reason: string | null }> {
   const rows = await db
     .select({ status: checkinImports.status, zipSha256: checkinImports.zipSha256, startedAt: checkinImports.startedAt, error: checkinImports.error })
     .from(checkinImports)
@@ -185,12 +201,29 @@ async function failuresInARow(db: Db, file: DriveFile): Promise<{ count: number;
     .orderBy(desc(checkinImports.startedAt))
     .limit(12);
   let count = 0;
+  let cutOffs = 0;
   for (const r of rows) {
     // A changed file (new content under the same id) starts over.
     if (r.status === "imported" || (file.sha256 !== null && r.zipSha256 !== file.sha256)) break;
     count++;
+    if (r.error === CUT_OFF) cutOffs++;
   }
-  return count > 0 ? { count, lastAt: rows[0].startedAt, reason: reasonOf(rows[0].status, rows[0].error) } : { count, lastAt: null, reason: null };
+  return count > 0
+    ? { count, cutOffs, lastAt: rows[0].startedAt, reason: reasonOf(rows[0].status, rows[0].error) }
+    : { count, cutOffs, lastAt: null, reason: null };
+}
+
+/** Of these zips, the ones whose last import was cut off (same content), to be tried after the others. */
+async function cutOffZips(db: Db, zips: readonly DriveFile[]): Promise<Set<string>> {
+  if (zips.length === 0) return new Set();
+  const last = await db
+    .selectDistinctOn([checkinImports.source], { source: checkinImports.source, zipSha256: checkinImports.zipSha256, error: checkinImports.error })
+    .from(checkinImports)
+    .where(inArray(checkinImports.source, zips.map((z) => z.id)))
+    .orderBy(checkinImports.source, desc(checkinImports.startedAt));
+  const sha = new Map(zips.map((z) => [z.id, z.sha256]));
+  // A zip Drive gives no sha256 for is taken as unchanged, as in failuresInARow.
+  return new Set(last.filter((r) => r.error === CUT_OFF && (sha.get(r.source) ?? r.zipSha256) === r.zipSha256).map((r) => r.source));
 }
 
 /** Why a zip over `maxBytes` was not downloaded: the local 1 GB text, or the server's smaller limit. */
@@ -209,10 +242,9 @@ const sameContent = (bytes: Uint8Array, file: DriveFile): boolean => {
 
 async function processZip(deps: PollDeps, drive: DriveClient, folders: InboxFolders, file: DriveFile, now: Date): Promise<FileOutcome> {
   const { db } = deps;
-  if (!deps.retryNow) {
-    const { count, lastAt, reason } = await failuresInARow(db, file);
-    if (lastAt && reason && now.getTime() - lastAt.getTime() < retryWaitMs(count)) return { imported: false, reason };
-  }
+  const { count, cutOffs, lastAt, reason } = await failuresInARow(db, file);
+  if (cutOffs >= MAX_CUT_OFFS) return { imported: false, reason: GIVEN_UP };
+  if (!deps.retryNow && lastAt && reason && now.getTime() - lastAt.getTime() < retryWaitMs(count)) return { imported: false, reason };
   const maxBytes = deps.maxZipBytes ?? MAX_ZIP_BYTES;
   if (file.size !== null && file.size > maxBytes) {
     const error = tooBigReason(maxBytes);
@@ -223,7 +255,22 @@ async function processZip(deps: PollDeps, drive: DriveClient, folders: InboxFold
   if (deps.timeLeftMs && deps.timeLeftMs() <= zipTimeNeededMs(file.size ?? maxBytes)) return "no_time";
   const bytes = await drive.download(file.id, maxBytes);
   if (!sameContent(bytes, file)) throw new Error("The downloaded export did not match Drive's checksum; it will be tried again.");
-  const result = await importExport(db, deps.photoStore, bytes, { source: file.id, exportedAt: file.createdTime, now });
+  // Recorded as cut off until the import ends, either way: only a pass killed mid-import leaves it (see MAX_CUT_OFFS).
+  // Under the downloaded bytes' sha256, as the import's own rows are, so a hash Drive adds later still matches it.
+  const [attempt] = await db
+    .insert(checkinImports)
+    .values({ source: file.id, zipSha256: createHash("sha256").update(bytes).digest("hex"), status: "failed", startedAt: now, finishedAt: now, error: CUT_OFF })
+    .returning({ id: checkinImports.id });
+  let result: Awaited<ReturnType<typeof importExport>>;
+  try {
+    result = await importExport(db, deps.photoStore, bytes, { source: file.id, exportedAt: file.createdTime, now });
+  } finally {
+    // A failed removal must not replace the import's own result or error; the record left then counts as one cut-off.
+    await db
+      .delete(checkinImports)
+      .where(eq(checkinImports.id, attempt.id))
+      .catch((e: unknown) => console.error("check-in import: could not remove the cut-off record", e instanceof Error ? e.name : typeof e));
+  }
   if (result.status !== "imported") return { imported: false, reason: reasonOf(result.status, result.error ?? null) };
   // Drive has no conditional move: if the file changed since the download, leave it for the next pass.
   const current = await drive.file(file.id);
@@ -319,7 +366,11 @@ export async function pollInbox(deps: PollDeps): Promise<InboxStatus | null> {
       return finish("error", `Could not read the Check-in inbox: ${message(e)}`);
     }
 
-    const zips = files.filter(isZip).sort((a, b) => a.createdTime.getTime() - b.createdTime.getTime() || a.id.localeCompare(b.id));
+    let zips = files.filter(isZip).sort((a, b) => a.createdTime.getTime() - b.createdTime.getTime() || a.id.localeCompare(b.id));
+    // A zip whose last import was cut off may be cut off again, so the others go first. Only an order: if the
+    // database cannot say, the zips go oldest first and each one's own check below meets the same error.
+    const cutOff = await cutOffZips(db, zips).catch(() => new Set<string>());
+    zips = [...zips.filter((z) => !cutOff.has(z.id)), ...zips.filter((z) => cutOff.has(z.id))];
     status.otherFiles = files.filter((f) => f.mimeType !== "application/vnd.google-apps.folder" && !isZip(f)).length;
     status.waiting = zips.length;
     // Waits after a thrown error (download, checksum, move): only for files still in the inbox.

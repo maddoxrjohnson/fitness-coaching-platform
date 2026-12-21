@@ -1,11 +1,12 @@
 /**
- * The intake form, version 1: the questions from the coach's "Coaching Inquiry" Google Form, in its order, plus the
- * weekly check-in day (first, so nobody misses it) and lagging muscle groups. Name and email come from checkout. A
- * changed question set becomes version 2 (a new order alone does not); each intake keeps the version it was answered
- * under, so old answers still read against their questions.
+ * The intake form. Version 1: the questions from the coach's "Coaching Inquiry" Google Form, in its order, plus the
+ * weekly check-in day (first, so nobody misses it) and lagging muscle groups. Version 2 adds the date of birth. Name and
+ * email come from checkout. A changed question set becomes a new version (a new order alone does not); each intake
+ * keeps the version it was answered under, so old answers still read against their questions. A new version is a new
+ * list placed in FORMS and INTAKE_FORM_VERSION moved to it; everything that asks the current form reads QUESTIONS.
  */
 
-export const INTAKE_FORM_VERSION = 1;
+export const INTAKE_FORM_VERSION = 2;
 
 /** Long answers are capped here, short ones at SHORT_MAX. */
 export const LONG_MAX = 2000;
@@ -20,7 +21,12 @@ export type Question =
   /** One of `options` (radio buttons). */
   | (Base & { kind: "choice"; options: Option[] })
   /** Any of `options` (checkboxes). */
-  | (Base & { kind: "multi"; options: Option[] });
+  | (Base & { kind: "multi"; options: Option[] })
+  /**
+   * A calendar date, picked in three menus (month, day, year) sent as the fields datePartNames gives, and stored as an
+   * ISO date (YYYY-MM-DD). The year menu runs from this year back MAX_AGE_YEARS.
+   */
+  | (Base & { kind: "date" });
 
 /** Monday first, as people read a week; the values are 0 = Sunday ... 6 = Saturday, as in checkin_schedules. */
 export const WEEKDAYS: Option[] = [
@@ -38,6 +44,21 @@ const numbers = (from: number, to: number): Option[] =>
 
 /** The id of the check-in day question, whose answer also seeds the check-in schedule. */
 export const CHECKIN_DAY = "checkinDay";
+
+/** The id of the date of birth question, whose answer can fill in an empty date of birth in the client's plan. */
+export const BIRTH_DATE = "birthDate";
+
+/** How far back the year menu of a date question goes. */
+export const MAX_AGE_YEARS = 100;
+
+export const DATE_PARTS = ["month", "day", "year"] as const;
+export type DatePart = (typeof DATE_PARTS)[number];
+
+/** The form field names of a date question's three menus, by part. */
+export const datePartNames = (id: string): Record<DatePart, string> => ({ month: `${id}-month`, day: `${id}-day`, year: `${id}-year` });
+
+/** The form field names a question's answer is sent under: a date question's three menus, any other question's id. */
+export const fieldNames = (q: Question): string[] => (q.kind === "date" ? Object.values(datePartNames(q.id)) : [q.id]);
 
 export const QUESTIONS_V1: readonly Question[] = [
   { id: CHECKIN_DAY, kind: "choice", label: "Preferred weekly check-in day", options: WEEKDAYS, required: true },
@@ -81,7 +102,17 @@ export const QUESTIONS_V1: readonly Question[] = [
   { id: "questions", kind: "long", label: "Any questions about the process?", required: false },
 ];
 
+/** Version 2: version 1 with the date of birth, just before the height. */
+export const QUESTIONS_V2: readonly Question[] = QUESTIONS_V1.flatMap((q) =>
+  q.id === "height" ? [{ id: BIRTH_DATE, kind: "date", label: "Date of birth", required: true } as const, q] : [q],
+);
+
+const FORMS: Record<number, readonly Question[]> = { 1: QUESTIONS_V1, 2: QUESTIONS_V2 };
+
 /** The questions for a form version, or null for a version this code does not know. */
 export function questionsFor(version: number): readonly Question[] | null {
-  return version === 1 ? QUESTIONS_V1 : null;
+  return Object.hasOwn(FORMS, version) ? FORMS[version] : null;
 }
+
+/** The form asked now, version INTAKE_FORM_VERSION. */
+export const QUESTIONS: readonly Question[] = FORMS[INTAKE_FORM_VERSION];

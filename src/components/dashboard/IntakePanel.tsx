@@ -1,6 +1,7 @@
 import { COACH_TIMEZONE } from "@/lib/demo";
 import type { IntakePanel as Panel } from "@/lib/intake/panel";
 import IntakeActions from "./IntakeActions";
+import Under18Badge from "./Under18Badge";
 
 const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
@@ -24,7 +25,10 @@ export default function IntakePanel({ clientId, panel }: { clientId: string; pan
             {intake.answers.map((a) => (
               <div key={a.id}>
                 <dt className="dash-muted text-[13px]">{a.label}</dt>
-                <dd className={a.answer === null ? "dash-muted m-0" : "m-0 whitespace-pre-wrap break-words"}>{a.answer ?? "Not answered"}</dd>
+                <dd className={a.answer === null ? "dash-muted m-0" : "m-0 whitespace-pre-wrap break-words"}>
+                {a.answer ?? "Not answered"}
+                {a.under18 ? <Under18Badge /> : null}
+              </dd>
               </div>
             ))}
           </dl>

@@ -1874,6 +1874,15 @@ select.apply-input {
   background-size: 7px 7px;
   background-repeat: no-repeat;
 }
+/* The intake's date of birth menus: tighter, with the chevron moved in, so month, day and year fit in one row in the
+   224 px a 320 px phone leaves ("Month", the widest text, is 48 px). */
+select.apply-input.date-menu {
+  padding-left: 8px;
+  padding-right: 22px;
+  background-position:
+    right 14px center,
+    right 8px center;
+}
 .apply-err {
   color: var(--color-error);
   font-size: var(--text-body-sm);

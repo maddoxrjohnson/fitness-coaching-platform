@@ -90,6 +90,18 @@ const EDITED = "<This message was edited>";
 const IOS_ATTACHED = "<attached: ";
 const SPACE = /\s/;
 
+/*
+ * Limits on what one export may hold. Every line shaped like a header starts a message, and WhatsApp writes the lines
+ * of a message as typed, so a client can forge any number of messages, senders and attachment lines; these keep a
+ * crafted export from running the import pass past its time limit. A real export is far inside them: WhatsApp exports
+ * at most 40,000 messages (10,000 with media), and one client's chat has the client, the coach and Android's
+ * sender-less system lines. Past one, the export fails as a whole with a reason the coach sees.
+ */
+export const MAX_MESSAGES = 100_000;
+export const MAX_SENDERS = 1_000;
+/** Attachment lines of any kind; a WhatsApp export with media holds at most 10,000 messages. */
+export const MAX_ATTACHMENTS = 10_000;
+
 const KIND_BY_EXT: Record<string, AttachmentKind> = {
   jpg: "photo",
   jpeg: "photo",
@@ -254,6 +266,9 @@ export function parseExport(raw: string, options: ParseOptions): ParsedExport {
         format ??= IOS_HEADER.test(line) ? "ios" : "android";
         shape ??= headerShape(m);
         if (!readHeader(m, otherOrder)) allFitOtherOrder = false;
+        if (drafts.length >= MAX_MESSAGES) {
+          throw new ExportParseError(`The export has more than ${MAX_MESSAGES.toLocaleString("en-US")} messages, more than a WhatsApp chat export holds`);
+        }
         drafts.push({ line: lineNo, header, lines: [] });
         return;
       }
@@ -279,12 +294,22 @@ export function parseExport(raw: string, options: ParseOptions): ParsedExport {
   );
   const messages: ExportMessage[] = [];
   const seen = new Map<string, number>();
-  const senders: string[] = [];
+  // A Set keeps insertion order, so it lists senders in order of first appearance.
+  const senders = new Set<string>();
+  let attachments = 0;
   drafts.forEach((d, i) => {
     const { sender, body } = splitSender(d.header.rest, fmt);
     const content = readContent([body, ...d.lines].join("\n"), fmt);
     const { at, flag } = instants[i];
-    if (sender !== null && !senders.includes(sender)) senders.push(sender);
+    if (sender !== null && !senders.has(sender)) {
+      if (senders.size >= MAX_SENDERS) {
+        throw new ExportParseError(`The export has more than ${MAX_SENDERS.toLocaleString("en-US")} senders, so it is not one client's chat`);
+      }
+      senders.add(sender);
+    }
+    if (content.attachment && ++attachments > MAX_ATTACHMENTS) {
+      throw new ExportParseError(`The export has more than ${MAX_ATTACHMENTS.toLocaleString("en-US")} attachments, more than a WhatsApp chat export holds`);
+    }
 
     const key = messageKey({ sender, at, ...content }, fmt);
     const n = seen.get(key) ?? 0;
@@ -302,7 +327,7 @@ export function parseExport(raw: string, options: ParseOptions): ParsedExport {
   return {
     format: fmt,
     messages,
-    senders,
+    senders: [...senders],
     doubtfulLines,
     lastMessageAt: messages.reduce<Date | null>((a, m) => (a && a >= m.at ? a : m.at), null),
   };
@@ -367,10 +392,15 @@ export function alignToStored(parsed: ParsedExport, stored: ReadonlyMap<string, 
       taken.add(own.fps[i]);
     }
   });
+  // Same-key messages clash in count order and every count below the last one handed out is taken, so each key's search
+  // goes on from there: many same-key clashes stay linear.
+  const lastGiven = new Map<string, number>();
   for (const i of clashing) {
-    let n = own.counts[i] + 1;
-    while (taken.has(fingerprintOf(own.keys[i], n))) n++;
-    chosen[i] = { fingerprint: fingerprintOf(own.keys[i], n), delta: 0 };
+    const key = own.keys[i];
+    let n = Math.max(own.counts[i] + 1, (lastGiven.get(key) ?? -1) + 1);
+    while (taken.has(fingerprintOf(key, n))) n++;
+    lastGiven.set(key, n);
+    chosen[i] = { fingerprint: fingerprintOf(key, n), delta: 0 };
     taken.add(chosen[i]!.fingerprint);
   }
 
