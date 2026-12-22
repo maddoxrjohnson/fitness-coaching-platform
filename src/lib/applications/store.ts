@@ -1,11 +1,11 @@
-import { asc, count, desc, eq, inArray, sql } from "drizzle-orm";
+import { asc, count, desc, eq, inArray, max } from "drizzle-orm";
 import { applications, auditLog, clients, payments } from "../../db/schema";
 import type { Db } from "../../db/types";
 import { currentPayments } from "../billing/summary";
 import { type ApplicationInput, MAX_COACH_NOTE } from "./validate";
 
-export type ApplicationStatus = (typeof applications.$inferSelect)["status"];
-export type ClientStage = (typeof clients.$inferSelect)["status"];
+type ApplicationStatus = (typeof applications.$inferSelect)["status"];
+type ClientStage = (typeof clients.$inferSelect)["status"];
 
 export type ApplicationRow = ApplicationInput & {
   id: string;
@@ -29,7 +29,7 @@ export type PipelineClient = {
   plan: "monthly" | "upfront" | null;
 };
 
-export type Pipeline = {
+type Pipeline = {
   /** New applications (oldest waiting first), then reviewed ones (newest first). */
   applied: ApplicationRow[];
   /** Declined and archived applications, newest first. */
@@ -37,8 +37,8 @@ export type Pipeline = {
   /** Every client, by name. Clients at "applied" (the column default) are shown with the applications. */
   clients: PipelineClient[];
   /**
-   * The latest recorded-at among the sign-up payments (those a checkout recorded) behind the shown plans, or null when
-   * there are none. Opening the page marks payments seen up to this, which clears the "new payments" notice.
+   * The latest recorded-at among all sign-up payments (those a checkout recorded), or null when there are none. Opening
+   * the page marks payments seen up to this, which clears the "new payments" notice.
    */
   paymentsRecordedUpTo: Date | null;
 };
@@ -65,18 +65,8 @@ export async function listPipeline(db: Db, now: Date): Promise<Pipeline> {
     .from(clients)
     .orderBy(asc(clients.displayName));
   const plans = await currentPayments(db, rows, now);
-  // The latest recorded-at over each client's sign-up payments (those a checkout recorded; renewals are not counted as
-  // new payments, so they never move the seen mark).
-  const latest = await db
-    .selectDistinctOn([payments.clientId], {
-      clientId: payments.clientId,
-      recordedUpTo: sql<Date | null>`max(${payments.recordedAt}) filter (where ${payments.source} = 'checkout') over (partition by ${payments.clientId})`.mapWith(
-        payments.recordedAt,
-      ),
-    })
-    .from(payments)
-    .orderBy(payments.clientId, desc(payments.paidAt), desc(payments.recordedAt));
-  const paymentsRecordedUpTo = latest.reduce<Date | null>((max, p) => (!p.recordedUpTo || (max && max >= p.recordedUpTo) ? max : p.recordedUpTo), null);
+  // Renewals are not counted as new payments, so they never move the seen mark.
+  const [signUps] = await db.select({ recordedUpTo: max(payments.recordedAt) }).from(payments).where(eq(payments.source, "checkout"));
   return {
     applied: [...fresh, ...seen],
     closedApplications,
@@ -88,7 +78,7 @@ export async function listPipeline(db: Db, now: Date): Promise<Pipeline> {
       paidThrough: c.paidThrough,
       plan: plans.get(c.id)?.kind ?? null,
     })),
-    paymentsRecordedUpTo,
+    paymentsRecordedUpTo: signUps.recordedUpTo,
   };
 }
 
@@ -98,7 +88,7 @@ export async function listClientApplications(db: Db, clientId: string): Promise<
 }
 
 /** Statuses the coach sets by hand. "converted" is set only by convert or link. */
-export type ManualStatus = "reviewed" | "declined" | "archived";
+type ManualStatus = "reviewed" | "declined" | "archived";
 
 /**
  * Sets an application's status and audits the change. A converted application is never changed here; reviewed is

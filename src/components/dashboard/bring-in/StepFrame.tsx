@@ -5,7 +5,7 @@ import StatusBadge from "../StatusBadge";
 export type StepStatus = { kind: "locked"; first: string } | { kind: "ready" } | { kind: "done"; at: string | null } | { kind: "note"; text: string };
 
 /** The status line under a step's heading: "Done" and its date, or what to do first. */
-export function StatusLine({ status }: { status: StepStatus }) {
+function StatusLine({ status }: { status: StepStatus }) {
   if (status.kind === "done") {
     return (
       <p className="m-0 flex flex-wrap items-center gap-2 text-[13px]">

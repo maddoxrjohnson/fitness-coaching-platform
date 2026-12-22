@@ -3,9 +3,9 @@ import type { SeasoningSet } from "../foodbank/seasoning";
 import { type Food, buildFoodBank } from "../nutrition/calc";
 import { validatePlan } from "../plan/validate";
 import { DIETS, type DietKey, type Plan, emptyPlan } from "../plan/types";
+import { cellIndex } from "./a1";
 import { TARGET_ROW, planToCoachingCells } from "./coaching-cells";
 import { DAY_TAB, VEG_PLACEHOLDER, mealFirstRow, planToDayTabCells } from "./day-tab-cells";
-import { cellIndex } from "./sheet-write";
 import { type Grid, compareWithSheet, dayTabLabels, expectedDayTabValues, layoutProblems, planFromSheet, planTabLabels, saveRefusals, valueAt } from "./sheet-plan-read";
 
 const food = (name: string, o: Partial<Food> = {}): Food => ({

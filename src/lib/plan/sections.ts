@@ -1,4 +1,4 @@
-import { flattenValues, getAt, sameValue } from "./form";
+import { type Values, flattenValues, isEdited } from "./form";
 import type { PlanMode } from "./types";
 
 /** The plan editor's collapsible sections, in on-screen order. */
@@ -42,12 +42,12 @@ export function sectionOf(path: string): SectionId | null {
 }
 
 /** The sections holding a value that differs from the saved one, compared as the per-field edited mark does. */
-export function editedSections(saved: Record<string, unknown>, values: Record<string, unknown>): Set<SectionId> {
+export function editedSections(saved: Values, values: Values): Set<SectionId> {
   const paths = new Set([...flattenValues(values), ...flattenValues(saved)].map(([path]) => path));
   const out = new Set<SectionId>();
   for (const path of paths) {
     const id = sectionOf(path);
-    if (id && !out.has(id) && !sameValue(getAt(saved, path), getAt(values, path))) out.add(id);
+    if (id && !out.has(id) && isEdited(saved, values, path)) out.add(id);
   }
   return out;
 }

@@ -1,6 +1,6 @@
 import { EXERCISE_FIELDS, MAX_EXERCISES, WEEKDAYS, type Plan, type Training, type Weekday, blankTraining } from "../plan/types";
-import { type SheetReadCell, type SheetReadResponse, formattedInPart, gridFromA1, linkBehindText, typedCellValue } from "./sheet-read";
-import { cellIndex, quoted } from "./sheet-write";
+import { cellIndex, quoted } from "./a1";
+import { type PartSaveInput, type SheetCellDiffs, type SheetReadResponse, type SheetTabRead, cellDiffs, cellOf, gridFromA1, partSaveRefusals, plainCellValue, shownText } from "./sheet-read";
 import { TRAINING_CELL_ADDRESSES, TRAINING_TAB, TRAINING_TOP_CELLS, exerciseCell, planToTrainingTab, sessionCell, trainingRowsToShow } from "./training-cells";
 
 /**
@@ -17,23 +17,15 @@ const READ_ROWS = 102;
 export const TRAINING_READ_FIELDS =
   "sheets(properties(title),data(startRow,startColumn,rowMetadata(hiddenByUser),rowData(values(userEnteredValue,effectiveValue,formattedValue,effectiveFormat(numberFormat(type)),userEnteredFormat(textFormat(link)),hyperlink,textFormatRuns(startIndex,format),chipRuns))))";
 
-export type TrainingReadCell = SheetReadCell;
-export type TrainingReadResponse = SheetReadResponse;
-
-/** The tab as read: `rows[r][c]` from A1 (rows and cells past the last typed one are left out), and each row's hidden flag. */
-export type TrainingTabRead = { rows: readonly (readonly TrainingReadCell[])[]; hidden: readonly boolean[] };
+/** The tab as read, and each row's hidden flag. */
+export type TrainingTabRead = SheetTabRead & { hidden: readonly boolean[] };
 
 /** Picks the Training Plan grid out of the response. Throws when the read does not hold the tab from A1, or says nothing about its rows. */
-export function trainingTabFromResponse(body: TrainingReadResponse): TrainingTabRead {
+export function trainingTabFromResponse(body: SheetReadResponse): TrainingTabRead {
   const data = gridFromA1(body, TRAINING_TAB);
   if ((data.rowMetadata ?? []).length < READ_ROWS) throw new Error(`the read did not say which ${TRAINING_TAB} rows are hidden`);
   return { rows: (data.rowData ?? []).map((r) => r.values ?? []), hidden: (data.rowMetadata ?? []).map((m) => m.hiddenByUser === true) };
 }
-
-const cellAt = (tab: TrainingTabRead, a1: string): TrainingReadCell => {
-  const { row, column } = cellIndex(a1);
-  return tab.rows[row]?.[column] ?? {};
-};
 
 const DAY_NAME: Record<Weekday, string> = { mon: "MONDAY", tue: "TUESDAY", wed: "WEDNESDAY", thu: "THURSDAY", fri: "FRIDAY", sat: "SATURDAY", sun: "SUNDAY" };
 const HEADINGS = ["Exercise", "Warmup Sets", "Working Sets", "Rep Range", "RIR", "Notes"];
@@ -48,7 +40,7 @@ const column = (index: number) => String.fromCharCode(65 + index);
  * blocks are where the reader expects them.
  */
 export function trainingLayoutProblems(tab: TrainingTabRead): string[] {
-  const shown = (a1: string) => cellAt(tab, a1).effectiveValue?.stringValue ?? "";
+  const shown = (a1: string) => shownText(tab, a1);
   const problems: string[] = [];
   for (const [a1, label] of Object.entries(TOP_LABELS)) if (shown(a1).trim() !== label) problems.push(`${TRAINING_TAB}!${a1}`);
   WEEKDAYS.forEach((day, d) => {
@@ -61,7 +53,7 @@ export function trainingLayoutProblems(tab: TrainingTabRead): string[] {
   return problems;
 }
 
-export type TrainingRead = {
+type TrainingRead = {
   /** The programme as typed on the sheet, `managed` on. Not validated: the caller runs it through `validatePlan`. */
   training: Training;
   /** Programme cells the reader cannot take, with why. Any of these means the programme must not be saved. */
@@ -77,19 +69,9 @@ export function trainingFromSheet(tab: TrainingTabRead): TrainingRead {
   const problems: string[] = [];
   const sheet: Record<string, string | number> = {};
   const read = (a1: string): string => {
-    const cell = cellAt(tab, a1);
-    const at = `${TRAINING_TAB}!${a1}`;
-    const got = typedCellValue(cell, at);
-    sheet[a1] = "";
+    const got = plainCellValue(cellOf(tab, a1), `${TRAINING_TAB}!${a1}`);
     if ("problem" in got) problems.push(got.problem);
-    // A chip keeps only its title or a placeholder as typed text, so it could compare as equal and still be lost.
-    else if (cell.chipRuns?.length) problems.push(`${at} holds a smart chip (a link or person shown as a chip); type the address itself on the sheet`);
-    // The app writes plain text, so a link hidden behind other text would be lost; a typed address Sheets linked to itself,
-    // alone or in a sentence (a form video in a note), is fine.
-    else if (linkBehindText(cell, String(got.value))) problems.push(`${at} holds a link behind other text; type the address itself on the sheet`);
-    // The app writes plain text, so bold, a colour or the like on part of it would be lost.
-    else if (formattedInPart(cell)) problems.push(`${at} holds text formatted in part (bold, colour and the like); Update sheet would drop that formatting, so retype the text on the sheet (Clear formatting would also wipe the cell's own font and wrap)`);
-    else sheet[a1] = got.value;
+    sheet[a1] = "problem" in got ? "" : got.value;
     return String(sheet[a1]);
   };
 
@@ -119,28 +101,13 @@ export function trainingPathCell(path: string): string | null {
   return field && Number(m[3]) < MAX_EXERCISES ? exerciseCell(day, Number(m[3]), field) : null;
 }
 
-export type TrainingCellDiffs = {
-  /** Cells where Update sheet would put something else than the sheet holds now. */
-  differ: string[];
-  /** Cells that would read the same but be stored another way: a number held as text or text as a number, or spaces around the text dropped. */
-  sameText: string[];
-};
-
 /**
  * Compares the 388 cells the app would write for `plan` (whose training must be managed) with what the sheet holds
  * as typed, so saving the read programme cannot change what the client sees at the next Update sheet.
  */
-export function trainingCellDiffs(plan: Plan, sheet: Record<string, string | number>): TrainingCellDiffs {
+export function trainingCellDiffs(plan: Plan, sheet: Record<string, string | number>): SheetCellDiffs {
   const app = planToTrainingTab(plan)[TRAINING_TAB] ?? {};
-  const differ: string[] = [];
-  const sameText: string[] = [];
-  for (const a1 of TRAINING_CELL_ADDRESSES) {
-    const would = app[a1];
-    const holds = sheet[a1] ?? "";
-    if (would === holds) continue;
-    (would !== undefined && String(holds).trim() === String(would) ? sameText : differ).push(`${TRAINING_TAB}!${a1}`);
-  }
-  return { differ, sameText };
+  return cellDiffs([...TRAINING_CELL_ADDRESSES].map((a1) => ({ at: `${TRAINING_TAB}!${a1}`, would: app[a1], holds: sheet[a1] ?? "" })));
 }
 
 /** The Training Plan blocks a managed `plan` shows that are hidden on the sheet now, as "rows 80-91": Update sheet will show them. */
@@ -150,17 +117,6 @@ export function hiddenBlocksToShow(plan: Plan, tab: TrainingTabRead): string[] {
     .map(({ first, last }) => `rows ${first}-${last}`);
 }
 
-/**
- * Why a read programme must not be saved; empty means it may be. `otherChanges` is the number of plan fields outside
- * training that saving would change (it must be none: the reader only adds the programme).
- */
-export function trainingSaveRefusals(input: { read: TrainingRead; hasPlan: boolean; alreadyManaged: boolean; valid: boolean; diffs: TrainingCellDiffs; otherChanges: number }): string[] {
-  const refusals: string[] = [];
-  if (!input.hasPlan) refusals.push("the client has no saved plan to add the programme to");
-  if (input.alreadyManaged) refusals.push("the app already manages this client's programme (edit it in the plan editor)");
-  if (input.read.problems.length) refusals.push(`${input.read.problems.length} programme cell(s) could not be read`);
-  if (!input.valid) refusals.push("the plan with the programme does not validate");
-  if (input.diffs.differ.length) refusals.push(`${input.diffs.differ.length} programme cell(s) would change at the next Update sheet`);
-  if (input.otherChanges) refusals.push(`${input.otherChanges} plan field(s) outside training would change`);
-  return refusals;
-}
+/** Why a read programme must not be saved; empty means it may be. */
+export const trainingSaveRefusals = (input: PartSaveInput): string[] =>
+  partSaveRefusals(input, { name: "programme", pronoun: "it", cells: "programme", problems: "programme cell(s) could not be read", outside: "training" });

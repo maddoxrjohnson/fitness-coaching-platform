@@ -19,7 +19,7 @@ export type Held = "desk" | "phone";
 export type MethodValues = { rows: Quad[]; totals: Quad; after: Quad };
 
 /** In ms: a row starts every `stagger`, counts over `row`; the strip moves over `totals`. */
-export type MethodTiming = { stagger: number; row: number; totals: number };
+type MethodTiming = { stagger: number; row: number; totals: number };
 
 /** Everything the method's motion does to the page, so the logic below runs (and is tested) without a DOM. */
 export interface MethodPort {
@@ -56,8 +56,8 @@ export interface MethodPort {
 
 /**
  * The held method, the meal count and the totals strip (brand guide, "The held method"). The layout itself is CSS;
- * `apply` picks the behaviour that goes with it (call it again whenever the media queries change), `scroll` is the held scroll listener, `stop` settles everything
- * to the final numbers. A count zeroes its numbers only if its slip is still below the screen, and runs at most once:
+ * `apply` picks the behaviour that goes with it (call it again whenever the media queries change), `scroll` is the held
+ * scroll listener, `stop` settles everything to the final numbers. A count zeroes its numbers only if its slip is still below the screen, and runs at most once:
  * held, the first time Nutrition is the state; stacked, when the Nutrition step's own slip comes into view.
  */
 export function methodMotion(port: MethodPort, values: MethodValues, timing: MethodTiming) {

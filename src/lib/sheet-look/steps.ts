@@ -11,18 +11,18 @@ import { randomUUID } from "node:crypto";
 import { asc, eq, isNotNull } from "drizzle-orm";
 import { clients } from "../../db/schema";
 import type { Db } from "../../db/types";
-import { isUuid } from "../checkins/checkin-view";
+import { isUuid } from "../../db/uuid";
 import { localDate } from "../checkins/schedule";
-import { DASHBOARD_READ_FIELDS, DASHBOARD_READ_RANGE, type DashboardReadResponse, dashboardFromSheet, dashboardLayoutProblems, dashboardTabFromResponse } from "../sheets/dashboard-read";
-import { DAY_NOTES_READ_FIELDS, DAY_NOTES_READ_RANGES, type DayNotesReadResponse, dayNotesFromSheet, dayNotesLayoutProblems, dayNotesTabsFromResponse } from "../sheets/day-notes-read";
+import { plural } from "../plural";
 import { isTimeout, trialCopyFolder } from "../sheets/convert-apply";
-import { copyFile, sharingProblems } from "../sheets/draft";
+import { copyFile } from "../sheets/draft";
 import type { GoogleApi } from "../sheets/google-api-type";
 import { GoogleTokenExpired, type GoogleSettings, googleFiles, printableError } from "../sheets/google-api";
-import { RestyleBatchError, type RestylePlan, type RestyleReport, type RestyleResult, restyleSheet } from "../sheets/restyle";
-import { STANDARD_TEXTS_READ_FIELDS, STANDARD_TEXTS_READ_RANGES, type StandardTextsReadResponse, standardTextsFromSheet, standardTextsLayoutProblems, standardTextsTabsFromResponse } from "../sheets/standard-texts-read";
-import { SUPPLEMENTS_READ_FIELDS, SUPPLEMENTS_READ_RANGE, type SupplementsReadResponse, supplementsFromSheet, supplementsLayoutProblems, supplementsTabFromResponse } from "../sheets/supplements-read";
-import { TRAINING_READ_FIELDS, TRAINING_READ_RANGE, type TrainingReadResponse, trainingFromSheet, trainingLayoutProblems, trainingTabFromResponse } from "../sheets/training-read";
+import { RestyleBatchError, type RestyleResult, restyleSheet } from "../sheets/restyle";
+import { PART_READS, type PartRead } from "../sheets/part-reads";
+import type { RestylePlan, RestyleReport } from "../sheets/restyle-plan";
+import { sharingProblems } from "../sheets/sheet-check";
+import type { SheetReadResponse } from "../sheets/sheet-read";
 import { oneSheetWritePerClient } from "../sheets/update-sheet";
 
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
@@ -49,7 +49,7 @@ export async function sheetLookRows(db: Db): Promise<SheetLookRow[]> {
 export const isRowKey = (key: string) => FILE_ROWS.some((r) => r.key === key) || (key.startsWith("client:") && isUuid(key.slice("client:".length)));
 
 /** The file a row stands for, looked up from its key; a client row carries the client's id and time zone. */
-export type SheetLookTarget = { ok: true; fileId: string; label: string; client: { id: string; timezone: string } | null } | { ok: false; message: string };
+type SheetLookTarget = { ok: true; fileId: string; label: string; client: { id: string; timezone: string } | null } | { ok: false; message: string };
 
 export async function sheetLookTarget(db: Db, key: string): Promise<SheetLookTarget> {
   const fileRow = FILE_ROWS.find((r) => r.key === key);
@@ -75,10 +75,10 @@ const planShown = (plan: RestylePlan): SheetLookPlan => ({ report: plan.report, 
  * run after it (`error`); `not compared`: the read never ran before the restyle (its layout already differs from the
  * template, or the file could not be read), so the restyle's effect on it is unknown (`note` says why).
  */
-export type SheetLookRead = { part: string; status: "passes" | "no new problems" | "fails" | "not compared"; before: string[]; after: string[]; added: string[]; error?: string; note?: string };
+type SheetLookRead = { part: string; status: "passes" | "no new problems" | "fails" | "not compared"; before: string[]; after: string[]; added: string[]; error?: string; note?: string };
 
 /** The trial copy left for the coach to open and trash; `private` false means it may be shared and should go now. */
-export type SheetLookCopy = { name: string; url: string; private: boolean };
+type SheetLookCopy = { name: string; url: string; private: boolean };
 
 /** One press's outcome. `ok`: a Check with nothing unmapped, a copy whose restyle and reads passed, a Restyle that took. */
 export type SheetLookOutcome = {
@@ -94,7 +94,6 @@ export type SheetLookOutcome = {
   copy?: SheetLookCopy;
 };
 
-const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 /** A plan stopped by what the mapping does not cover; `outcome` says what that left ("nothing would change"). */
 const unmappedText = (n: number, outcome: string) => `Stopped: ${plural(n, "thing")} outside the mapping, so ${outcome}.`;
 const cellsChanged = (plan: RestylePlan) => plan.report.tabs.reduce((n, t) => n + t.cellsChanged, 0);
@@ -183,55 +182,21 @@ export async function lookRestyle(connect: () => Promise<GoogleApi>, target: Ext
   return oneSheetWritePerClient(target.client.id, { ok: false, message: "A sheet write for this client is already running." }, run);
 }
 
-const rangesQuery = (ranges: readonly string[], fields: string) => `${ranges.map((range) => `ranges=${encodeURIComponent(range)}`).join("&")}&fields=${encodeURIComponent(fields)}`;
-
 /** A read's answer: where the layout differs from the template, else (layout matching) what the read cannot take. */
 type ReadProblems = { layout: string[]; problems: string[] };
-const readOf = (layout: string[], read: () => { problems: string[] }): ReadProblems => (layout.length ? { layout, problems: [] } : { layout, problems: read().problems });
 
-/** The app's reads of a client's sheet (the Bring in sheet parts' reads), each as its problems. */
-const READS: { part: string; query: string; problems: (body: unknown, today: string) => ReadProblems }[] = [
-  {
-    part: "Dashboard details",
-    query: rangesQuery([DASHBOARD_READ_RANGE], DASHBOARD_READ_FIELDS),
-    problems: (body, today) => {
-      const tab = dashboardTabFromResponse(body as DashboardReadResponse);
-      return readOf(dashboardLayoutProblems(tab), () => dashboardFromSheet(tab, today));
-    },
+/** One of the app's part reads (the Bring in sheet parts' reads), for its problems alone. */
+const lookRead = <Tab, Read extends { problems: string[] }>({ name, query, load, layout, read }: PartRead<Tab, Read>) => ({
+  part: name,
+  query,
+  problems: (body: unknown, today: string): ReadProblems => {
+    const tab = load(body as SheetReadResponse);
+    const differs = layout(tab);
+    return { layout: differs, problems: differs.length ? [] : read(tab, today).problems };
   },
-  {
-    part: "day notes",
-    query: rangesQuery(DAY_NOTES_READ_RANGES, DAY_NOTES_READ_FIELDS),
-    problems: (body) => {
-      const tabs = dayNotesTabsFromResponse(body as DayNotesReadResponse);
-      return readOf(dayNotesLayoutProblems(tabs), () => dayNotesFromSheet(tabs));
-    },
-  },
-  {
-    part: "training",
-    query: rangesQuery([TRAINING_READ_RANGE], TRAINING_READ_FIELDS),
-    problems: (body) => {
-      const tab = trainingTabFromResponse(body as TrainingReadResponse);
-      return readOf(trainingLayoutProblems(tab), () => trainingFromSheet(tab));
-    },
-  },
-  {
-    part: "supplements",
-    query: rangesQuery([SUPPLEMENTS_READ_RANGE], SUPPLEMENTS_READ_FIELDS),
-    problems: (body) => {
-      const tab = supplementsTabFromResponse(body as SupplementsReadResponse);
-      return readOf(supplementsLayoutProblems(tab), () => supplementsFromSheet(tab));
-    },
-  },
-  {
-    part: "standard texts",
-    query: rangesQuery(STANDARD_TEXTS_READ_RANGES, STANDARD_TEXTS_READ_FIELDS),
-    problems: (body) => {
-      const tabs = standardTextsTabsFromResponse(body as StandardTextsReadResponse);
-      return readOf(standardTextsLayoutProblems(tabs), () => standardTextsFromSheet(tabs));
-    },
-  },
-];
+});
+/** In the order the page lists them. */
+const READS = [lookRead(PART_READS.dashboard), lookRead(PART_READS.dayNotes), lookRead(PART_READS.training), lookRead(PART_READS.supplements), lookRead(PART_READS.standardTexts)];
 
 type ReadRun = { part: string } & (ReadProblems | { error: string });
 

@@ -6,6 +6,7 @@ import { getBillingPanel } from "@/lib/billing/summary";
 import { isSheetConverted } from "@/lib/bring-in/state";
 import { getIntakePanel } from "@/lib/intake/panel";
 import { COACH_TIMEZONE, getNow, isDemo } from "@/lib/demo";
+import { needsYou } from "@/lib/dashboard/needs-you";
 import { countOnboarding, listClients } from "@/lib/dashboard/queries";
 import { filterClients } from "@/lib/dashboard/search";
 import { selectClient } from "@/lib/dashboard/selection";
@@ -46,7 +47,7 @@ export default async function Dashboard({
   const sheet = typeof sp.sheet === "string" && /^[A-Za-z0-9_-]{10,200}$/.test(sp.sheet) ? sp.sheet : null;
   const left = typeof sp.left === "string" && /^[1-9]\d{0,5}$/.test(sp.left) ? Number(sp.left) : 0;
 
-  const needs = all.filter((c) => c.status.needsAttention).length;
+  const needs = all.filter(needsYou).length;
   const day = new Intl.DateTimeFormat("en-US", {
     timeZone: COACH_TIMEZONE,
     weekday: "long",

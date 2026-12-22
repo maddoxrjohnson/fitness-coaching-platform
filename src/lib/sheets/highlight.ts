@@ -1,4 +1,5 @@
 import { DIETS, type DietKey, MAX_MEALS, type Plan, SLOTS } from "../plan/types";
+import { plural } from "../plural";
 import { DAY_TAB, mealFirstRow, slotRowShown } from "./day-tab-cells";
 import { type GridRange, rangeKey } from "./protection";
 import type { SheetsRequest } from "./sheet-write";
@@ -156,7 +157,7 @@ export function highlightProblems(
     }
     const want = rowRanges(read.sheetId, changed[day]).map(rangeKey).sort();
     const have = (mine[0].ranges ?? []).map(rangeKey).sort();
-    if (want.join() !== have.join()) problems.push(`tab "${tab}" highlights other cells than the ${changed[day].length} changed food row${changed[day].length === 1 ? "" : "s"}`);
+    if (want.join() !== have.join()) problems.push(`tab "${tab}" highlights other cells than the ${plural(changed[day].length, "changed food row")}`);
     else if (!isHighlightFill(mine[0].booleanRule?.format?.backgroundColor)) problems.push(`tab "${tab}" has its change highlight in the wrong colour`);
     else if (read.rules.at(-1) !== mine[0]) problems.push(`tab "${tab}" has its change highlight before other rules, not last`);
   }

@@ -55,6 +55,20 @@ describe("planInForce", () => {
     expect(planInForce(2, { versions: [version(1, 1)], imported: [] })).toMatchObject({ stepGoal: null, weeklyCardioMin: null, cardioSessions: null });
   });
 
+  it("leaves days whose day type has 0 calories out of the average, and has none when every day type is at 0", () => {
+    const partial = version(1, 1, (p) => {
+      p.targets.high = { ...p.targets.high, protein: 200, carbs: 300, fat: 60 };
+      p.rotation.mon.diet = "high";
+      p.rotation.thu.diet = "high";
+    });
+    const f = planInForce(1, { versions: [partial], imported: [] });
+    expect(f?.avgCals).toBeCloseTo(2540);
+    // The day list still shows the day type at 0, so it is plain what is missing.
+    expect(f?.days.low).toEqual({ cals: 0, days: 5 });
+    expect(planInForce(1, { versions: [version(1, 1)], imported: [] })?.avgCals).toBeNull();
+    expect(planInForce(1, { versions: [], imported: [imported(1, { lowCals: 0 })] })?.avgCals).toBeCloseTo(2600);
+  });
+
   it("fills the same shape from an imported row, cardio as sessions times minutes", () => {
     const f = planInForce(2, { versions: [], imported: [imported(1)] });
     expect(f).toMatchObject({ source: { kind: "imported" }, fromWeek: 1, stepGoal: 9000, weeklyCardioMin: 90, days: { refeed: { cals: null, days: null } } });

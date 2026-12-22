@@ -19,7 +19,7 @@ export type ClientTracker = {
  * Every saved plan version and imported change-log row for the client, oldest first; imported rows by start week, then
  * sheet row, so a later row given wins a tie. Versions apply from their stored app week (null counts as week 1).
  */
-export async function loadPlanSources(db: Db, clientId: string): Promise<PlanSources> {
+async function loadPlanSources(db: Db, clientId: string): Promise<PlanSources> {
   const versions = await db
     .select({ version: planVersions.version, data: planVersions.data, effectiveFromWeek: planVersions.effectiveFromWeek })
     .from(planVersions)

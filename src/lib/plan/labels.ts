@@ -1,8 +1,5 @@
-import { DEFAULT_DAY_NAMES, DIETS, SLOT_LABEL, WEEKDAYS, type DietKey, type Slot } from "./types";
+import { DEFAULT_DAY_NAMES, DIETS, SLOT_LABEL, WEEKDAYS, WEEKDAY_NAMES, type DietKey, type Slot, type Weekday } from "./types";
 
-const DAY_NAMES: Record<string, string> = {
-  mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday",
-};
 const TARGET_NAMES: Record<string, [string, string]> = {
   meals: ["meals", ""],
   protein: ["protein", " g"],
@@ -38,14 +35,16 @@ const EXERCISE_FIELD_NAMES: Record<string, string> = {
   notes: "notes",
 };
 
+const isWeekday = (s: string): s is Weekday => (WEEKDAYS as readonly string[]).includes(s);
+
 /** Plain-words name for a training path such as training.days.mon.exercises.2.repRange; null when it is not one. */
 function trainingLabel(parts: string[]): string | null {
   const [, b, day, d, index, field] = parts;
   if (parts.length === 2 && Object.hasOwn(TRAINING_TOP_NAMES, b)) return TRAINING_TOP_NAMES[b];
-  if (b !== "days" || !Object.hasOwn(DAY_NAMES, day)) return null;
-  if (parts.length === 4 && d === "session") return `${DAY_NAMES[day]} session name`;
+  if (b !== "days" || !isWeekday(day)) return null;
+  if (parts.length === 4 && d === "session") return `${WEEKDAY_NAMES[day]} session name`;
   if (parts.length === 6 && d === "exercises" && /^\d+$/.test(index) && Object.hasOwn(EXERCISE_FIELD_NAMES, field)) {
-    const row = `${DAY_NAMES[day]} exercise ${Number(index) + 1}`;
+    const row = `${WEEKDAY_NAMES[day]} exercise ${Number(index) + 1}`;
     return field === "name" ? row : `${row} ${EXERCISE_FIELD_NAMES[field]}`;
   }
   return null;
@@ -136,8 +135,7 @@ export function fieldLabel(path: string, names?: DayNames): string {
   }
   if (a === "intra") return b === "afterMeal" ? "Intra-workout after meal" : b === "salt" ? "Intra-workout added salt (tsp)" : "Intra-workout added no salt (tsp)";
   if (a === "targets" && TARGET_NAMES[c]) return `${dayName(b, names)} ${TARGET_NAMES[c][0]}`;
-  if (a === "rotation" && (WEEKDAYS as readonly string[]).includes(b))
-    return `${DAY_NAMES[b]} ${c === "diet" ? "day type" : "training"}`;
+  if (a === "rotation" && isWeekday(b)) return `${WEEKDAY_NAMES[b]} ${c === "diet" ? "day type" : "training"}`;
   if (a === "cardio" && CARDIO_NAMES[b]) return CARDIO_NAMES[b][0];
   if (a === "training") return trainingLabel(path.split(".")) ?? path;
   if (a === "supplements") return supplementsLabel(path.split(".")) ?? path;
@@ -147,17 +145,20 @@ export function fieldLabel(path: string, names?: DayNames): string {
   return path;
 }
 
+/** The parts of a plan with a switch (`managed`): their booleans are on or off, and their text is shown as typed. */
+const SWITCHED_PARTS = new Set(["training", "supplements", "dayNotes", "dashboard", "standardTexts"]);
+
 /** A field value with its unit where one is known, e.g. 165 g or Refeed day. */
 export function valueLabel(path: string, v: string | number | boolean | null, names?: DayNames): string {
   if (v === null || v === "") return "none";
   const [a, b, c, , e] = path.split(".");
-  if (typeof v === "boolean") return c === "intraOn" || a === "training" || a === "supplements" || a === "dayNotes" || a === "dashboard" || a === "standardTexts" ? (v ? "on" : "off") : v ? "shown" : "hidden";
+  if (typeof v === "boolean") return c === "intraOn" || SWITCHED_PARTS.has(a) ? (v ? "on" : "off") : v ? "shown" : "hidden";
   if (typeof v === "number") {
     // Meal amounts can be grams or a unit such as eggs, so no unit is added here.
     const unit = a === "targets" ? (TARGET_NAMES[c]?.[1] ?? "") : a === "cardio" ? (CARDIO_NAMES[b]?.[1] ?? "") : a === "dayNotes" ? " L" : a === "dashboard" && b === "prevStageWeight" ? " lbs" : "";
     return `${v.toLocaleString("en-US")}${unit}`;
   }
-  if ((a === "cardio" && b === "notes") || a === "training" || a === "supplements" || a === "dayNotes" || a === "dashboard" || a === "standardTexts") return v;
+  if ((a === "cardio" && b === "notes") || SWITCHED_PARTS.has(a)) return v;
   if (a === "rotation" && c === "diet") return dayName(v, names);
   if (a === "meals" && e === "food") return v;
   if (a === "days" || a === "mode") return a === "mode" ? (v === "meals" ? "Meal plan" : "Macros only") : v;

@@ -41,9 +41,9 @@ export const EXAMPLE_CHANGE = [
 ] as const;
 
 /** The example plan's training-day targets, the Nutrition slip's "Day targets" line; the calories follow from the grams (4, 4 and 9 kcal a gram). */
-export const EXAMPLE_TARGETS = { protein: 210, carbs: 300, fat: 70 } as const;
+const EXAMPLE_TARGETS = { protein: 210, carbs: 300, fat: 70 } as const;
 
-/** Whole numbers, as the plan editor shows meal totals (PlanForm's r0). */
+/** Whole numbers, as the plan editor shows meal totals and as the count prints them (fmt, components/site/motion.ts). */
 const r0 = (n: number) => Math.round(n).toLocaleString("en-US");
 
 export type ExampleTotals = { protein: string; carbs: string; fat: string; calories: string };

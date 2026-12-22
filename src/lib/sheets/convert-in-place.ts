@@ -1,13 +1,11 @@
-import { CLIENT_TABS, type ClientFileWrites, checkClientFileWrites, managedFormulasLeftOut } from "./client-file";
-import { dashboardCellsLeftOut } from "./dashboard-cells";
-import { dayNotesCellsLeftOut } from "./day-notes-cells";
-import { standardTextsCellsLeftOut } from "./standard-texts-cells";
-import { supplementCellsLeftOut } from "./supplement-cells";
-import { trainingCellsLeftOut } from "./training-cells";
+import { plural } from "../plural";
+import { type Rect, cellIndex, forEachCell, gridRangeRect, inRange, rectA1 } from "./a1";
+import { CLIENT_FILE_LOCALE, CLIENT_FILE_TIME_ZONE, CLIENT_TABS, COACHING_TAB, type ClientFileWrites, DAY_TAB_VALIDATION_CLEARS, FOOD_MENU_TAB, checkClientFileWrites, managedFormulasLeftOut, partsHalfWritten } from "./client-file";
 import { COACHING_LOG_FIRST_ROW, COACHING_LOG_WEEKS, coachingAssumedFormulas } from "./client-formulas";
 import { DAY_TAB } from "./day-tab-cells";
-import { CLIENT_FILE_LOCALE, CLIENT_FILE_TIME_ZONE, DAY_TAB_VALIDATION_CLEARS, inRange } from "./plan-tab-prep";
-import { COACHING_TAB, FOOD_MENU_TAB, cellIndex, templateFormulaMismatches } from "./sheet-write";
+import { dynamicRefs, formulaRefs, indirectNamesDeletedTab, isCoaching, isFoodMenu, maySpill, namesCoachingInText, readsCoaching, refsFoodMenu, sameTab, usesTableRef } from "./formula-refs";
+import type { GridRange } from "./protection";
+import { templateFormulaMismatches } from "./sheet-write";
 
 /**
  * Read-only check of what converting a hand-built client sheet in place would do, before any write exists. The
@@ -20,11 +18,8 @@ import { COACHING_TAB, FOOD_MENU_TAB, cellIndex, templateFormulaMismatches } fro
  * numbers in Coaching A18:A69, never any other cell value) and passes it in.
  */
 
-/** A block of cells, 1-based and inclusive; an open end (whole column or row) is Infinity. */
-export type Rect = { c1: number; r1: number; c2: number; r2: number };
-
 /** A conditional-format rule: where it applies and the formulas its condition uses. */
-export type ConditionalFormat = { ranges: Rect[]; formulas: string[] };
+type ConditionalFormat = { ranges: Rect[]; formulas: string[] };
 
 export type ConversionInput = {
   tabs: { title: string; sheetId: number; hidden: boolean; protectedRanges: { warningOnly: boolean }[] }[];
@@ -47,9 +42,9 @@ export type ConversionInput = {
 };
 
 /** A chart, pivot table or table and the range it reads (a table reads its own range). */
-export type DataSource = { kind: "chart" | "pivot table" | "table"; on: string; reads: { tab: string; rect: Rect } };
+type DataSource = { kind: "chart" | "pivot table" | "table"; on: string; reads: { tab: string; rect: Rect } };
 
-export type ConversionFindings = {
+type ConversionFindings = {
   blockers: string[];
   warnings: string[];
   summary: {
@@ -74,137 +69,9 @@ export type ConversionFindings = {
 /** Addresses listed per tab in a finding; the rest are counted. */
 const LIST_CAP = 10;
 
-const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
-const isCoaching = (tab: string) => same(tab, COACHING_TAB);
-const isFoodMenu = (tab: string) => same(tab, FOOD_MENU_TAB);
-
-const colNumber = (letters: string) => [...letters.toUpperCase()].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0);
-function colLetters(n: number): string {
-  let s = "";
-  for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
-  return s;
-}
-
-/** The A1 name of a zero-based column and row, e.g. (14, 13) is "O14". */
-export const a1 = (column: number, row: number) => `${colLetters(column + 1)}${row + 1}`;
-
-/** A block as A1 text ("A1", "B2:C9", "D:D", "3:3", "A2:A"). */
-export function rectA1({ c1, r1, c2, r2 }: Rect): string {
-  const col = (c: number) => (Number.isFinite(c) ? colLetters(c) : "");
-  const row = (r: number) => (Number.isFinite(r) ? String(r) : "");
-  if (c1 === 1 && r1 === 1 && !Number.isFinite(c2) && !Number.isFinite(r2)) return "the whole tab";
-  if (c1 === 1 && !Number.isFinite(c2)) return `${r1}:${row(r2)}`;
-  if (r1 === 1 && !Number.isFinite(r2)) return `${col(c1)}:${col(c2)}`;
-  if (c1 === c2 && r1 === r2) return `${col(c1)}${r1}`;
-  return `${col(c1)}${r1}:${col(c2)}${row(r2)}`;
-}
-
-/** A Sheets API GridRange (zero-based, end exclusive, missing bounds open) as a Rect. */
-export function gridRangeRect(g: { startRowIndex?: number; endRowIndex?: number; startColumnIndex?: number; endColumnIndex?: number }): Rect {
-  return { r1: (g.startRowIndex ?? 0) + 1, r2: g.endRowIndex ?? Infinity, c1: (g.startColumnIndex ?? 0) + 1, c2: g.endColumnIndex ?? Infinity };
-}
-
 const DAY_TABS = new Set<string>(Object.values(DAY_TAB));
 /** Whether the conversion removes a cell's data validation (the day tabs' Food Menu dropdowns on food cells and salt boxes). */
 export const validationReplaced = (tab: string, cell: string) => DAY_TABS.has(tab) && DAY_TAB_VALIDATION_CLEARS.some((range) => inRange(cell, range));
-
-/** One end of a reference: column and row (null when open, as in "D:D" or "5:5"), and whether each is $-anchored. */
-type RefEnd = { col: number | null; row: number | null; colAbs: boolean; rowAbs: boolean };
-
-/** One cell or range reference in a formula; `sheet` is null when the formula names none (its own tab). `rect` is where it points from the formula's own cell. */
-export type FormulaRef = { sheet: string | null; rect: Rect; ends: [RefEnd, RefEnd] };
-
-/** String literals blanked (same length), so text such as "A1" or "'Coach - Food Menu'!" inside quotes is not read as a reference. */
-const withoutStrings = (formula: string) => formula.replace(/"(?:[^"]|"")*"/g, (s) => `"${" ".repeat(s.length - 2)}"`);
-/** The string literals of a formula, unescaped. */
-const stringsOf = (formula: string) => [...formula.matchAll(/"((?:[^"]|"")*)"/g)].map((m) => m[1].replace(/""/g, '"'));
-
-// A reference: an optional sheet ('quoted' or bare) then a cell, cell range (end row optional: "A2:A"), whole
-// columns or whole rows; the end of a range may repeat the sheet ("Coaching!A17:Coaching!E70"). It may not touch a
-// name character on either side, and may not be followed by "(" (so LOG10 or ATAN2 are function names, not cells).
-const SHEET = String.raw`'(?:[^']|'')+'|[A-Za-z_][A-Za-z0-9_.]*`;
-const END_SHEET = `(?:(?:${SHEET})!)?`;
-const REF = new RegExp(
-  String.raw`(?<![A-Za-z0-9_.$'!])(?:(${SHEET})!)?(\$?[A-Za-z]{1,3}\$?\d+(?::${END_SHEET}\$?[A-Za-z]{1,3}(?:\$?\d+)?)?|\$?[A-Za-z]{1,3}:${END_SHEET}\$?[A-Za-z]{1,3}|\$?\d+:${END_SHEET}\$?\d+)(?![A-Za-z0-9_.(!$])`,
-  "g",
-);
-const END_SHEET_PREFIX = new RegExp(`^(?:${SHEET})!`);
-
-/** The start of a span whose ends may be open ("A2:A" starts at row 2; "A:B" at row 1). */
-const low = (x: number | null, y: number | null) => (x === null ? (y ?? 1) : y === null ? x : Math.min(x, y));
-
-function refEnd(text: string): RefEnd {
-  const p = /^(\$?)([A-Za-z]*)(\$?)(\d*)$/.exec(text);
-  if (!p) return { col: null, row: null, colAbs: false, rowAbs: false };
-  const col = p[2] ? colNumber(p[2]) : null;
-  // In "$5" the only "$" anchors the row.
-  return { col, row: p[4] ? Number(p[4]) : null, colAbs: col !== null && p[1] === "$", rowAbs: col === null ? p[1] === "$" || p[3] === "$" : p[3] === "$" };
-}
-
-/** Where a reference points when its formula is copied `dc` columns and `dr` rows on: relative parts move, $-anchored ones stay. */
-function shiftedRect([a, b]: [RefEnd, RefEnd], dc: number, dr: number): Rect {
-  const col = (e: RefEnd) => (e.col === null ? null : e.colAbs ? e.col : Math.max(1, e.col + dc));
-  const row = (e: RefEnd) => (e.row === null ? null : e.rowAbs ? e.row : Math.max(1, e.row + dr));
-  const [ac, bc, ar, br] = [col(a), col(b), row(a), row(b)];
-  return {
-    c1: low(ac, bc),
-    c2: ac === null || bc === null ? Infinity : Math.max(ac, bc),
-    r1: low(ar, br),
-    r2: ar === null || br === null ? Infinity : Math.max(ar, br),
-  };
-}
-
-/** The A1 references a formula makes. Named ranges and references built by INDIRECT are not seen (see `dynamicRefs`). */
-export function formulaRefs(formula: string): FormulaRef[] {
-  const refs: FormulaRef[] = [];
-  for (const m of withoutStrings(formula).matchAll(REF)) {
-    const sheet = m[1] === undefined ? null : m[1].startsWith("'") ? m[1].slice(1, -1).replace(/''/g, "'") : m[1];
-    const colon = m[2].indexOf(":");
-    const left = refEnd(colon < 0 ? m[2] : m[2].slice(0, colon));
-    const ends: [RefEnd, RefEnd] = [left, colon < 0 ? left : refEnd(m[2].slice(colon + 1).replace(END_SHEET_PREFIX, ""))];
-    refs.push({ sheet, ends, rect: shiftedRect(ends, 0, 0) });
-  }
-  return refs;
-}
-
-/** Whether a formula references the Food Menu, anywhere in its text (quoted sheet names inside INDIRECT strings count). */
-export const refsFoodMenu = (formula: string) => formula.toLowerCase().includes(`'${FOOD_MENU_TAB.toLowerCase()}'!`) || formulaRefs(formula).some((r) => r.sheet !== null && isFoodMenu(r.sheet));
-
-/** Whether a formula names Coaching inside a string (an INDIRECT target), which reads the tab without a reference. */
-export const namesCoachingInText = (formula: string) => stringsOf(formula).some((t) => /(^|[^A-Za-z0-9_.'])coaching!|'coaching'!/i.test(t));
-
-/** Whether a formula on a tab that stays reads the Coaching tab: by a reference, or by naming it in text (INDIRECT). */
-const readsCoaching = (formula: string) => formulaRefs(formula).some((r) => r.sheet !== null && isCoaching(r.sheet)) || namesCoachingInText(formula);
-
-/**
- * Whether a formula uses INDIRECT and holds a text literal that names a deleted tab, in any case and with or without
- * the "!": `INDIRECT("Coaching"&"!B9")` or `INDIRECT(ADDRESS(9,2,1,TRUE,"Coaching"))` reads the tab with no reference
- * for Sheets to rewrite, so once the tab is gone its text never gains `#REF!`, and inside IFERROR it shows a blank:
- * no read-back would see it. A literal that merely holds the word counts too, which errs towards refusing.
- */
-const indirectNamesDeletedTab = (formula: string) =>
-  /(?<![A-Za-z0-9_.])INDIRECT\s*\(/i.test(withoutStrings(formula)) && stringsOf(formula).some((t) => /coaching|coach - food menu/i.test(t));
-
-/** Whether a formula's references cannot be checked statically: any INDIRECT, or OFFSET next to a Food Menu reference. */
-function dynamicRefs(formula: string): boolean {
-  const text = withoutStrings(formula);
-  if (/(?<![A-Za-z0-9_.])INDIRECT\s*\(/i.test(text)) return true;
-  return /(?<![A-Za-z0-9_.])OFFSET\s*\(/i.test(text) && refsFoodMenu(formula);
-}
-
-/** Functions that return an array, which spills from the formula's cell over the cells beside or below it. */
-const SPILLING = ["ARRAYFORMULA", "FILTER", "QUERY", "SORT", "SORTN", "UNIQUE", "SEQUENCE", "MAP", "BYROW", "BYCOL", "MAKEARRAY", "SCAN", "REDUCE", "SPLIT", "TRANSPOSE", "FLATTEN", "IMPORTRANGE",
-  "VSTACK", "HSTACK", "CHOOSECOLS", "CHOOSEROWS", "TOCOL", "TOROW", "WRAPROWS", "WRAPCOLS", "ARRAY_CONSTRAIN", "XLOOKUP", "MMULT", "IMPORTXML",
-  "IMPORTHTML", "IMPORTDATA", "IMPORTFEED", "REGEXEXTRACT", "LAMBDA", "FREQUENCY", "LINEST", "LOGEST", "GROWTH", "TREND", "MINVERSE"];
-const SPILL_CALL = new RegExp(`(?<![A-Za-z0-9_.])(?:${SPILLING.join("|")})\\s*\\(`, "i");
-/** Whether a formula can spill: an array-returning function or an {...} array literal. Only its own cell holds the formula. */
-export const maySpill = (formula: string) => {
-  const text = withoutStrings(formula);
-  return SPILL_CALL.test(text) || text.includes("{");
-};
-
-/** Whether a formula uses a structured table reference such as Table1[Amount]. */
-const usesTableRef = (formula: string) => /[A-Za-z_][A-Za-z0-9_.]*\[/.test(withoutStrings(formula));
 
 /** Addresses in row-then-column order, capped, as "A1, B2 and 3 more". */
 function listed(cells: string[]): string {
@@ -219,7 +86,7 @@ function listed(cells: string[]): string {
 
 /** Findings grouped by tab: "<what> on <tab> (N cells): A1, B2, ...". */
 function grouped(what: string, byTab: Map<string, string[]>, label: (tab: string) => string): string[] {
-  return [...byTab].map(([tab, cells]) => `${what} on ${label(tab)} (${cells.length} cell${cells.length === 1 ? "" : "s"}): ${listed(cells)}`);
+  return [...byTab].map(([tab, cells]) => `${what} on ${label(tab)} (${plural(cells.length, "cell")}): ${listed(cells)}`);
 }
 
 const add = (m: Map<string, string[]>, tab: string, cell: string) => m.set(tab, [...(m.get(tab) ?? []), cell]);
@@ -228,13 +95,15 @@ const add = (m: Map<string, string[]>, tab: string, cell: string) => m.set(tab, 
 const OLD_PLAN_TAB = "Plan";
 const KNOWN_TABS = new Set<string>([...CLIENT_TABS, COACHING_TAB, FOOD_MENU_TAB, OLD_PLAN_TAB]);
 
+/** How a finding names a tab. One outside the known set is named by its position, so a tab called after the client never gets printed. */
+const tabLabel = (titles: readonly string[]) => (tab: string) => (KNOWN_TABS.has(tab) ? `"${tab}"` : `tab #${titles.indexOf(tab) + 1}`);
+
 /** What converting this file in place would do and what would block it; nothing here talks to Google. */
 export function conversionFindings(input: ConversionInput): ConversionFindings {
   const blockers: string[] = [];
   const warnings: string[] = [];
   const titles = input.tabs.map((t) => t.title);
-  // Tab titles outside the known set are named by position, so a tab called after the client never gets printed.
-  const label = (tab: string) => (KNOWN_TABS.has(tab) ? `"${tab}"` : `tab #${titles.indexOf(tab) + 1}`);
+  const label = tabLabel(titles);
   const goes = (tab: string) => isCoaching(tab) || isFoodMenu(tab);
 
   // Tabs: Coaching and the Food Menu are deleted; what is left must be exactly the client tabs.
@@ -244,18 +113,9 @@ export function conversionFindings(input: ConversionInput): ConversionFindings {
 
   // The app's writes: within the client-file rules, and holding every managed formula.
   blockers.push(...checkClientFileWrites(input.writes));
-  const leftOut = managedFormulasLeftOut(input.writes);
-  if (leftOut.length > 0) blockers.push(`the app's writes leave out ${leftOut.length} of the formula cells it manages (first: ${leftOut[0]})`);
-  const programmeLeftOut = trainingCellsLeftOut(input.writes);
-  if (programmeLeftOut.length > 0) blockers.push(`the app's writes hold the training programme only in part: ${programmeLeftOut.length} of its cells are left out (first: ${programmeLeftOut[0]})`);
-  const supplementsLeftOut = supplementCellsLeftOut(input.writes);
-  if (supplementsLeftOut.length > 0) blockers.push(`the app's writes hold the supplement list only in part: ${supplementsLeftOut.length} of its cells are left out (first: ${supplementsLeftOut[0]})`);
-  const dayNotesLeftOut = dayNotesCellsLeftOut(input.writes);
-  if (dayNotesLeftOut.length > 0) blockers.push(`the app's writes hold the day-tab notes and water only in part: ${dayNotesLeftOut.length} of their cells are left out (first: ${dayNotesLeftOut[0]})`);
-  const dashboardLeftOut = dashboardCellsLeftOut(input.writes);
-  if (dashboardLeftOut.length > 0) blockers.push(`the app's writes hold the Dashboard details only in part: ${dashboardLeftOut.length} of their cells are left out (first: ${dashboardLeftOut[0]})`);
-  const standardTextsLeftOut = standardTextsCellsLeftOut(input.writes);
-  if (standardTextsLeftOut.length > 0) blockers.push(`the app's writes hold the standard texts only in part: ${standardTextsLeftOut.length} of their cells are left out (first: ${standardTextsLeftOut[0]})`);
+  const formulasLeftOut = managedFormulasLeftOut(input.writes);
+  if (formulasLeftOut.length > 0) blockers.push(`the app's writes leave out ${formulasLeftOut.length} of the formula cells it manages (first: ${formulasLeftOut[0]})`);
+  for (const { part, whose, cells } of partsHalfWritten(input.writes)) blockers.push(`the app's writes hold ${part} only in part: ${cells.length} of ${whose} cells are left out (first: ${cells[0]})`);
   const writes = new Map<string, Set<string>>(Object.entries(input.writes).map(([tab, cells]) => [tab, new Set(Object.keys(cells))]));
   const written = (tab: string, cell: string) => writes.get(tab)?.has(cell) === true;
 
@@ -334,9 +194,9 @@ export function conversionFindings(input: ConversionInput): ConversionFindings {
   if (titles.includes(COACHING_TAB)) {
     const held = input.formulas[COACHING_TAB] ?? {};
     const assumed = Object.entries(coachingAssumedFormulas()).filter(([cell, formula]) => held[cell] !== formula).map(([cell]) => cell);
-    if (assumed.length > 0) blockers.push(`cells on "${COACHING_TAB}" that the app's formulas stand in for do not hold the template's formula (${assumed.length} cell${assumed.length === 1 ? "" : "s"}): ${listed(assumed)}`);
+    if (assumed.length > 0) blockers.push(`cells on "${COACHING_TAB}" that the app's formulas stand in for do not hold the template's formula (${plural(assumed.length, "cell")}): ${listed(assumed)}`);
     const weeks = Array.from({ length: COACHING_LOG_WEEKS }, (_, i) => i).filter((i) => input.weekNumbers[i] !== i + 1).map((i) => `A${COACHING_LOG_FIRST_ROW + i}`);
-    if (weeks.length > 0) blockers.push(`the week numbers on "${COACHING_TAB}" are not 1 to ${COACHING_LOG_WEEKS}, as the app's formulas write them (${weeks.length} cell${weeks.length === 1 ? "" : "s"}): ${listed(weeks)}`);
+    if (weeks.length > 0) blockers.push(`the week numbers on "${COACHING_TAB}" are not 1 to ${COACHING_LOG_WEEKS}, as the app's formulas write them (${plural(weeks.length, "cell")}): ${listed(weeks)}`);
   }
 
   // Rules on the tabs that stay that would point at a deleted tab. A conditional format can read another tab only
@@ -394,9 +254,8 @@ export function conversionFindings(input: ConversionInput): ConversionFindings {
   };
 }
 
-/** The parts of a `spreadsheets.get` response (formulas and rules only) that `conversionInputFrom` reads. */
 type ConditionValue = { userEnteredValue?: string };
-type GridRange = { sheetId?: number; startRowIndex?: number; endRowIndex?: number; startColumnIndex?: number; endColumnIndex?: number };
+/** The parts of a `spreadsheets.get` response (formulas and rules only) that `conversionInputFrom` reads. */
 export type SheetFormulasMeta = {
   properties?: { timeZone?: string; locale?: string };
   namedRanges?: { range?: GridRange }[];
@@ -461,17 +320,14 @@ export function conversionInputFrom(meta: SheetFormulasMeta, writes: ClientFileW
     const tab = s.properties?.title ?? "";
     const formulas: Record<string, string> = {};
     const validations: Record<string, string[]> = {};
-    for (const block of s.data ?? []) {
-      (block.rowData ?? []).forEach((row, r) => (row.values ?? []).forEach((cell, c) => {
-        const at = a1((block.startColumn ?? 0) + c, (block.startRow ?? 0) + r);
-        const f = cell.userEnteredValue?.formulaValue;
-        if (f !== undefined) formulas[at] = f;
-        const rule = ruleFormulas(cell.dataValidation?.condition);
-        if (rule.length > 0) validations[at] = rule;
-        const pivot = cell.pivotTable?.source;
-        if (pivot) input.sources.push({ kind: "pivot table", on: tab, reads: readsOf(pivot) });
-      }));
-    }
+    forEachCell(s.data, (cell, at) => {
+      const f = cell.userEnteredValue?.formulaValue;
+      if (f !== undefined) formulas[at] = f;
+      const rule = ruleFormulas(cell.dataValidation?.condition);
+      if (rule.length > 0) validations[at] = rule;
+      const pivot = cell.pivotTable?.source;
+      if (pivot) input.sources.push({ kind: "pivot table", on: tab, reads: readsOf(pivot) });
+    });
     for (const chart of s.charts ?? []) for (const g of chartSources(chart.spec)) input.sources.push({ kind: "chart", on: tab, reads: readsOf(g) });
     for (const table of s.tables ?? []) if (table.range) input.sources.push({ kind: "table", on: tab, reads: readsOf(table.range) });
     input.formulas[tab] = formulas;
@@ -496,8 +352,8 @@ export function conversionInputFrom(meta: SheetFormulasMeta, writes: ClientFileW
 export function referenceProblems(meta: SheetFormulasMeta): string[] {
   const input = conversionInputFrom(meta, {}, []);
   const titles = input.tabs.map((t) => t.title);
-  const exists = (tab: string) => titles.some((t) => same(t, tab));
-  const label = (tab: string) => (KNOWN_TABS.has(tab) ? `"${tab}"` : `tab #${titles.indexOf(tab) + 1}`);
+  const exists = (tab: string) => titles.some((t) => sameTab(t, tab));
+  const label = tabLabel(titles);
   const broken = (formula: string) =>
     /#REF!/i.test(formula) ||
     refsFoodMenu(formula) ||

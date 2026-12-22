@@ -5,7 +5,7 @@ import { after } from "next/server";
 import { cache } from "react";
 import { getDb } from "../db/client";
 import { type Access, accessFor, authSecret, SESSION_COOKIE, sessionCookieBase, sessionCookieOptions } from "./auth/access";
-import { createSessionToken, type SessionPayload, verifyPassword, verifySessionToken, verifyTotp } from "./auth/crypto";
+import { createSessionToken, verifyPassword, verifySessionToken, verifyTotp } from "./auth/crypto";
 import { createSignInQueue } from "./auth/queue";
 import { clientKey, createRateLimiter } from "./auth/rate-limit";
 import { getSessionEpoch, recordSignIn } from "./auth/session-epoch";
@@ -24,8 +24,6 @@ import { errorFields } from "./log/error-fields";
  * and a revoked token it lets through is refused here before anything is shown or changed.
  */
 
-export { authConfigured, authRequired } from "./auth/access";
-
 /**
  * The stored epoch, read once per render (a page's layout and its parts all ask). A failed read counts as no session
  * (fail closed), so a database outage sends the coach to sign-in, which then says sign-in is unavailable.
@@ -39,12 +37,11 @@ const storedEpoch = cache(async (): Promise<number | null> => {
   }
 });
 
-/** The token's payload when it is validly signed, unexpired and made under the stored epoch; otherwise null. */
-async function currentSession(token: string | undefined): Promise<SessionPayload | null> {
+/** Whether the token is validly signed, unexpired and made under the stored epoch. */
+async function sessionIsCurrent(token: string | undefined): Promise<boolean> {
   const secret = authSecret();
   const payload = token && secret ? verifySessionToken(token, secret) : null;
-  if (!payload) return null;
-  return payload.ep === (await storedEpoch()) ? payload : null;
+  return payload !== null && payload.ep === (await storedEpoch());
 }
 
 /** Access for the current request. */
@@ -53,13 +50,7 @@ export async function coachAccess(): Promise<Access> {
   await io(); // checking expiry reads the clock, which must stay out of any prerender
   const access = accessFor(token);
   if (access !== "signed-in") return access;
-  return (await currentSession(token)) ? "signed-in" : "needs-sign-in";
-}
-
-export async function getCoachSession() {
-  const token = (await cookies()).get(SESSION_COOKIE)?.value;
-  await io();
-  return currentSession(token);
+  return (await sessionIsCurrent(token)) ? "signed-in" : "needs-sign-in";
 }
 
 /**

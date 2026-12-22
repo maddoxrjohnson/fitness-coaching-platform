@@ -6,7 +6,9 @@ import { testPg } from "../../../db/test-pg";
 
 let db: ReturnType<typeof drizzle<typeof schema>>;
 const create = vi.fn(async () => ({ id: "cs_test_offer_action", url: "https://checkout.stripe.example/c/pay/cs_test_offer_action" }));
-const retrieve = vi.fn(async (): Promise<{ status: string | null; url: string | null } | null> => null);
+type Session = { status: string | null; url: string | null; mode: string | null; amountCents: number | null; currency: string | null };
+const retrieve = vi.fn(async (): Promise<Session | null> => null);
+const expire = vi.fn<(id: string) => Promise<void>>(async () => {});
 const redirect = vi.fn((url: string) => {
   throw new Error(`redirect:${url}`);
 });
@@ -17,7 +19,7 @@ let ipCount = 0;
 vi.mock("next/headers", () => ({ headers: async () => new Headers({ host: "localhost:3000", "x-real-ip": ip }) }));
 vi.mock("next/navigation", () => ({ redirect: (url: string) => redirect(url) }));
 const configured = vi.fn(() => true);
-vi.mock("@/lib/billing/stripe", () => ({ stripeConfigured: () => configured(), offerStripe: () => ({ create, retrieve }) }));
+vi.mock("@/lib/billing/stripe", () => ({ stripeConfigured: () => configured(), offerStripe: () => ({ create, retrieve, expire }) }));
 
 const HUMAN = { isHuman: true, isBot: false, isVerifiedBot: false, bypassed: false };
 const checkBotId = vi.fn(async () => HUMAN);
@@ -37,7 +39,7 @@ const { offerSpot } = await import("@/lib/billing/offer");
 
 function form(over: Record<string, string> = {}): FormData {
   const f = new FormData();
-  for (const [k, v] of Object.entries(over)) f.set(k, v);
+  for (const [k, v] of Object.entries({ billing: "once", ...over })) f.set(k, v);
   return f;
 }
 
@@ -45,7 +47,7 @@ function form(over: Record<string, string> = {}): FormData {
 async function offered(): Promise<string> {
   const [row] = await db
     .insert(schema.checkouts)
-    .values({ name: "Jordan Test", email: "jordan@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "upfront", months: 3, amountCents: 37500, currency: "USD", status: "waitlist", intakeNeeded: true, waitlistedAt: new Date() })
+    .values({ name: "Jordan Test", email: "jordan@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "upfront", months: 3, amountCents: 42000, currency: "USD", status: "waitlist", intakeNeeded: true, waitlistedAt: new Date() })
     .returning({ id: schema.checkouts.id });
   await db.insert(schema.intakes).values({ checkoutId: row.id, formVersion: 1, answers: {}, checkinWeekday: 1, waiverVersion: 1, waiverSha256: "x", signedName: "Jordan Test", signedAt: new Date() });
   const r = await offerSpot(db, row.id);
@@ -87,6 +89,18 @@ describe("payOfferAction", () => {
     expect(row).toMatchObject({ status: "waitlist", stripeSessionId: "cs_test_offer_action", sessionStartedAt: expect.any(Date) });
   });
 
+  it("opens a subscription when they pick Renew, and asks when they picked nothing", async () => {
+    const token = await offered();
+    expect(await payOfferAction({ status: "idle" }, form({ t: token, billing: "" }))).toEqual({ status: "error", message: "Fix the highlighted field.", billing: "Choose Renew automatically or Pay once." });
+    // A page from before the choice sends nothing about it.
+    const old = form({ t: token });
+    old.delete("billing");
+    expect(await payOfferAction({ status: "idle" }, old)).toEqual({ status: "error", message: "Payment could not start. Reload the page and try again." });
+    expect(create).not.toHaveBeenCalled();
+    await expect(payOfferAction({ status: "idle" }, form({ t: token, billing: "renew" }))).rejects.toThrow("redirect:");
+    expect(create.mock.calls[0]).toMatchObject([{ mode: "subscription", line_items: [{ price_data: { unit_amount: 42000, recurring: { interval_count: 3 } } }] }, {}]);
+  });
+
   it("says a link that is not ours, unknown or expired is gone, without calling Stripe", async () => {
     expect(await payOfferAction({ status: "idle" }, form({ t: "short" }))).toEqual({ status: "gone" });
     expect(await payOfferAction({ status: "idle" }, form({ t: "A".repeat(43) }))).toEqual({ status: "gone" });
@@ -99,7 +113,7 @@ describe("payOfferAction", () => {
   it("says a payment already made through Stripe is being processed", async () => {
     const token = await offered();
     await db.update(schema.checkouts).set({ stripeSessionId: "cs_test_done", sessionStartedAt: new Date() });
-    retrieve.mockResolvedValueOnce({ status: "complete", url: null });
+    retrieve.mockResolvedValueOnce({ status: "complete", url: null, mode: "payment", amountCents: 42000, currency: "usd" });
     expect(await payOfferAction({ status: "idle" }, form({ t: token }))).toEqual({ status: "paid" });
     expect(create).not.toHaveBeenCalled();
   });
@@ -138,7 +152,7 @@ describe("payOfferAction", () => {
 
   it("limits presses per address", async () => {
     const token = await offered();
-    retrieve.mockResolvedValue({ status: "open", url: "https://checkout.stripe.example/c/pay/cs_test_offer_action" });
+    retrieve.mockResolvedValue({ status: "open", url: "https://checkout.stripe.example/c/pay/cs_test_offer_action", mode: "payment", amountCents: 42000, currency: "usd" });
     for (let i = 0; i < 30; i++) await expect(payOfferAction({ status: "idle" }, form({ t: token }))).rejects.toThrow("redirect:");
     expect(await payOfferAction({ status: "idle" }, form({ t: token }))).toEqual({ status: "error", message: "Too many tries right now. Try again later." });
     expect(create).toHaveBeenCalledTimes(1);

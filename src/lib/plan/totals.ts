@@ -3,39 +3,39 @@ import { type SeasoningSet, addedNoSaltPotassiumMg, addedSaltSodiumMg } from "..
 import { INTRA_FOOD, type DietKey, type Meal, type Plan, SLOTS, targetCalories } from "./types";
 
 /**
- * A meal's totals. With the seasoning blocks, the ADDED SALT box adds sodium and the ADDED NO SALT box
- * adds potassium, as on the day tabs; without them those boxes count as 0.
+ * Adds what a row's salt boxes hold: ADDED SALT adds sodium and ADDED NO SALT adds potassium, as on the day tabs.
+ * Without the seasoning blocks those boxes count as 0.
  */
-export function mealTotals(meal: Meal, bank: FoodBank, seasoning?: SeasoningSet): Macros {
-  const total = sumMacros(SLOTS.map((s) => computeRow(bank, meal[s].food, meal[s].amount)));
+function withSaltBoxes(total: Macros, boxes: { salt: string; noSalt: string }, seasoning?: SeasoningSet): Macros {
   if (!seasoning) return total;
   const { tspOptions, salt, noSalt } = seasoning;
   return {
     ...total,
-    sodiumMg: total.sodiumMg + addedSaltSodiumMg(tspOptions, salt, meal.salt),
-    potassiumMg: total.potassiumMg + addedNoSaltPotassiumMg(tspOptions, noSalt, meal.noSalt),
+    sodiumMg: total.sodiumMg + addedSaltSodiumMg(tspOptions, salt, boxes.salt),
+    potassiumMg: total.potassiumMg + addedNoSaltPotassiumMg(tspOptions, noSalt, boxes.noSalt),
   };
 }
 
+/** A meal's totals, its salt boxes included. */
+export function mealTotals(meal: Meal, bank: FoodBank, seasoning?: SeasoningSet): Macros {
+  return withSaltBoxes(sumMacros(SLOTS.map((s) => computeRow(bank, meal[s].food, meal[s].amount))), meal, seasoning);
+}
+
+/** Whether a day has the intra-workout row: its day type has it on, and at least as many meals as the "after meal" setting. */
+export const hasIntraRow = (plan: Plan, day: DietKey): boolean => plan.targets[day].intraOn && plan.intra.afterMeal <= plan.targets[day].meals;
+
 /**
- * The intra-workout row (day tab rows 30, 41, ...): present when the day type has it on and the day has
- * at least as many meals as the "after meal" setting. Its amount is grams of carbs, run through the food
+ * The intra-workout row (day tab rows 30, 41, ...), all zero on a day without one. Its amount is grams of carbs, run through the food
  * bank's "Carbs from intraworkout" row (or counted as plain carbs if the bank lacks it); the shared salt
  * and no-salt boxes add sodium and potassium whenever the row is present, even at 0 g.
  */
 export function intraTotals(plan: Plan, day: DietKey, bank: FoodBank, seasoning?: SeasoningSet): Macros {
   const t = plan.targets[day];
-  if (!t.intraOn || plan.intra.afterMeal > t.meals) return { ...ZERO_MACROS };
+  if (!hasIntraRow(plan, day)) return { ...ZERO_MACROS };
   const row = bank.has(INTRA_FOOD.toLowerCase())
     ? computeRow(bank, INTRA_FOOD, t.intraCarbs)
     : { ...ZERO_MACROS, carbs: t.intraCarbs, calories: t.intraCarbs * 4 };
-  if (!seasoning) return row;
-  const { tspOptions, salt, noSalt } = seasoning;
-  return {
-    ...row,
-    sodiumMg: row.sodiumMg + addedSaltSodiumMg(tspOptions, salt, plan.intra.salt),
-    potassiumMg: row.potassiumMg + addedNoSaltPotassiumMg(tspOptions, noSalt, plan.intra.noSalt),
-  };
+  return withSaltBoxes(row, plan.intra, seasoning);
 }
 
 /** What a day adds up to: the first targets[day].meals meals plus the intra row, as in the workbook's TOTAL row. */

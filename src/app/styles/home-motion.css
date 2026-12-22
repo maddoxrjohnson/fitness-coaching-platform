@@ -1,0 +1,658 @@
+/* The home page's motion (brand guide, "Motion"). */
+
+/* The tape's stop button is there for the keyboard only: unseen, and not in a tap's way, until it has keyboard focus.
+   It sits over the strip's right end, so showing it moves nothing. It exists only with the motion. */
+.tape-row {
+  position: relative;
+}
+.tape-btn {
+  display: none;
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 1px;
+  padding: 0 16px;
+  border-left: 1px solid var(--color-border);
+  background: var(--color-bg);
+  color: var(--color-text-muted);
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  opacity: 0;
+  pointer-events: none;
+}
+.tape-btn:focus-visible {
+  opacity: 1;
+  outline-offset: -3px;
+}
+/* The header can hide with reduced motion too, just without the slide. */
+.hd.up {
+  transform: translateY(-100%);
+}
+/* While the method's phone hold is pinned it would cover the slip's top, so it stays away even on the way up; keyboard
+   focus in it (.kb, HidingHeader.tsx) still brings it back. */
+.ph-pin .hd:not(.kb) {
+  transform: translateY(-100%);
+}
+/* The header's links sit inside the page's 84 px scroll-padding; without this, focusing one (Tab) makes the browser
+   scroll the page up to clear a padding the sticky header can never leave. */
+.hd a {
+  scroll-margin-top: -84px;
+}
+/* Lenis scrolls the page itself; the browser's smooth scroll would fight it. */
+html.lenis {
+  scroll-behavior: auto;
+}
+
+/* Everything below moves only under html.m (set by the root layout's head script), and never with reduced motion. The
+   reveals' hidden starting states (.pre) are added by their components, only for blocks still below the screen. */
+@media screen and (prefers-reduced-motion: no-preference) {
+  .m .hd {
+    transition: transform var(--duration-slow) var(--ease-out);
+  }
+
+  /* Headline words rise inside masks; the padding keeps the italic's overhang inside the clip, the margin gives it
+     back. overflow: clip, not hidden, so the mask is no scroll container for view(). */
+  .m .w {
+    display: inline-block;
+    overflow: clip;
+    overflow-clip-margin: 0;
+    padding: 0.08em 0.14em 0.16em 0.04em;
+    margin: -0.08em -0.14em -0.16em -0.04em;
+    vertical-align: top;
+  }
+  .m .wi {
+    display: inline-block;
+  }
+
+  /* On load. */
+  .m .hero-cin > .cimg {
+    animation: m-lit var(--duration-photo) var(--ease-out) both;
+  }
+  .m .hero .wi {
+    animation: m-rise var(--duration-reveal) var(--ease-out) both;
+    animation-delay: calc(150ms + var(--i) * var(--stagger-word));
+  }
+  .m .hero .cred,
+  .m .hero .ctas,
+  .m .hero .fact {
+    animation: m-fade 800ms var(--ease-out) both;
+  }
+  .m .hero .cred {
+    animation-delay: 520ms;
+  }
+  .m .hero .ctas {
+    animation-delay: 620ms;
+  }
+  .m .hero .fact:nth-child(1) {
+    animation-delay: 900ms;
+  }
+  .m .hero .fact:nth-child(2) {
+    animation-delay: 980ms;
+  }
+  .m .hero .fact:nth-child(3) {
+    animation-delay: 1060ms;
+  }
+
+  /* The tape: the strip is doubled, so half its width is one loop. */
+  .m .mq-t {
+    animation: m-tape var(--duration-tape) linear infinite;
+  }
+  .m .tape-row.paused .mq-t {
+    animation-play-state: paused;
+  }
+  .m .tape-btn {
+    display: block;
+  }
+
+  /* Pricing: once, 8% into the screen. The receipts take their tilt as they land. */
+  .m [data-r].pre {
+    opacity: 0;
+    transform: translateY(22px);
+  }
+  .m [data-r].in {
+    transition:
+      opacity 900ms var(--ease-out),
+      transform 900ms var(--ease-out);
+    transition-delay: calc(var(--s, 0) * 80ms);
+  }
+  .m .split.pre .wi {
+    transform: translateY(112%);
+  }
+  .m .split.in .wi {
+    transition: transform 950ms var(--ease-out) calc(var(--i) * var(--stagger-word-scroll));
+  }
+
+  /* About and the FAQ: scroll-linked, reversing on the way back up. */
+  @supports (animation-timeline: view()) {
+    .m .sd {
+      animation: m-fade linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 26%;
+    }
+    .m .sd-w .wi {
+      animation: m-rise linear both;
+      animation-timeline: view();
+      animation-range: entry calc(var(--i) * 4%) cover calc(24% + var(--i) * 3%);
+    }
+    .m .ln-x {
+      transform-origin: left;
+      animation: m-draw linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 30%;
+    }
+    /* From the photo's top at the screen's bottom to its top at the screen's top, measured on its cell. The cell clips
+       rather than hides its overflow: hidden would make it the scroller view() measures the headline's words against. */
+    .m .about-cin {
+      overflow: clip;
+      view-timeline: --about-photo;
+    }
+    .m .about-cin > .cimg {
+      animation: m-zoom linear both;
+      animation-timeline: --about-photo;
+      animation-range: entry 0% exit 0%;
+    }
+  }
+  /* Without view() they play once as they arrive (Reveal.tsx); the lines are simply drawn and the photo is still. */
+  .m .sd.pre {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  .m .sd.in {
+    transition:
+      opacity 800ms var(--ease-out),
+      transform 800ms var(--ease-out);
+  }
+  .m .sd-w.pre .wi {
+    transform: translateY(112%);
+  }
+  .m .sd-w.in .wi {
+    transition: transform var(--duration-reveal) var(--ease-out) calc(var(--i) * var(--stagger-word-scroll));
+  }
+
+  /* The method's meal count: rows not yet counting wait at 30%, and the stamp lands once the totals are in. */
+  .m .o-rows tbody tr {
+    transition: opacity 300ms ease;
+  }
+  .m .o-rows tbody tr.off {
+    opacity: 0.3;
+  }
+  .m .stamp {
+    transition: opacity 400ms ease;
+  }
+  .m .obj-s.cnt .stamp {
+    opacity: 0;
+  }
+
+  /* The method, held (large screens): the section is a screen plus three steps of 66vh, its content sticks, and the
+     chapters step through one slip on the right. Decided here, not by script, so the page has its final layout from
+     the first paint and the browser's own hash scroll and scroll restoration land right. HeldStory.tsx runs the
+     states on the same condition (HELD_MEDIA, with html.m). */
+  @media (min-width: 1000px) and (min-height: 700px) {
+    .m .story {
+      height: calc(100vh + 3 * 66vh);
+    }
+    .m .pin {
+      position: sticky;
+      top: 0;
+      display: grid;
+      align-items: center;
+      height: 100vh;
+    }
+    .m .st-g {
+      display: grid;
+      grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+      gap: clamp(32px, 5vw, 80px);
+      align-items: center;
+      padding-block: 0;
+    }
+    .m .st-r {
+      display: block;
+    }
+    .m .bw-box {
+      position: relative;
+    }
+    .m .bw {
+      position: relative;
+      padding: 0 0 230px 64px;
+    }
+    .m .bw > li {
+      display: block;
+      padding: 0;
+      border: 0;
+    }
+    .m .bw-w {
+      font-size: var(--text-display-word-held);
+      color: var(--color-text-faint);
+      transition: color 400ms ease;
+    }
+    .m .bw > li.on .bw-w {
+      color: var(--color-text);
+    }
+    /* Inactive chapter text is hidden by opacity and position only, so screen readers still reach all four. */
+    .m .bw-d {
+      position: absolute;
+      left: 64px;
+      right: 0;
+      bottom: 0;
+      height: 214px;
+      opacity: 0;
+      transform: translateY(14px);
+      pointer-events: none;
+      transition:
+        opacity 350ms ease,
+        transform 500ms var(--ease-out);
+    }
+    /* The four share one slot; only the one on show takes the pointer and selection. */
+    .m .bw > li.on .bw-d {
+      opacity: 1;
+      transform: none;
+      pointer-events: auto;
+      transition-delay: 100ms;
+    }
+    /* Each chapter's own slip stays in the accessibility tree, with its final numbers, clipped out of sight. */
+    .m .bw .obj-s {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      margin: -1px;
+      padding: 0;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+    .m .bw-ar {
+      display: block;
+      position: absolute;
+      top: 0;
+      left: 0;
+      color: var(--color-primary);
+      /* Beside Sign up before the script measures (the first word's half height less half the arrow), so it doesn't slide in on load. */
+      transform: translateY(calc(var(--text-display-word-held) * var(--leading-display-word) / 2 - 12px));
+      transition: transform 550ms var(--ease-out);
+    }
+    .m .obj {
+      position: relative;
+      display: grid;
+      place-items: center;
+      height: min(80vh, 660px);
+      margin: 0;
+    }
+    .m .spot {
+      position: absolute;
+      top: 50%;
+      left: 50%;
+      width: min(44vw, 620px);
+      aspect-ratio: 1;
+      margin: calc(min(44vw, 620px) / -2) 0 0 calc(min(44vw, 620px) / -2);
+      border-radius: 50%;
+      background: radial-gradient(circle at 50% 40%, var(--color-surface), var(--color-bg) 62%, var(--color-spot-edge));
+      transition: transform 1.1s var(--ease-out);
+    }
+    .m .pap-pin {
+      height: min(74vh, 600px);
+      transition: transform 1s var(--ease-out);
+    }
+    .m .pl {
+      position: absolute;
+      top: 26px;
+      left: 28px;
+      right: 28px;
+      opacity: 0;
+      transform: translateY(18px);
+      transition:
+        opacity 350ms ease,
+        transform var(--duration-state) var(--ease-out);
+    }
+    .m .pl.on {
+      opacity: 1;
+      transform: none;
+      transition-delay: 180ms;
+    }
+    .m .pap-pin .o-st {
+      position: absolute;
+      left: 28px;
+      right: 28px;
+      bottom: 26px;
+      transition: opacity 400ms ease;
+    }
+    .m .pap-pin .o-st.off {
+      opacity: 0;
+    }
+    .m .obj .stamp {
+      opacity: 0;
+    }
+    /* The stamp belongs to Nutrition, once its count is done. */
+    .m .obj.counted[data-s="1"] .stamp {
+      opacity: 1;
+    }
+    .m .obj[data-s="0"] .pap-pin {
+      transform: rotate(-3deg) translateY(10px);
+    }
+    .m .obj[data-s="0"] .spot {
+      transform: translate(-7%, 5%) scale(0.9);
+    }
+    .m .obj[data-s="1"] .pap-pin {
+      transform: rotate(2deg);
+    }
+    .m .obj[data-s="1"] .spot {
+      transform: translate(6%, -3%) scale(0.94);
+    }
+    .m .obj[data-s="2"] .pap-pin {
+      transform: rotate(-1deg) scale(1.02);
+    }
+    .m .obj[data-s="2"] .spot {
+      transform: translate(-5%, 4%) scale(1);
+    }
+    .m .obj[data-s="3"] .pap-pin {
+      transform: rotate(-1.6deg);
+    }
+    .m .obj[data-s="3"] .spot {
+      transform: translate(-4%, -4%) scale(1);
+    }
+  }
+
+  /* The method, held on phones (brand guide, "Held on phones"): the section is a screen plus four steps of 75svh, its
+     content sticks, the slip on its spot fills the top row and the step names, headline and line sit under it. Every
+     height is in --sv, one svh frozen in px before first paint (the head script, MOTION_GATE in motion.ts) and changed
+     only on a new width, a lower height or a much taller one (StableViewport.tsx, svAdopt; 1svh if it never ran, the
+     same size). svh alone keeps Safari's address bar from moving it, but an in-app browser (Instagram's) resizes the
+     whole page as its bars hide, and the section's 4.75 screens then pushed everything below it back mid-flick. Held
+     only on html.sv-tall, a frozen height of at least 600 px, decided again only on a new width or a desktop resize
+     (freezeSv): a live min-height would flip a short phone between held and stacked as the bars move. HeldStory.tsx
+     runs the states on the same condition (PHONE_MEDIA with svh, html.sv-tall and html.m). */
+  @supports (height: 100svh) {
+    @media (max-width: 999.98px) {
+      .m.sv-tall .story {
+        position: relative;
+        height: calc((100 + 4 * 75) * var(--sv, 1svh));
+        /* /#how-it-works lands on the hold itself, not 84 px above it. */
+        scroll-margin-top: -84px;
+      }
+      /* The step in px, measured by HeldStory.tsx. */
+      .m.sv-tall .ph-len {
+        display: block;
+        position: absolute;
+        top: 0;
+        left: 0;
+        width: 1px;
+        height: calc(75 * var(--sv, 1svh));
+        visibility: hidden;
+      }
+      .m.sv-tall .pin {
+        position: sticky;
+        top: 0;
+        height: calc(100 * var(--sv, 1svh));
+      }
+      .m.sv-tall .st-g {
+        display: grid;
+        grid-template-rows: minmax(0, 1fr) auto;
+        height: 100%;
+        /* 30 px on top, so the stamp above the turned slip stays on the screen. */
+        padding-block: 30px 18px;
+      }
+      .m.sv-tall .st-r {
+        display: block;
+        grid-row: 1;
+        min-height: 0;
+      }
+      .m.sv-tall .st-l {
+        grid-row: 2;
+      }
+      /* The label and the big words stay for screen readers, clipped; the row of names repeats them, for the eye. */
+      .m.sv-tall .story .eyebrow,
+      .m.sv-tall .bw-w,
+      .m.sv-tall .bw .obj-s {
+        position: absolute;
+        width: 1px;
+        height: 1px;
+        margin: -1px;
+        padding: 0;
+        overflow: hidden;
+        clip-path: inset(50%);
+        white-space: nowrap;
+      }
+      .m.sv-tall .bw-row {
+        display: flex;
+        justify-content: space-between;
+        gap: 4px;
+        margin: 10px 0 14px;
+        padding: 0 0 9px;
+        border-bottom: 1px solid var(--color-border);
+        list-style: none;
+      }
+      .m.sv-tall .bw-row li {
+        position: relative;
+        font: var(--font-weight-display) var(--font-style-display) clamp(15px, 4.6vw, 22px) / 1 var(--font-display);
+        letter-spacing: -0.01em;
+        white-space: nowrap;
+        color: var(--color-text-muted);
+        transition: color 400ms ease;
+      }
+      .m.sv-tall .bw-row li.on {
+        color: var(--color-text);
+      }
+      .m.sv-tall .bw-row li::after {
+        content: "";
+        position: absolute;
+        left: 0;
+        right: 0;
+        bottom: -10px;
+        height: 2px;
+        background: var(--color-primary);
+        transform: scaleX(0);
+        transform-origin: left;
+        transition: transform 550ms var(--ease-out);
+      }
+      .m.sv-tall .bw-row li.on::after {
+        transform: none;
+      }
+      /* The four steps' text in one slot, as tall as the tallest; inactive ones hidden by opacity only. */
+      .m.sv-tall .bw {
+        display: grid;
+      }
+      .m.sv-tall .bw > li {
+        display: block;
+        grid-area: 1 / 1;
+        padding: 0;
+        border: 0;
+      }
+      .m.sv-tall .bw-d {
+        opacity: 0;
+        transform: translateY(14px);
+        pointer-events: none;
+        transition:
+          opacity 350ms ease,
+          transform 500ms var(--ease-out);
+      }
+      .m.sv-tall .bw > li.on .bw-d {
+        opacity: 1;
+        transform: none;
+        pointer-events: auto;
+        transition-delay: 100ms;
+      }
+      .m.sv-tall .bw-d h3 {
+        margin: 0 0 8px;
+        font-size: clamp(24px, 7vw, 30px);
+      }
+      .m.sv-tall .bw-d p {
+        font-size: 16px;
+        line-height: 1.45;
+      }
+      /* The slip is drawn at 340 x 500 and scaled by --k to fit its row (HeldStory.tsx; 0.7 until it measures). */
+      .m.sv-tall .obj {
+        --k: 0.7;
+        position: relative;
+        height: 100%;
+        margin: 0;
+      }
+      .m.sv-tall .spot {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        /* A fixed box scaled like the slip, so measuring --k never moves it. */
+        width: 430px;
+        aspect-ratio: 1;
+        margin: -215px 0 0 -215px;
+        scale: var(--k);
+        border-radius: 50%;
+        background: radial-gradient(circle at 50% 40%, var(--color-surface), var(--color-bg) 62%, var(--color-spot-edge));
+        transition: transform 1.1s var(--ease-out);
+      }
+      .m.sv-tall .pap-pin {
+        position: absolute;
+        top: 50%;
+        left: 50%;
+        width: 340px;
+        height: 500px;
+        margin: -250px 0 0 -170px;
+        scale: var(--k);
+        transition: transform 1s var(--ease-out);
+      }
+      .m.sv-tall .pl {
+        position: absolute;
+        top: 22px;
+        left: 22px;
+        right: 22px;
+        opacity: 0;
+        transform: translateY(18px);
+        transition:
+          opacity 350ms ease,
+          transform var(--duration-state) var(--ease-out);
+      }
+      .m.sv-tall .pl.on {
+        opacity: 1;
+        transform: none;
+        transition-delay: 180ms;
+      }
+      .m.sv-tall .pap-pin .o-st {
+        position: absolute;
+        left: 22px;
+        right: 22px;
+        bottom: 22px;
+        transition: opacity 400ms ease;
+      }
+      .m.sv-tall .pap-pin .o-st.off {
+        opacity: 0;
+      }
+      .m.sv-tall .obj .stamp {
+        opacity: 0;
+      }
+      .m.sv-tall .obj.counted[data-s="1"] .stamp {
+        opacity: 1;
+      }
+      /* The same turns and shifts as on large screens, but the first slip sits higher: moved down as it is there, its
+         turned bottom edge covered the step names wherever the slip fills its row (Safari's height on an iPhone). */
+      .m.sv-tall .obj[data-s="0"] .pap-pin {
+        transform: rotate(-3deg) translateY(-2px);
+      }
+      .m.sv-tall .obj[data-s="0"] .spot {
+        transform: translate(-7%, 5%) scale(0.9);
+      }
+      .m.sv-tall .obj[data-s="1"] .pap-pin {
+        transform: rotate(2deg);
+      }
+      .m.sv-tall .obj[data-s="1"] .spot {
+        transform: translate(6%, -3%) scale(0.94);
+      }
+      .m.sv-tall .obj[data-s="2"] .pap-pin {
+        transform: rotate(-1deg) scale(1.02);
+      }
+      .m.sv-tall .obj[data-s="2"] .spot {
+        transform: translate(-5%, 4%) scale(1);
+      }
+      .m.sv-tall .obj[data-s="3"] .pap-pin {
+        transform: rotate(-1.6deg);
+      }
+      .m.sv-tall .obj[data-s="3"] .spot {
+        transform: translate(-4%, -4%) scale(1);
+      }
+    }
+  }
+
+  /* FAQ: the chevron turns; the answer opens without a height animation. */
+  .m .faq summary::after {
+    transition: transform var(--duration-slow) var(--ease-out);
+  }
+}
+
+/* Hovers: only with a mouse or trackpad. */
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  /* A mouse over the strip pauses it (the keyboard has the button). */
+  .m .tape:hover .mq-t {
+    animation-play-state: paused;
+  }
+  .m .btn {
+    transition:
+      color var(--duration-base) ease,
+      background-color var(--duration-base) ease,
+      border-color var(--duration-base) ease,
+      filter var(--duration-base) ease;
+  }
+  /* The arrow slides out and the parked copy slides in. */
+  .m .arw i {
+    transition: transform var(--duration-slow) var(--ease-out);
+  }
+  .m .btn:hover .arw i:first-child {
+    transform: translate(120%, -120%);
+  }
+  .m .btn:hover .arw i + i {
+    transform: none;
+  }
+  /* Nav links draw their underline from the left. */
+  .m .nl {
+    position: relative;
+  }
+  .m .nl:hover {
+    text-decoration-color: transparent;
+  }
+  .m .nl::after {
+    content: "";
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: -6px;
+    height: 1.5px;
+    background: currentColor;
+    transform: scaleX(0);
+    transform-origin: right;
+    transition: transform var(--duration-slow) var(--ease-out);
+  }
+  .m .nl:hover::after {
+    transform: scaleX(1);
+    transform-origin: left;
+  }
+}
+
+@keyframes m-lit {
+  from {
+    transform: scale(1.1);
+    opacity: 0.2;
+  }
+}
+@keyframes m-rise {
+  from {
+    transform: translateY(112%);
+  }
+}
+@keyframes m-fade {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+}
+@keyframes m-tape {
+  to {
+    transform: translateX(-50%);
+  }
+}
+@keyframes m-draw {
+  from {
+    transform: scaleX(0);
+  }
+}
+@keyframes m-zoom {
+  from {
+    transform: scale(1.14);
+  }
+}

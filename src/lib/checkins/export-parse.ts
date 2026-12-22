@@ -56,7 +56,7 @@ export type ParsedExport = {
   lastMessageAt: Date | null;
 };
 
-export type ParseOptions = {
+type ParseOptions = {
   /** IANA zone the exporting phone was set to. */
   phoneTimeZone: string;
   /** Order of the date parts: US phones write month first. */
@@ -74,7 +74,7 @@ export class ExportParseError extends Error {
 }
 
 // Left-to-right/right-to-left marks, embeddings, overrides and isolates WhatsApp inserts; also a byte-order mark.
-const DIRECTION_MARKS = /[‎‏‪-‮⁦-⁩﻿]/g;
+const DIRECTION_MARKS = /[\u200E\u200F\u202A-\u202E\u2066-\u2069\uFEFF]/g;
 const SP = "[ \\u00A0\\u202F]";
 const DATE = String.raw`(\d{1,2})[/.](\d{1,2})[/.](\d{2}|\d{4}),?`;
 const TIME = String.raw`(\d{1,2}):(\d{2})(?::(\d{2}))?(?:${SP}?([AaPp])\.?${SP}?[Mm]\.?)?`;

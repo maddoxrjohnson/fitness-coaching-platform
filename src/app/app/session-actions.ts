@@ -6,7 +6,7 @@ import { requireCoach, signOut } from "@/lib/auth";
 import { bumpSessionEpoch } from "@/lib/auth/session-epoch";
 import { isDemo } from "@/lib/demo";
 import { errorFields } from "@/lib/log/error-fields";
-import type { SettingsFormState } from "./checkin-actions";
+import type { SettingsFormState } from "./form-state";
 
 // Server actions are public endpoints: each one re-checks access.
 

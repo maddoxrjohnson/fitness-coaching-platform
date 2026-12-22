@@ -5,7 +5,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import * as schema from "@/db/schema";
 import { applyMigrations } from "@/db/migrate-sql";
 import { testPg } from "@/db/test-pg";
-import type { CoachStripe } from "@/lib/billing/link";
+import type { CoachStripe } from "@/lib/billing/link-history";
 import { ACTION_FAILED } from "@/lib/log/safe-action";
 
 // Fictional people only: made-up names and example.com addresses.
@@ -252,7 +252,7 @@ describe("the steps on a database", () => {
       status: "done",
       add: [
         { id: "pi_cs_test_G1", paidOn: "2026-10-19", kind: "upfront", amountCents: 39000, months: 2, paidThrough: "2026-12-19" },
-        { id: "in_T1", paidOn: "2026-11-21", kind: "monthly", amountCents: 16000, months: null, paidThrough: "2026-12-21" },
+        { id: "in_T1", paidOn: "2026-11-21", kind: "monthly", amountCents: 16000, months: 1, paidThrough: "2026-12-21" },
       ],
       alreadyRecorded: 0,
       subscriptions: [{ id: "sub_T1", status: "active", endsOn: null }],

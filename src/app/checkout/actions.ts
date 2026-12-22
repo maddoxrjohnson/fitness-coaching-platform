@@ -1,17 +1,18 @@
 "use server";
 
-import { checkBotId } from "botid/server";
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getDb } from "@/db/client";
 import { addressBlock, clientKey, createMemoryRateLimiter } from "@/lib/auth/rate-limit";
 import { type CheckoutErrors, hasCents, siteOrigin, startCheckout, validateCheckout } from "@/lib/billing/checkout";
-import { SPOT_OPENED } from "@/lib/billing/checkout-text";
+import { PICK_BILLING, RELOAD_MESSAGE, SPOT_OPENED } from "@/lib/billing/checkout-text";
 import { expireSession, getStripe, stripeConfigured } from "@/lib/billing/stripe";
 import { isCountedClient, joinWaitlist } from "@/lib/billing/waitlist";
 import { isCoachOnly, isDemo } from "@/lib/demo";
 import { NoPaymentPageError, NotConfiguredError, reportSiteFailure, siteErrorFields } from "@/lib/log/site-failure";
+import { passesBotCheck } from "@/lib/site/bot-check";
 import { readSiteFull } from "@/lib/site/capacity-store";
+import { honeypotOf } from "@/lib/site/honeypot";
 import { getPricing } from "@/lib/site/pricing-store";
 
 export type CheckoutState =
@@ -28,27 +29,36 @@ export type CheckoutState =
 const started = createMemoryRateLimiter({ perKey: 30, windowMs: 60 * 60 * 1000 });
 const invalid = createMemoryRateLimiter({ perKey: 120, windowMs: 60 * 60 * 1000 });
 
-const FIELD_NAMES = ["name", "email", "phone", "timezone", "agree", "plan", "months"];
+const FIELD_NAMES = ["name", "email", "phone", "timezone", "agree", "months", "billing", "waitlist"];
 
 const UNAVAILABLE = "Payments are not available right now. Try again later.";
 
 // The waitlist holds at most WAITLIST_MAX entries (joinWaitlist); a real queue never comes near it.
 const WAITLIST_FULL: CheckoutState = { status: "error", message: "The waitlist is full right now. Try again in a few days.", errors: {} };
 
+// A page from before the way to pay was asked never sends the field: its form keeps what was typed and asks for a reload,
+// which shows the choice. It is never guessed.
+const OLD_PAGE: CheckoutState = { status: "error", message: RELOAD_MESSAGE, errors: {} };
+
 const TOO_MANY: CheckoutState = { status: "error", message: "Too many checkouts right now. Try again later.", errors: {} };
 
-// A public endpoint. The price is worked out here from the saved pricing; the page never sends one. While the spots are
+// A public endpoint. The price is worked out here from the saved pricing; the page sends only the months and whether to
+// renew or pay once. While the spots are
 // full (site_capacity) it saves a waitlist entry instead of going to Stripe, whatever the page showed, so a page loaded
 // before the site filled cannot take a payment. The page's hidden "waitlist" field says it showed the waitlist.
 export async function startCheckoutAction(_prev: CheckoutState, formData: FormData): Promise<CheckoutState> {
   // The coach-only copy has no checkout; its proxy closes the page (and Next forwards an action to its own page, which the proxy closes too); this guard stays in case either changes.
   if (isCoachOnly()) return { status: "error", message: UNAVAILABLE, errors: {} };
   // Hidden field that people never see; a filled one is a bot, which is quietly turned away.
-  if (String(formData.get("company_url_2") ?? "") !== "") return { status: "error", message: UNAVAILABLE, errors: {} };
+  if (honeypotOf(formData) !== "") return { status: "error", message: UNAVAILABLE, errors: {} };
 
   const h = await headers();
   const key = addressBlock(clientKey(h));
   if (started.isLocked(key) || invalid.isLocked(key)) return TOO_MANY;
+
+  const waitlist = formData.get("waitlist") === "1";
+  const oldPage = !formData.has("billing");
+  if (oldPage && !waitlist) return OLD_PAGE;
 
   const values = Object.fromEntries(FIELD_NAMES.map((n) => [n, typeof formData.get(n) === "string" ? String(formData.get(n)) : ""]));
   let url: string | null = null;
@@ -76,33 +86,22 @@ export async function startCheckoutAction(_prev: CheckoutState, formData: FormDa
     if (started.isLocked(key)) return TOO_MANY;
     started.recordFailure(key);
 
-    // Vercel BotID (Basic) on the posts that would open a Stripe session, so card testers cannot script them; the
-    // check costs a round trip, so it comes after everything cheaper. instrumentation-client.ts adds its headers to
-    // this action's POST to /checkout. Bots get the same message as everyone else. A failed check (off Vercel, say)
-    // refuses too. In `next dev` it answers human.
-    let bot: boolean;
-    try {
-      bot = (await checkBotId()).isBot;
-    } catch (err) {
-      console.error("checkout bot check failed", { error: err instanceof Error ? err.name : "unknown" });
-      reportSiteFailure("checkout", err);
-      return { status: "error", message: UNAVAILABLE, errors: {} };
-    }
-    if (bot) {
-      console.warn("checkout refused: bot");
-      return { status: "error", message: UNAVAILABLE, errors: {} };
-    }
+    // On the posts that would open a Stripe session, so card testers cannot script them.
+    if (!(await passesBotCheck("checkout", "checkout"))) return { status: "error", message: UNAVAILABLE, errors: {} };
     // Read after the bot check, and a failed read throws into the catch below, which refuses: never a payment without
     // knowing the spots are not full.
     const full = await readSiteFull(db);
-    if (!full && formData.get("waitlist") === "1") return { status: "error", message: SPOT_OPENED, errors: {} };
+    if (!full && waitlist) return { status: "error", message: SPOT_OPENED, errors: {} };
     // A client already taking a spot may still pay while full (see isCountedClient for the trade-off).
     if (full && !(await isCountedClient(db, checked.value.email))) {
       const joined = await joinWaitlist(db, checked.value);
       if (!joined.ok) return "full" in joined ? WAITLIST_FULL : { status: "waitlisted" };
       url = `/intake?t=${joined.token}`;
     } else {
-      const result = await startCheckout(db, checked.value, origin, (params, options) => getStripe().checkout.sessions.create(params, options), expireSession);
+      // A client taking a spot, on a page that showed the waitlist: the form asks how to pay before anything is charged.
+      const { billing } = checked.value;
+      if (!billing) return oldPage ? OLD_PAGE : { status: "error", message: "Fix the highlighted fields.", errors: { billing: PICK_BILLING } };
+      const result = await startCheckout(db, { ...checked.value, billing }, origin, (params, options) => getStripe().checkout.sessions.create(params, options), expireSession);
       url = result.ok ? result.url : null;
       if (!result.ok) reportSiteFailure("checkout", new NoPaymentPageError());
     }

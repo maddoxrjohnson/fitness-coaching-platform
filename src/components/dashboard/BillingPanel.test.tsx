@@ -40,27 +40,39 @@ describe("the Billing panel", () => {
     expect(buttons(html)).toEqual(["Link to Stripe"]);
   });
 
-  it("says the price per month, for a number of months, or as a one-off", () => {
-    expect(priceRow(render({ price: { amountCents: 15000, currency: "USD", per: "month" } }))).toBe("$150 / month");
+  it("says the price per month, every so many months, for a number of months, or as a one-off", () => {
+    expect(priceRow(render({ price: { amountCents: 15000, currency: "USD", everyMonths: 1 } }))).toBe("$150 / month");
+    expect(priceRow(render({ price: { amountCents: 42000, currency: "USD", everyMonths: 3 } }))).toBe("$420 every 3 months");
     expect(priceRow(render({ price: { amountCents: 25000, currency: "USD", months: 2 } }))).toBe("$250 for 2 months");
     expect(priceRow(render({ price: { amountCents: 12550, currency: "USD", months: 1 } }))).toBe("$125.50 for 1 month");
     expect(priceRow(render({ price: { amountCents: 25000, currency: "USD", months: null } }))).toBe("$250, one-off");
+  });
+
+  it("names the plan by whether and how often it renews, on each payment too", () => {
+    const planRow = (html: string) => /<dt[^>]*>Plan<\/dt><dd[^>]*>(.*?)<\/dd>/.exec(html)?.[1];
+    expect(planRow(render({ plan: "monthly", price: { amountCents: 42000, currency: "USD", everyMonths: 3 } }))).toBe("Every 3 months");
+    expect(planRow(render({ plan: "monthly", price: { amountCents: 15000, currency: "USD", everyMonths: 1 } }))).toBe("Monthly");
+    expect(planRow(render({ plan: "monthly" }))).toBe("Monthly");
+    expect(planRow(render({ plan: "upfront", price: { amountCents: 42000, currency: "USD", months: 3 } }))).toBe("Paid once");
+    const pay = (id: string, kind: "monthly" | "upfront", months: number | null) => ({ id, paidOn: "2026-12-21", kind, months, amountCents: 100, currency: "USD" });
+    const list = render({ payments: [pay("a", "monthly", 6), pay("b", "monthly", null), pay("c", "upfront", 1)] });
+    expect([...list.matchAll(/<span class="dash-muted">([^<]*)<\/span>/g)].map((m) => m[1])).toEqual(["Every 6 months", "Monthly", "Paid once"]);
   });
 
   it("lists the plans that still renew when the client pays for more than one, each linked to Stripe", () => {
     expect(render()).not.toContain("renew");
     const plan = (id: string, paidOn: string, shown: boolean, failing = false) => ({ id, paidOn, shown, failing, url: `https://dashboard.stripe.com/test/subscriptions/${id}` });
     const two = render({ renewing: [plan("sub_A", "2026-12-18", false), plan("sub_B", "2026-12-19", true)] });
-    expect(two).toContain("Stripe renews 2 monthly plans for this client.");
+    expect(two).toContain("Stripe renews 2 plans for this client.");
     expect(two).toContain('href="https://dashboard.stripe.com/test/subscriptions/sub_A"');
     expect(two.match(/\(shown above\)/g)).toHaveLength(1);
     expect(two).toContain("Cancel what they don");
     const behindUpfront = render({ plan: "upfront", renewing: [plan("sub_A", "2026-12-18", false)] });
-    expect(behindUpfront).toContain("Stripe still renews a monthly plan besides the upfront one.");
+    expect(behindUpfront).toContain("Stripe still renews a plan besides the one paid once.");
     expect(behindUpfront).toContain("Cancel what they don");
     // The duplicate was cancelled and one plan is left: never told to cancel that one too.
     const left = render({ plan: "monthly", renewing: [plan("sub_A", "2026-12-18", false)] });
-    expect(left).toContain("They still have this monthly plan");
+    expect(left).toContain("They still have this plan");
     expect(left).not.toContain("Cancel what they don");
     expect(left).toContain("Nothing to do if they are keeping it.");
     // Never called fine while its payments fail.
@@ -71,7 +83,7 @@ describe("the Billing panel", () => {
 
   it("offers no Stripe button in the demo, which has no Stripe behind it", () => {
     vi.stubEnv("DATABASE_URL", "");
-    const html = render({ price: { amountCents: 15000, currency: "USD", per: "month" } });
+    const html = render({ price: { amountCents: 15000, currency: "USD", everyMonths: 1 } });
     expect(buttons(html)).toEqual([]);
     expect(priceRow(html)).toBe("$150 / month");
   });

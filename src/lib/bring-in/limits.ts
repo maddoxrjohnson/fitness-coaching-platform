@@ -5,7 +5,7 @@
 export const BRING_IN_MAX_DURATION_S = 800;
 
 /** How long before that limit no Google call may still run, so a slow call fails with a message instead of the function being cut off. */
-export const BRING_IN_MARGIN_S = 60;
+const BRING_IN_MARGIN_S = 60;
 
 /** The time no Google call of a press that starts at `now` may run past. */
 export const bringInDeadline = (now: number = Date.now()) => new Date(now + (BRING_IN_MAX_DURATION_S - BRING_IN_MARGIN_S) * 1000);

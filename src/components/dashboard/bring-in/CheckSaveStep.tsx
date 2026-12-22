@@ -1,8 +1,8 @@
 "use client";
 
-import { startTransition, useActionState, useEffect, useId, useRef, useState } from "react";
+import { startTransition, useActionState, useId, useRef, useState } from "react";
 import type { BringInFormState, BringInMode } from "@/app/app/bring-in-actions";
-import { IDLE, Outcome, checkedClean, stepForm, useFocusOnAnswer } from "./step-bits";
+import { IDLE, Outcome, checkedClean, stepForm, useFocusOnAnswer, useFocusWhenDone } from "./step-bits";
 
 /**
  * A step's Check and Save. Save opens only after a clean Check on this page (the server checks again before it writes).
@@ -38,12 +38,7 @@ export default function CheckSaveStep({
     outcomeRef.current?.focus();
   };
   useFocusOnAnswer(state, () => (clean ? saveRef.current : checkRef.current), outcomeRef);
-  // The step done after a Save: its buttons go, so focus goes to the outcome rather than being dropped.
-  const wasReady = useRef(ready);
-  useEffect(() => {
-    if (wasReady.current && !ready && document.activeElement === document.body) outcomeRef.current?.focus();
-    wasReady.current = ready;
-  }, [ready]);
+  useFocusWhenDone(ready, outcomeRef);
 
   return (
     <div className="flex min-w-0 flex-col gap-3">

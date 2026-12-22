@@ -15,7 +15,7 @@ import { type Db, rowsOf } from "../../db/types";
 
 const SLOT_KEY = "slot";
 
-export type SignInQueue = {
+type SignInQueue = {
   /** Milliseconds to wait before checking this attempt, or null when the queue is full. */
   claim(): Promise<number | null>;
 };

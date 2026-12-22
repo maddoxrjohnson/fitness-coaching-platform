@@ -9,22 +9,25 @@ import { authSecret } from "@/lib/auth/access";
 import { getSessionEpoch } from "@/lib/auth/session-epoch";
 import { getNow, isDemo } from "@/lib/demo";
 import { disconnectGoogle } from "@/lib/google/connect";
-import { googleRedirectUri, googleStore, oauthClient } from "@/lib/google/env";
+import { dbStoreRefusal, googleRedirectUri, oauthClient } from "@/lib/google/env";
 import { OAUTH_COOKIE, STATE_TTL_SECONDS, googleAuthUrl, newOAuthState, oauthCookieBase, signOAuthState } from "@/lib/google/oauth-state";
 import { getGoogleConnection } from "@/lib/google/store";
 import { tokenKey } from "@/lib/google/token-crypto";
 import { safeAction } from "@/lib/log/safe-action";
-import type { SettingsFormState } from "./checkin-actions";
+import type { SettingsFormState } from "./form-state";
 
 // Server actions are public endpoints: each one re-checks access and re-validates its own input.
 // Each is wrapped (src/lib/log/safe-action.ts) so an unhandled failure logs only its error name and code, never a query's
 // parameters.
 
+const ON_DISK = "This copy uses the Google sign-in saved on this computer.";
+
 /** Why "Connect Google" cannot run on this copy, or null when it can. Messages name a setting, never its value. */
 function connectRefusal(): string | null {
   if (isDemo()) return "The demo has no Google account to connect.";
+  const elsewhere = dbStoreRefusal(ON_DISK);
+  if (elsewhere) return elsewhere;
   try {
-    if (googleStore() !== "db") return "This copy uses the Google sign-in saved on this computer.";
     oauthClient();
     tokenKey();
     googleRedirectUri();
@@ -54,13 +57,8 @@ export const startGoogleConnectAction = safeAction("startGoogleConnectAction", a
 export const disconnectGoogleAction = safeAction("disconnectGoogleAction", async (): Promise<SettingsFormState> => {
   await requireCoach();
   if (isDemo()) return { status: "error", message: "The demo has no Google account to disconnect." };
-  let mode: "db" | "disk";
-  try {
-    mode = googleStore();
-  } catch (e) {
-    return { status: "error", message: e instanceof Error ? e.message : "Google is not set up on this server." };
-  }
-  if (mode !== "db") return { status: "error", message: "This copy uses the Google sign-in saved on this computer." };
+  const elsewhere = dbStoreRefusal(ON_DISK);
+  if (elsewhere) return { status: "error", message: elsewhere };
   const outcome = await disconnectGoogle(await getDb(), { now: getNow() });
   revalidatePath("/app/settings");
   if (outcome === "disconnected") return { status: "saved", message: "Google is disconnected." };

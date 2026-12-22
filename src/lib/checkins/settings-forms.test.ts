@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { validateImportSettings } from "./import-settings";
 import { validateScheduleRule } from "./schedule-store";
 import { formatPhotoGap } from "./schedule-labels";
-import { validateTemplate } from "./questionnaire";
+import { validateTemplate } from "./questionnaire-template";
 import { cleanWhatsappName, parseImportSettingsForm, parsePhotoGap, parseScheduleForm, parseTemplateForm } from "./settings-forms";
 
 const form = (entries: [string, string][]) => {

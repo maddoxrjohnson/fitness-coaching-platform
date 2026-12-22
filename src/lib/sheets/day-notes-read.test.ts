@@ -2,10 +2,10 @@ import { describe, expect, it } from "vitest";
 import { diffPlans } from "../plan/diff";
 import { DIETS, type DietKey, MAX_MEALS, type Plan, emptyPlan } from "../plan/types";
 import { validatePlan } from "../plan/validate";
+import { cellIndex } from "./a1";
 import { DAY_NOTES_CELL_ADDRESSES, mealNotesCell, mealWaterCell, planToDayNotesCells } from "./day-notes-cells";
 import {
   DAY_NOTES_READ_RANGES,
-  type DayNotesReadCell,
   type DayNotesTabsRead,
   dayNotesCellDiffs,
   dayNotesFromSheet,
@@ -15,25 +15,25 @@ import {
   dayNotesTabsFromResponse,
 } from "./day-notes-read";
 import { DAY_TAB, intraRow, mealFirstRow } from "./day-tab-cells";
-import { cellIndex } from "./sheet-write";
+import type { SheetReadCell } from "./sheet-read";
 
 // All data here is made up.
 
-const text = (value: string): DayNotesReadCell => ({ userEnteredValue: { stringValue: value }, effectiveValue: { stringValue: value } });
+const text = (value: string): SheetReadCell => ({ userEnteredValue: { stringValue: value }, effectiveValue: { stringValue: value } });
 /** A number as the template's water box holds it: formatted `0.0`. */
-const water = (value: number, shown = value.toFixed(1)): DayNotesReadCell => ({
+const water = (value: number, shown = value.toFixed(1)): SheetReadCell => ({
   userEnteredValue: { numberValue: value },
   effectiveValue: { numberValue: value },
   formattedValue: shown,
   effectiveFormat: { numberFormat: { type: "NUMBER", pattern: "0.0" } },
 });
 /** A number in an unformatted (General) cell. */
-const plain = (value: number): DayNotesReadCell => ({ userEnteredValue: { numberValue: value }, effectiveValue: { numberValue: value }, formattedValue: String(value) });
-const formula = (source: string, shown: string): DayNotesReadCell => ({ userEnteredValue: { formulaValue: source }, effectiveValue: { stringValue: shown } });
+const plain = (value: number): SheetReadCell => ({ userEnteredValue: { numberValue: value }, effectiveValue: { numberValue: value }, formattedValue: String(value) });
+const formula = (source: string, shown: string): SheetReadCell => ({ userEnteredValue: { formulaValue: source }, effectiveValue: { stringValue: shown } });
 
 /** The template's labels, and what else the read boxes hold that the reader must ignore: the salt boxes, the ADDED SALT labels and the intra lines' formulas. */
-function templateCells(): Record<string, DayNotesReadCell> {
-  const cells: Record<string, DayNotesReadCell> = { M10: text("FOOD SENSITIVITIES"), O20: text("NOTES") };
+function templateCells(): Record<string, SheetReadCell> {
+  const cells: Record<string, SheetReadCell> = { M10: text("FOOD SENSITIVITIES"), O20: text("NOTES") };
   for (let n = 1; n <= MAX_MEALS; n++) {
     const first = mealFirstRow(n);
     cells[`O${first + 5}`] = text("WATER (L)");
@@ -46,9 +46,9 @@ function templateCells(): Record<string, DayNotesReadCell> {
 }
 
 /** Three day tabs as the reader takes them: the template's cells plus `over[diet]` (A1 address to cell). */
-function fakeTabs(over: Partial<Record<DietKey, Record<string, DayNotesReadCell>>> = {}): DayNotesTabsRead {
+function fakeTabs(over: Partial<Record<DietKey, Record<string, SheetReadCell>>> = {}): DayNotesTabsRead {
   const tabOf = (diet: DietKey) => {
-    const rows: DayNotesReadCell[][] = [];
+    const rows: SheetReadCell[][] = [];
     for (const [a1, cell] of Object.entries({ ...templateCells(), ...over[diet] })) {
       const { row, column } = cellIndex(a1);
       (rows[row] ??= [])[column] = cell;
@@ -70,7 +70,7 @@ function notes(): Plan {
 }
 
 /** The tabs holding exactly what the app would write for `plan`. */
-const tabsOf = (plan: Plan, over: Partial<Record<DietKey, Record<string, DayNotesReadCell>>> = {}) => {
+const tabsOf = (plan: Plan, over: Partial<Record<DietKey, Record<string, SheetReadCell>>> = {}) => {
   const app = planToDayNotesCells(plan);
   return fakeTabs(
     Object.fromEntries(
@@ -90,7 +90,7 @@ const tabsOf = (plan: Plan, over: Partial<Record<DietKey, Record<string, DayNote
 };
 
 describe("dayNotesTabsFromResponse", () => {
-  const sheetOf = (title: string, grids: { startRow?: number; startColumn?: number; rowData?: { values?: DayNotesReadCell[] }[] }[]) => ({ properties: { title }, data: grids });
+  const sheetOf = (title: string, grids: { startRow?: number; startColumn?: number; rowData?: { values?: SheetReadCell[] }[] }[]) => ({ properties: { title }, data: grids });
   const boxes = () => [
     { startRow: 9, startColumn: 12, rowData: [{ values: [text("FOOD SENSITIVITIES")] }, { values: [text("Test sensitivity")] }] },
     { startRow: 19, startColumn: 14, rowData: [{ values: [text("NOTES")] }, { values: [text("Test note"), water(1)] }] },

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { formToObject } from "./form";
+import { type Values, dayNameIn, formToObject, getAt, mealCountIn, setAt, shownDays, toStrings } from "./form";
 import { blankDashboard, blankStandardTexts, emptyPlan } from "./types";
 import { validatePlan } from "./validate";
 
@@ -75,5 +75,31 @@ describe("formToObject", () => {
     const fields = leaves(emptyPlan(), "").filter(([path]) => !path.startsWith("standardTexts."));
     const checked = validatePlan(formToObject(fields), { knownFoods: new Set(), knownTsp: new Map() });
     expect(checked.ok ? checked.plan.standardTexts : checked.errors).toEqual(blankStandardTexts());
+  });
+});
+
+describe("the editor's day types", () => {
+  const start = toStrings(emptyPlan()) as Values;
+  const read = (...pairs: [string, string][]) => {
+    const values = setAt(start, ...pairs);
+    return (path: string) => getAt(values, path);
+  };
+
+  it("names a day as the coach typed it, or by its default while the box is empty", () => {
+    expect(dayNameIn(read(["days.high.name", " Test day "]), "high")).toBe("Test day");
+    expect(dayNameIn(read(["days.high.name", "  "]), "high")).toBe("High day");
+    // The values given are left as they were.
+    expect(getAt(start, "days.high.name")).toBe("High day");
+  });
+
+  it("hides the third day when it is off, unless it needs a fix", () => {
+    expect(shownDays(read(), () => false)).toEqual(["high", "low", "refeed"]);
+    expect(shownDays(read(["days.refeed.enabled", "false"]), () => false)).toEqual(["high", "low"]);
+    expect(shownDays(read(["days.refeed.enabled", "false"]), (d) => d === "refeed")).toEqual(["high", "low", "refeed"]);
+  });
+
+  it("counts a day's meals from whatever is typed: whole, from 0 to 8", () => {
+    const counts = ["3", "", "abc", "2.5", "-1", "12"].map((text) => mealCountIn(read(["targets.low.meals", text]), "low"));
+    expect(counts).toEqual([3, 0, 0, 2, 0, 8]);
   });
 });

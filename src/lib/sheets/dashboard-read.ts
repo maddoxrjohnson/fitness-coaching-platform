@@ -1,9 +1,9 @@
 import { DIETS, type DashboardDetails, MAX_KEY_DATES, type Plan, blankDashboard } from "../plan/types";
 import { DATE_RANGE, DIVISION_MAX, FREE_MEAL_MAX, HEIGHT_FT_RANGE, HEIGHT_IN_RANGE, KEY_DATE_EVENT_MAX, PREV_STAGE_WEIGHT_RANGE } from "../plan/validate";
+import { coveredBy, quoted } from "./a1";
 import { type ClientContact, DASHBOARD_CELL_ADDRESSES, DASHBOARD_TAB, FREE_MEAL_CELL, keyDateCell, keyEventCell, planToDashboardCells } from "./dashboard-cells";
-import { type SheetReadCell, type SheetReadResponse, formattedInPart, gridFrom, linkBehindText, typedCellValue } from "./sheet-read";
-import { dateSerial } from "./setup-cells";
-import { cellIndex, quoted } from "./sheet-write";
+import { type PartSaveInput, SHEET_READ_FIELDS, type SheetCellDiffs, type SheetReadCell, type SheetReadResponse, type SheetTabRead, cellOf, gridFrom, holdsSomething, isDateFormat, isOneDecimalFormat, labelsThatDiffer, lostByPlainWrite, partSaveRefusals, tabFromGrids, typedCellValue } from "./sheet-read";
+import { dateSerial, serialDate } from "./setup-cells";
 
 /**
  * Reading the Dashboard details the coach typed by hand on a linked client sheet's Dashboard tab (date of birth,
@@ -17,30 +17,10 @@ import { cellIndex, quoted } from "./sheet-write";
 export const DASHBOARD_READ_RANGE = `${quoted(DASHBOARD_TAB)}!A4:J24`;
 const READ_START = "A4";
 
-/** One `spreadsheets.get` with this mask gives each cell as typed, as computed and as shown, its number format (with its pattern), any link or smart chip it carries, and its text's formatting runs. */
-export const DASHBOARD_READ_FIELDS =
-  "sheets(properties(title),data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue,formattedValue,effectiveFormat(numberFormat(type,pattern)),userEnteredFormat(textFormat(link)),hyperlink,textFormatRuns(startIndex,format),chipRuns))))";
-
-export type DashboardReadCell = SheetReadCell;
-export type DashboardReadResponse = SheetReadResponse;
-
-/** The Dashboard tab as read: `rows[r][c]` from A1, holding only the cells of the read range. */
-export type DashboardTabRead = { rows: readonly (readonly DashboardReadCell[])[] };
+export const DASHBOARD_READ_FIELDS = SHEET_READ_FIELDS;
 
 /** Picks the Dashboard grid out of the response. Throws when the read does not hold the tab from A4. */
-export function dashboardTabFromResponse(body: DashboardReadResponse): DashboardTabRead {
-  const data = gridFrom(body, DASHBOARD_TAB, READ_START);
-  const top = data.startRow ?? 0;
-  const left = data.startColumn ?? 0;
-  const rows: DashboardReadCell[][] = [];
-  (data.rowData ?? []).forEach((row, r) => (row.values ?? []).forEach((cell, c) => ((rows[top + r] ??= [])[left + c] = cell)));
-  return { rows };
-}
-
-const cellAt = (tab: DashboardTabRead, a1: string): DashboardReadCell => {
-  const { row, column } = cellIndex(a1);
-  return tab.rows[row]?.[column] ?? {};
-};
+export const dashboardTabFromResponse = (body: SheetReadResponse): SheetTabRead => tabFromGrids([gridFrom(body, DASHBOARD_TAB, READ_START)]);
 
 const LABELS: Record<string, string> = {
   A5: "Name",
@@ -63,22 +43,14 @@ const LABELS: Record<string, string> = {
  * The cells whose label differs from the template's, as "Dashboard!A8": fourteen labels. Empty means the details are
  * where the reader expects them.
  */
-export function dashboardLayoutProblems(tab: DashboardTabRead): string[] {
-  const shown = (a1: string) => cellAt(tab, a1).effectiveValue?.stringValue ?? "";
-  return Object.entries(LABELS)
-    .filter(([a1, label]) => shown(a1).trim() !== label)
-    .map(([a1]) => `${DASHBOARD_TAB}!${a1}`);
-}
+export const dashboardLayoutProblems = (tab: SheetTabRead): string[] => labelsThatDiffer(tab, LABELS).map((a1) => `${DASHBOARD_TAB}!${a1}`);
 
 /** The cells a merged box covers besides its first: B5:E8 (one box per row), B11:E11, B16:E17 (one per row) and each key date event's H:J. */
 const MERGED_HIDDEN_CELLS: readonly string[] = [
-  ...[5, 6, 7, 8, 11, 16, 17].flatMap((row) => [..."CDE"].map((column) => `${column}${row}`)),
-  ...Array.from({ length: MAX_KEY_DATES }, (_, i) => [..."IJ"].map((column) => `${column}${13 + i}`)).flat(),
+  ...[5, 6, 7, 8, 11, 16, 17].flatMap((row) => coveredBy(`B${row}`, `E${row}`)),
+  ...Array.from({ length: MAX_KEY_DATES }, (_, i) => coveredBy(keyEventCell(i + 1), `J${13 + i}`)).flat(),
 ];
 
-const DAY_MS = 86_400_000;
-/** A date serial (days from 1899-12-30) as YYYY-MM-DD. Call only with a serial inside `DATE_RANGE`. */
-const isoFromSerial = (serial: number) => new Date(Date.UTC(1899, 11, 30) + serial * DAY_MS).toISOString().slice(0, 10);
 const SERIAL_RANGE = [dateSerial(DATE_RANGE[0]), dateSerial(DATE_RANGE[1])] as const;
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -111,12 +83,7 @@ export function dobFromText(text: string, today: string): string | null {
   return isRealDate(year, month, day) ? `${year}-${pad(month)}-${pad(day)}` : null;
 }
 
-/** The number formats a date cell may have; the template's date cells are DATE. */
-const DATE_FORMATS = new Set(["DATE", "TIME", "DATE_TIME"]);
-/** The template formats the previous stage weight `0.0`; the app writes the number into it (Update sheet sets the value and clears only the link, so the number format stays). */
-const WEIGHT_FORMAT = { type: "NUMBER", pattern: "0.0" };
-
-export type DashboardRead = {
+type DashboardRead = {
   /** The details as typed on the sheet (text trimmed), `managed` on. Not validated: the caller runs them through `validatePlan`. */
   dashboard: DashboardDetails;
   /** Cells the reader cannot take, with why. Any of these means the details must not be saved. */
@@ -129,27 +96,21 @@ export type DashboardRead = {
  * Reads the Dashboard details cells. `today` (YYYY-MM-DD, the client's date) settles a two-digit year of birth. Call
  * only when `dashboardLayoutProblems` is empty; otherwise the cells mean something else.
  */
-export function dashboardFromSheet(tab: DashboardTabRead, today: string): DashboardRead {
+export function dashboardFromSheet(tab: SheetTabRead, today: string): DashboardRead {
   const problems: string[] = [];
   const sheet: Record<string, string | number> = {};
   const atOf = (a1: string) => `${DASHBOARD_TAB}!${a1}`;
 
-  /** False (with the problem noted) when the cell carries a smart chip, a link to anything but its own text, or formatting on part of its text. */
-  const linkFree = (cell: DashboardReadCell, a1: string, text: string): boolean => {
-    // A chip keeps only its title or a placeholder as typed text, so it could compare as equal and still be lost.
-    if (cell.chipRuns?.length) problems.push(`${atOf(a1)} holds a smart chip (a link, date or person shown as a chip); type the value itself on the sheet`);
-    // The app writes plain text, so a link hidden behind other text would be lost; a typed address Sheets linked to
-    // itself, alone or in a sentence, is fine, an email address linked as "mailto:" included.
-    else if (linkBehindText(cell, text, { mailto: true })) problems.push(`${atOf(a1)} holds a link behind other text; type the address itself on the sheet`);
-    // The app writes plain text, so bold, a colour or the like on part of it would be lost.
-    else if (formattedInPart(cell)) problems.push(`${atOf(a1)} holds text formatted in part (bold, colour and the like); Update sheet would drop that formatting, so retype the text on the sheet (Clear formatting would also wipe the cell's own font and wrap)`);
-    else return true;
-    return false;
+  /** False (with the problem noted) when the cell carries a smart chip, a link to anything but its own text (an email address linked as "mailto:" plus itself is fine), or formatting on part of its text. */
+  const linkFree = (cell: SheetReadCell, a1: string, text: string): boolean => {
+    const problem = lostByPlainWrite(cell, atOf(a1), text, { chip: "(a link, date or person shown as a chip); type the value itself", mailto: true });
+    if (problem !== null) problems.push(problem);
+    return problem === null;
   };
 
   /** A text cell, trimmed as validation stores it; "" when it cannot be taken. A plain number is taken as its text. `max` null: no cap (name, email and phone are only compared with the client record). */
   const readText = (a1: string, max: number | null): string => {
-    const cell = cellAt(tab, a1);
+    const cell = cellOf(tab, a1);
     const got = typedCellValue(cell, atOf(a1));
     sheet[a1] = "";
     if ("problem" in got) problems.push(got.problem);
@@ -164,7 +125,7 @@ export function dashboardFromSheet(tab: DashboardTabRead, today: string): Dashbo
    * another way): true. Anything else that is not a number: false with the problem noted, or null when it is a
    * number for the caller to take.
    */
-  const emptyOrNotNumber = (cell: DashboardReadCell, a1: string, what: string): boolean | null => {
+  const emptyOrNotNumber = (cell: SheetReadCell, a1: string, what: string): boolean | null => {
     if (cell.userEnteredValue?.numberValue !== undefined) return null;
     const got = typedCellValue(cell, atOf(a1));
     if ("problem" in got) problems.push(got.problem);
@@ -183,14 +144,14 @@ export function dashboardFromSheet(tab: DashboardTabRead, today: string): Dashbo
    * General cell). `whole` asks for a whole number, otherwise at most one decimal.
    */
   const readNumber = (a1: string, [min, max]: readonly [number, number], opts: { whole: boolean; format: "0.0" | null; what: string }): number | null => {
-    const cell = cellAt(tab, a1);
+    const cell = cellOf(tab, a1);
     const at = atOf(a1);
     sheet[a1] = "";
     if (emptyOrNotNumber(cell, a1, opts.what) !== null) return null;
     const n = cell.userEnteredValue?.numberValue ?? 0;
     const format = cell.effectiveFormat?.numberFormat;
-    if (DATE_FORMATS.has(format?.type ?? "")) problems.push(`${at} is a date or time, not ${opts.what}; retype it on the sheet as a number`);
-    else if (opts.format !== null && (format?.type !== WEIGHT_FORMAT.type || format.pattern !== WEIGHT_FORMAT.pattern)) problems.push(`${at} is a number not shown in the template's 0.0 format; give the cell that format on the sheet`);
+    if (isDateFormat(format)) problems.push(`${at} is a date or time, not ${opts.what}; retype it on the sheet as a number`);
+    else if (opts.format !== null && !isOneDecimalFormat(format)) problems.push(`${at} is a number not shown in the template's 0.0 format; give the cell that format on the sheet`);
     else if (opts.format === null && cell.formattedValue !== String(n)) problems.push(`${at} is a number shown through a number format (a percent, fixed decimals or the like); clear the cell's format on the sheet`);
     else if (n < min || n > max) problems.push(`${at} is not ${opts.what} from ${min} to ${max}`);
     else if (opts.whole && !Number.isInteger(n)) problems.push(`${at} is not a whole number; retype it on the sheet`);
@@ -204,21 +165,21 @@ export function dashboardFromSheet(tab: DashboardTabRead, today: string): Dashbo
   };
 
   /** A number that is a whole-day date in a date-formatted cell, as YYYY-MM-DD; null with the problem noted otherwise. */
-  const dateOf = (cell: DashboardReadCell, a1: string, n: number): string | null => {
+  const dateOf = (cell: SheetReadCell, a1: string, n: number): string | null => {
     const at = atOf(a1);
     if (cell.effectiveFormat?.numberFormat?.type !== "DATE") problems.push(`${at} is not a date (a number, a time or a date with a time); retype it on the sheet as a date`);
     else if (!Number.isInteger(n)) problems.push(`${at} holds a date with a time of day; retype it on the sheet as a date alone`);
     else if (n < SERIAL_RANGE[0] || n > SERIAL_RANGE[1]) problems.push(`${at} is a date outside 1900 to 2100; retype it on the sheet`);
     else if (linkFree(cell, a1, String(n))) {
       sheet[a1] = n;
-      return isoFromSerial(n);
+      return serialDate(n);
     }
     return null;
   };
 
   /** A date cell (end date or a key date): a whole-day date, or empty; anything else is refused. */
   const readDate = (a1: string): string | null => {
-    const cell = cellAt(tab, a1);
+    const cell = cellOf(tab, a1);
     sheet[a1] = "";
     if (emptyOrNotNumber(cell, a1, "a date") !== null) return null;
     return dateOf(cell, a1, cell.userEnteredValue?.numberValue ?? 0);
@@ -226,7 +187,7 @@ export function dashboardFromSheet(tab: DashboardTabRead, today: string): Dashbo
 
   /** The date of birth: text as M/D/YY, MM/DD/YY or MM/DD/YYYY, or a whole-day date (Sheets turns a date typed into a General cell into one). */
   const readDob = (a1: string): string | null => {
-    const cell = cellAt(tab, a1);
+    const cell = cellOf(tab, a1);
     const at = atOf(a1);
     sheet[a1] = "";
     const n = cell.userEnteredValue?.numberValue;
@@ -264,6 +225,7 @@ export function dashboardFromSheet(tab: DashboardTabRead, today: string): Dashbo
   dashboard.dob = readDob("B8");
   dashboard.heightFt = readNumber("B9", HEIGHT_FT_RANGE, { whole: true, format: null, what: "a number of feet" });
   dashboard.heightIn = readNumber("D9", HEIGHT_IN_RANGE, { whole: false, format: null, what: "a number of inches" });
+  // The template formats the previous stage weight `0.0`; the app writes the number into it (Update sheet sets the value and clears only the link, so the number format stays).
   dashboard.prevStageWeight = readNumber("B11", PREV_STAGE_WEIGHT_RANGE, { whole: false, format: "0.0", what: "a weight in lbs" });
   dashboard.endDate = readDate("B16");
   dashboard.division = readText("B17", DIVISION_MAX);
@@ -271,11 +233,9 @@ export function dashboardFromSheet(tab: DashboardTabRead, today: string): Dashbo
   // All three, a hidden third day's included: the app writes the free meal for each day type as stored.
   for (const diet of DIETS) dashboard.freeMeal[diet] = readText(FREE_MEAL_CELL[diet], FREE_MEAL_MAX);
   // Only a merged box's first cell is read, so anything typed in its other cells (a merge undone on the sheet) would go unseen.
-  for (const a1 of MERGED_HIDDEN_CELLS) {
-    const cell = cellAt(tab, a1);
-    if (cell.userEnteredValue !== undefined || cell.chipRuns?.length)
+  for (const a1 of MERGED_HIDDEN_CELLS)
+    if (holdsSomething(cellOf(tab, a1)))
       problems.push(`${atOf(a1)} holds something inside a details box but outside its first cell (the box may have been unmerged); move it into the box's first cell or clear it`);
-  }
   return { dashboard, problems, sheet };
 }
 
@@ -308,15 +268,11 @@ const CONTACT_CLEAN: Record<string, (s: string) => string> = {
   B7: (s) => s.trim(),
 };
 
-export type DashboardCellDiffs = {
-  /** Cells where Update sheet would put something else than the sheet holds now. */
-  differ: string[];
-  /**
-   * Cells that would read the same but be stored another way: a number held as text, spaces around the text dropped,
-   * a contact detail that differs from the record only as the contact form cleans it, or a date of birth stored as a
-   * date or in another text form.
-   */
-  sameText: string[];
+/**
+ * `sameText` here also holds a contact detail that differs from the record only as the contact form cleans it, and a
+ * date of birth stored as a date or in another text form.
+ */
+type DashboardCellDiffs = SheetCellDiffs & {
   /**
    * Name, email or phone cells the sheet leaves blank where the client record has the detail: Update sheet fills them
    * in, which adds to what the client sees rather than changing it, so they do not stop a save.
@@ -355,17 +311,6 @@ export function dashboardCellDiffs(plan: Plan, contact: ClientContact, read: Pic
   return { differ, sameText, filled };
 }
 
-/**
- * Why read Dashboard details must not be saved; empty means they may be. `otherChanges` is the number of plan fields
- * outside the Dashboard details that saving would change (it must be none: the reader only adds the details).
- */
-export function dashboardSaveRefusals(input: { read: DashboardRead; hasPlan: boolean; alreadyManaged: boolean; valid: boolean; diffs: DashboardCellDiffs; otherChanges: number }): string[] {
-  const refusals: string[] = [];
-  if (!input.hasPlan) refusals.push("the client has no saved plan to add the Dashboard details to");
-  if (input.alreadyManaged) refusals.push("the app already manages this client's Dashboard details (edit them in the plan editor)");
-  if (input.read.problems.length) refusals.push(`${input.read.problems.length} Dashboard details problem(s) on the sheet`);
-  if (!input.valid) refusals.push("the plan with the Dashboard details does not validate");
-  if (input.diffs.differ.length) refusals.push(`${input.diffs.differ.length} Dashboard details cell(s) would change at the next Update sheet`);
-  if (input.otherChanges) refusals.push(`${input.otherChanges} plan field(s) outside the Dashboard details would change`);
-  return refusals;
-}
+/** Why read Dashboard details must not be saved; empty means they may be. */
+export const dashboardSaveRefusals = (input: PartSaveInput & { diffs: Partial<DashboardCellDiffs> }): string[] =>
+  partSaveRefusals(input, { name: "Dashboard details", pronoun: "them", cells: "Dashboard details", problems: "Dashboard details problem(s) on the sheet", outside: "the Dashboard details" });

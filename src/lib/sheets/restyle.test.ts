@@ -1,28 +1,17 @@
 import { isDeepStrictEqual } from "node:util";
 import { describe, expect, it } from "vitest";
+import { cellIndex } from "./a1";
 import { CLIENT_TABS } from "./client-file";
 import type { GoogleApi } from "./google-api-type";
 import { HIGHLIGHT_FILL, HIGHLIGHT_MARKER } from "./highlight";
-import {
-  ALLOW_EXTERNAL_IMAGES_REQUEST,
-  CELL_FORMAT_FIELDS,
-  DEFAULT_FONT_REQUEST,
-  LOGO_FORMULA,
-  LOGO_URL,
-  WRAP_FIELD,
-  RestyleBatchError,
-  type RestyleCell,
-  type RestyleRead,
-  type RestyleSheet,
-  type RestyleTextFormat,
-  logoUrlLive,
-  planRestyle,
-  restyleBatches,
-  restyleSheet,
-  rgbOf,
-  conditionWritable,
-} from "./restyle";
-import { cellIndex, type SheetsRequest } from "./sheet-write";
+import { DEFAULT_FONT_REQUEST, RestyleBatchError, logoUrlLive, restyleSheet } from "./restyle";
+import { WRAP_FIELD } from "./restyle-logbook";
+import { ALLOW_EXTERNAL_IMAGES_REQUEST, LOGO_FORMULA, LOGO_URL } from "./restyle-logo";
+import { planRestyle, restyleBatches } from "./restyle-plan";
+import type { RestyleCell, RestyleRead, RestyleSheet, RestyleTextFormat } from "./restyle-read";
+import { rgbOf } from "./restyle-rules";
+import { CELL_FORMAT_FIELDS, conditionWritable } from "./restyle-tab";
+import type { SheetsRequest } from "./sheet-write";
 
 // --- Fixture helpers ------------------------------------------------------------------------------------------------
 

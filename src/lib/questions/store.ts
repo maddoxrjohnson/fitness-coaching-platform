@@ -2,23 +2,28 @@ import { asc, count, desc, eq, inArray, isNotNull, isNull, lt, sql } from "drizz
 import { auditLog, questions } from "../../db/schema";
 import { type Db, rowsOf } from "../../db/types";
 import { EMAIL, LIMITS, fieldText as text } from "../applications/validate";
-import { isDemo } from "../demo";
 import { confirmsDelete, isDeleteWord } from "../people/confirm-name";
-import { RETENTION_MONTHS, monthsBefore } from "../people/purge";
+import { RETENTION_MONTHS, monthsBefore, purgeOnLoad } from "../people/purge";
 import { QUESTION_MAX, QUESTIONS_PAGE_SIZE } from "./limits";
 
-export type QuestionInput = { name: string; email: string; body: string };
+/** `callTimes` is when the asker is free for the free call they ticked for; null when they asked for no call. */
+type QuestionInput = { name: string; email: string; body: string; callTimes: string | null };
 
-export type QuestionErrors = Partial<Record<"name" | "email" | "body", string>>;
+export type QuestionErrors = Partial<Record<"name" | "email" | "body" | "callTimes", string>>;
 
-export type QuestionCheck = { ok: true; value: QuestionInput } | { ok: false; errors: QuestionErrors };
+type QuestionCheck = { ok: true; value: QuestionInput } | { ok: false; errors: QuestionErrors };
 
-/** Checks the /ask form: name and email as the checkout form does, and the question. */
+/**
+ * Checks the /ask form: name and email as the checkout form does, the question, and, when the free call box is ticked
+ * (`call` is "1"), when the asker is free. Unticked, any times sent are dropped.
+ */
 export function validateQuestion(raw: Record<string, unknown>): QuestionCheck {
   const errors: QuestionErrors = {};
   const name = text(raw.name).replace(/\s+/g, " ");
   const email = text(raw.email).toLowerCase();
   const body = text(raw.body);
+  const call = raw.call === "1";
+  const callTimes = call ? text(raw.callTimes) : "";
 
   if (!name) errors.name = "Enter your name.";
   else if (name.length > LIMITS.name) errors.name = `Keep your name under ${LIMITS.name} characters.`;
@@ -26,22 +31,26 @@ export function validateQuestion(raw: Record<string, unknown>): QuestionCheck {
   if (!email) errors.email = "Enter your email.";
   else if (email.length > LIMITS.email || !EMAIL.test(email)) errors.email = "Enter a valid email address.";
 
-  if (!body) errors.body = "Write your question.";
-  else if ([...body].length > QUESTION_MAX) errors.body = `Keep your question under ${QUESTION_MAX} characters.`;
+  // With the call box ticked the field asks for their goal (src/components/ask/AskForm.tsx), so its messages say so.
+  if (!body) errors.body = call ? "Tell me your goal." : "Write your question.";
+  else if ([...body].length > QUESTION_MAX) errors.body = call ? `Keep this under ${QUESTION_MAX} characters.` : `Keep your question under ${QUESTION_MAX} characters.`;
+
+  if (call && !callTimes) errors.callTimes = "Say when you are free.";
+  else if ([...callTimes].length > QUESTION_MAX) errors.callTimes = `Keep this under ${QUESTION_MAX} characters.`;
 
   if (Object.keys(errors).length) return { ok: false, errors };
-  return { ok: true, value: { name, email, body } };
+  return { ok: true, value: { name, email, body, callTimes: call ? callTimes : null } };
 }
 
 /**
  * Saves a question from /ask. Plain SQL naming only these columns, and no RETURNING: the hosted site's role may insert
- * these three and read nothing back (scripts/site-role.sql). Nothing is sent to the asker.
+ * these four and read nothing back (scripts/site-role.sql). Nothing is sent to the asker.
  */
 export async function insertQuestion(db: Db, input: QuestionInput): Promise<void> {
-  await db.execute(sql`insert into questions (name, email, body) values (${input.name}, ${input.email}, ${input.body})`);
+  await db.execute(sql`insert into questions (name, email, body, call_times) values (${input.name}, ${input.email}, ${input.body}, ${input.callTimes})`);
 }
 
-export type QuestionRow = { id: string; name: string; email: string; body: string; createdAt: Date; answeredAt: Date | null };
+export type QuestionRow = { id: string; name: string; email: string; body: string; callTimes: string | null; createdAt: Date; answeredAt: Date | null };
 
 /** One page of a list: its rows, how many the whole list holds, and which page of how many this is (from 1). */
 export type QuestionPage = { rows: QuestionRow[]; total: number; page: number; pages: number };
@@ -54,7 +63,7 @@ export const pageNumber = (raw: unknown): number => (typeof raw === "string" && 
  * latest answered first. A page past the end gives the last one.
  */
 export async function listQuestions(db: Db, at: { fresh?: number; answered?: number } = {}): Promise<{ fresh: QuestionPage; answered: QuestionPage }> {
-  const cols = { id: questions.id, name: questions.name, email: questions.email, body: questions.body, createdAt: questions.createdAt, answeredAt: questions.answeredAt };
+  const cols = { id: questions.id, name: questions.name, email: questions.email, body: questions.body, callTimes: questions.callTimes, createdAt: questions.createdAt, answeredAt: questions.answeredAt };
   const [n] = await db.select({ fresh: sql<number>`(count(*) filter (where ${questions.answeredAt} is null))::int`, answered: count(questions.answeredAt) }).from(questions);
   const span = (total: number, wanted = 1) => {
     const pages = Math.max(1, Math.ceil(total / QUESTIONS_PAGE_SIZE));
@@ -89,7 +98,7 @@ export async function setQuestionAnswered(db: Db, id: string, answered: boolean,
   });
 }
 
-export type DeleteQuestionResult = { ok: true } | { ok: false; message: string };
+type DeleteQuestionResult = { ok: true } | { ok: false; message: string };
 
 /** Deletes one question once its asker's name (or the word delete) is typed to confirm, with an audit row holding the id only. */
 export async function deleteQuestion(db: Db, id: string, confirmName: string): Promise<DeleteQuestionResult> {
@@ -103,7 +112,7 @@ export async function deleteQuestion(db: Db, id: string, confirmName: string): P
   });
 }
 
-export type DeleteQuestionsResult = { ok: true; deleted: number } | { ok: false; message: string };
+type DeleteQuestionsResult = { ok: true; deleted: number } | { ok: false; message: string };
 
 /**
  * Deletes the questions ticked on one page of a list, once the word "delete" is typed, with an audit row for each
@@ -148,16 +157,5 @@ export async function purgeOldQuestions(db: Db, now: Date): Promise<number> {
   });
 }
 
-/**
- * The purge the Questions page runs as it loads. Never in the demo (its data is generated and its clock frozen). A
- * failure is logged and the page goes on. Returns the count, or null when it did not run or failed.
- */
-export async function purgeOnQuestionsLoad(db: Db, now: Date): Promise<number | null> {
-  if (isDemo()) return null;
-  try {
-    return await purgeOldQuestions(db, now);
-  } catch (err) {
-    console.error("question purge failed", { error: err instanceof Error ? err.name : "unknown" });
-    return null;
-  }
-}
+/** The purge the Questions page runs as it loads. */
+export const purgeOnQuestionsLoad = (db: Db, now: Date) => purgeOnLoad("question", purgeOldQuestions, db, now);

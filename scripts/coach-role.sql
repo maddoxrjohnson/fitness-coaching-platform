@@ -9,7 +9,7 @@
 -- What uses it (checked against the code; scripts/coach-role.test.ts runs a few of these paths as this
 -- role): every dashboard page and action, the sign-in (the throttle and TOTP replay guard, auth_throttle and auth_totp),
 -- and the coach crons. The code uses only DML, row locks (FOR UPDATE, SKIP LOCKED), pg_advisory_xact_lock with hashtext
--- (lockEmail, src/lib/applications/convert.ts) and gen_random_uuid, all executable by PUBLIC, plus our two SECURITY
+-- (lockEmail, src/lib/applications/convert.ts) and gen_random_uuid, all executable by PUBLIC, plus our own SECURITY
 -- DEFINER functions granted below. No TRUNCATE, DDL, LOCK TABLE, setval, COPY or temporary tables. The public site's
 -- checkout delete functions (drizzle/0029_site_checkout_guard.sql) are not granted: the coach deletes checkouts
 -- directly, and that migration's trigger, which stops the site's role changing a paid checkout, does not apply here.
@@ -24,8 +24,8 @@
 -- 0032 make.
 -- The role and its password are made outside git with SQL, never here and never in the Neon console: Neon gives roles
 -- made in its console `neon_superuser` (which can make roles and reads and writes everything), so the check below
--- refuses a role that holds any other role. A restore with --clean (copy-db-to-neon.sh --force) drops these grants with
--- the tables, so run this again after one.
+-- refuses a role that holds any other role. A pg_restore --clean drops these grants with the tables, so
+-- run this again after one.
 --
 -- New tables need no change here: the default privileges below give coach_app the same DML on every table (and
 -- sequence) the owner makes later, so a migration that adds a table works for the coach app without a rerun. That holds
@@ -111,8 +111,8 @@ ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE O
 ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT USAGE, SELECT ON SEQUENCES TO coach_app;
 
 -- The prices (getPricing, src/lib/site/pricing-store.ts, which savePricing also reads), through the function the
--- public site uses (drizzle/0026_site_pricing.sql). The REVOKE repeats the migration's: a restore with --no-privileges
--- (copy-db-to-neon.sh) brings the function back executable by PUBLIC, and rerunning this file must close that.
+-- public site uses (drizzle/0026_site_pricing.sql). The REVOKE repeats the migration's: a pg_restore --no-privileges
+-- brings the function back executable by PUBLIC, and rerunning this file must close that.
 REVOKE EXECUTE ON FUNCTION site_pricing() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION site_pricing() TO coach_app;
 
@@ -129,7 +129,7 @@ REVOKE EXECUTE ON FUNCTION site_purge_questions(timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION site_purge_questions(timestamptz) TO coach_app;
 
 -- The waitlist on the Questions page: whether the site shows full (site_capacity) and the waitlist purge as the page
--- loads (site_purge_waitlist), both from drizzle/0032_waitlist.sql, through the same functions as the public site. The
+-- loads (site_purge_waitlist), both from drizzle/0033_offer_spot.sql, through the same functions as the public site. The
 -- REVOKEs repeat the migration's, as above.
 REVOKE EXECUTE ON FUNCTION site_capacity() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION site_capacity() TO coach_app;

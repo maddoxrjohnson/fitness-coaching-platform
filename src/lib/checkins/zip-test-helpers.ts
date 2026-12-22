@@ -4,7 +4,7 @@
  */
 import { crc32, deflateRawSync } from "node:zlib";
 
-export type TestZipFile = {
+type TestZipFile = {
   name: string;
   data: Uint8Array | string;
   /** 0 stored, 8 deflate (default). */

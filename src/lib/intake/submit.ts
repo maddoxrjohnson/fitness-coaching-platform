@@ -23,7 +23,7 @@ export type IntakeLinkState = "invalid" | "confirming" | "repeat" | "submitted" 
  */
 export const INTAKE_LINK_TTL_MS = 14 * 86_400_000;
 
-export type LinkedCheckout = {
+type LinkedCheckout = {
   id: string;
   email: string;
   status: "open" | "pending" | "paid" | "waitlist";
@@ -38,7 +38,7 @@ export type LinkedCheckout = {
  * Lapsed and archived clients coming back get the form again. Read through intakeNeededFor, which keeps the decision
  * made when the checkout was paid (or started settling), so a later stage change does not flip it.
  */
-export async function isRepeatBuyer(db: Db, checkout: Pick<LinkedCheckout, "email" | "createdAt">): Promise<boolean> {
+async function isRepeatBuyer(db: Db, checkout: Pick<LinkedCheckout, "email" | "createdAt">): Promise<boolean> {
   const [row] = await db
     .select({ id: clients.id })
     .from(clients)
@@ -56,7 +56,7 @@ export async function isRepeatBuyer(db: Db, checkout: Pick<LinkedCheckout, "emai
 
 /**
  * Whether the checkout's payer is asked for the intake: the decision recorded when it became pending or paid (the
- * Stripe webhook, src/lib/billing/events.ts), or, for a row without one (open, or from before the column), the rule now.
+ * Stripe webhook, src/lib/billing/session-events.ts), or, for a row without one (open, or from before the column), the rule now.
  */
 export async function intakeNeededFor(db: Db, checkout: Pick<LinkedCheckout, "email" | "createdAt" | "intakeNeeded">): Promise<boolean> {
   return checkout.intakeNeeded ?? !(await isRepeatBuyer(db, checkout));
@@ -105,7 +105,7 @@ export async function intakeLinkState(db: Db, token: unknown, now: Date = new Da
   return (await intakeLink(db, token, now)).state;
 }
 
-export type SubmitResult =
+type SubmitResult =
   /** `waitlisted`: the intake joined a waitlist entry, so nothing is paid and no client is linked. */
   | { ok: true; waitlisted?: true }
   | { ok: false; state: Exclude<IntakeLinkState, "form"> }
@@ -117,9 +117,10 @@ export type SubmitResult =
  * Saves a payer's intake and waiver signature, once per checkout. In one transaction that locks the checkout row
  * first, as the webhook's paid-checkout handling does, so the two run one after the other: whichever comes second links
  * the client and seeds the check-in schedule through site_link_intake (drizzle/0024_site_link_intake.sql): here, when
- * the checkout is already paid; otherwise sessionPaid in src/lib/billing/events.ts. Every check the page made is made again under the lock. `raw.waiverVersion` and `raw.waiverSha256`
- * are the version and text hash the page showed; if either differs from the current waiver the form is refused, so
- * nobody signs a text they were not shown (the hash catches a text edited without a new version).
+ * the checkout is already paid; otherwise sessionPaid in src/lib/billing/session-events.ts. Every check the page made is
+ * made again under the lock. `raw.waiverVersion` and `raw.waiverSha256` are the version and text hash the page showed; if
+ * either differs from the current waiver the form is refused, so nobody signs a text they were not shown (the hash
+ * catches a text edited without a new version).
  */
 export async function submitIntake(db: Db, token: unknown, raw: Record<string, unknown>, now: Date = new Date()): Promise<SubmitResult> {
   const hash = hashIntakeToken(token);

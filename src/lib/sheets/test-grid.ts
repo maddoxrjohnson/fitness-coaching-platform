@@ -1,14 +1,15 @@
-import { CLIENT_TABS, type ClientFileWrites } from "./client-file";
+import { a1, cellIndex, gridRange, quoted } from "./a1";
+import { CLIENT_TABS, COACHING_TAB, type ClientFileWrites, FOOD_MENU_TAB } from "./client-file";
 import { COACHING_LOG_FIRST_ROW, COACHING_LOG_WEEKS, MANAGED_FORMULA_ADDRESSES, coachingAssumedFormulas, templateCoachingFormulas } from "./client-formulas";
 import { DAY_TAB, intraRow } from "./day-tab-cells";
 import { CLIENT_PROTECTION, CLIENT_PROTECTION_DESCRIPTION, type ClientTab, type GridRange, type ProtectedRange } from "./protection";
-import { CELL_WRITE_FIELDS, COACHING_TAB, FOOD_MENU_TAB, cellIndex, gridRange, preparedTemplateWrites, quoted } from "./sheet-write";
+import { CELL_WRITE_FIELDS, preparedTemplateWrites } from "./sheet-write";
 
 /** Test helper: what a fake Google holds in one cell: a number or text, or a formula with (optionally) the value it computes to. */
 export type FakeCell = string | number | { formula: string; value?: unknown } | undefined;
 
 /** Test helper: what a fake Google shows as a formula cell's computed value when the test gave none. */
-export const COMPUTED = "(computed)";
+const COMPUTED = "(computed)";
 
 /**
  * Test helper for fake Googles: what a values read returns for a stored cell under a `valueRenderOption`. With
@@ -24,13 +25,6 @@ export function renderCell(stored: unknown, render: string | null): unknown {
 /** Test helper: a placeholder formula in every cell the app manages (`MANAGED_FORMULA_ADDRESSES`), by key ("'Tab'!B5"), as a client file holds before an update. */
 export function managedFormulaCells(): Map<string, FakeCell> {
   return new Map([...MANAGED_FORMULA_ADDRESSES].flatMap(([tab, cells]) => [...cells].map((address): [string, FakeCell] => [`${quoted(tab)}!${address}`, { formula: '=""' }])));
-}
-
-/** Test helper: the A1 name of a zero-based column and row. */
-function a1(column: number, row: number): string {
-  let name = "";
-  for (let n = column + 1; n > 0; n = Math.floor((n - 1) / 26)) name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
-  return `${name}${row + 1}`;
 }
 
 /**
@@ -61,7 +55,7 @@ export const rowKey = (tab: string, row: number) => `${quoted(tab)}!${row}`;
  * `buildCellWrites` builds it (whole rows, `hiddenByUser` false and nothing else); undefined for any other kind of
  * request. Throws on an `updateDimensionProperties` of another shape, since the app must never hide or resize a row.
  */
-export function shownRowsOf(request: Record<string, unknown>, titleOf: (sheetId: number) => string | undefined): { tab: string; rows: number[] } | undefined {
+function shownRowsOf(request: Record<string, unknown>, titleOf: (sheetId: number) => string | undefined): { tab: string; rows: number[] } | undefined {
   const u = request.updateDimensionProperties as { range?: { sheetId: number; dimension?: string; startIndex: number; endIndex: number }; properties?: Record<string, unknown>; fields?: string } | undefined;
   if (!u) return undefined;
   const tab = u.range ? titleOf(u.range.sheetId) : undefined;

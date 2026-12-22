@@ -4,29 +4,20 @@ import { connection } from "next/server";
 import DeleteQuestionForm from "@/components/dashboard/questions/DeleteQuestionForm";
 import DeleteSeveralForm from "@/components/dashboard/questions/DeleteSeveralForm";
 import OfferSpotButton from "@/components/dashboard/questions/OfferSpotButton";
-import Under18Badge from "@/components/dashboard/Under18Badge";
+import CallBadge from "@/components/dashboard/CallBadge";
+import { coachDate, coachTime } from "@/components/dashboard/coach-time";
+import IntakeAnswerRows from "@/components/dashboard/IntakeAnswerRows";
 import { getDb } from "@/db/client";
 import { requireCoach } from "@/lib/auth";
 import { WAITLIST_DELETE_MAX, listUnfinished, listWaitlist, purgeWaitlistOnLoad, type UnfinishedEntry, type WaitlistEntry } from "@/lib/billing/waitlist";
-import { COACH_TIMEZONE, getNow } from "@/lib/demo";
+import { WEEKDAY_NAMES } from "@/lib/checkins/schedule-labels";
+import { getNow } from "@/lib/demo";
 import { mailto } from "@/lib/mailto";
 import { listQuestions, pageNumber, purgeOnQuestionsLoad, type QuestionPage, type QuestionRow } from "@/lib/questions/store";
 import { capacityLine } from "@/lib/site/capacity";
 import { capacityStatus } from "@/lib/site/capacity-store";
+import { monthsLabel } from "@/lib/site/pricing";
 import { markWaitlistSeenAction, setQuestionAnsweredAction } from "../question-actions";
-
-const when = new Intl.DateTimeFormat("en-US", {
-  timeZone: COACH_TIMEZONE,
-  weekday: "short",
-  day: "numeric",
-  month: "short",
-  hour: "numeric",
-  minute: "2-digit",
-});
-
-const day = new Intl.DateTimeFormat("en-US", { timeZone: COACH_TIMEZONE, day: "numeric", month: "short", year: "numeric" });
-
-const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 
 // Sets the question to answered (`to` true) or back to new.
 function AnsweredButton({ id, to }: { id: string; to: boolean }) {
@@ -47,8 +38,9 @@ function QuestionCard({ q }: { q: QuestionRow }) {
     <article className="dash-panel flex flex-col gap-3 p-5">
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
         <h3 className="dash-display m-0 text-[22px]">{q.name}</h3>
-        <span className="dash-muted">{when.format(q.createdAt)}</span>
+        <span className="dash-muted">{coachTime(q.createdAt)}</span>
         {answered ? null : <span className="dash-badge">New</span>}
+        {q.callTimes === null ? null : <CallBadge className="" />}
       </div>
       <p className="m-0 break-words">
         <a href={mailto(q.email)} className="underline underline-offset-4">
@@ -56,6 +48,12 @@ function QuestionCard({ q }: { q: QuestionRow }) {
         </a>
       </p>
       <p className="m-0 whitespace-pre-wrap break-words">{q.body}</p>
+      {q.callTimes === null ? null : (
+        <div className="flex flex-col gap-1">
+          <h4 className="dash-muted m-0 text-[13px] font-normal">Free for a call</h4>
+          <p className="m-0 whitespace-pre-wrap break-words">{q.callTimes}</p>
+        </div>
+      )}
       <div className="flex flex-wrap gap-3">
         <AnsweredButton id={q.id} to={!answered} />
       </div>
@@ -83,7 +81,7 @@ function QuestionList({ list, which, at }: { list: QuestionPage; which: "new" | 
       <DeleteSeveralForm
         key={`delete-${at[which] ?? "1"}`}
         which={which}
-        rows={list.rows.map((q) => ({ id: q.id, name: q.name, sent: when.format(q.createdAt), start: start(q.body) }))}
+        rows={list.rows.map((q) => ({ id: q.id, name: q.name, sent: coachTime(q.createdAt), start: start(q.body) }))}
       />
       {list.total === 0 ? <p className="dash-muted m-0">{which === "new" ? "No new questions." : "Nothing answered yet."}</p> : null}
       {list.rows.map((q) => (
@@ -110,11 +108,12 @@ function QuestionList({ list, which, at }: { list: QuestionPage; which: "new" | 
   );
 }
 
-const planWanted = (e: UnfinishedEntry) => (e.plan === "monthly" ? "Month to month" : `${e.months} months, paid upfront`);
+// They choose between renewing and paying once when they pay.
+const planWanted = (e: UnfinishedEntry) => monthsLabel(e.months);
 
 const STATE: Record<WaitlistEntry["state"], (e: WaitlistEntry) => string> = {
   waiting: () => "Waiting",
-  offered: (e) => `Offered, until ${e.offerEnds ? day.format(e.offerEnds) : ""}`,
+  offered: (e) => `Offered, until ${e.offerEnds ? coachDate(e.offerEnds) : ""}`,
   expired: () => "Offer expired",
   paying: () => "Paying",
 };
@@ -126,8 +125,9 @@ function WaitlistCard({ e }: { e: WaitlistEntry }) {
     <article className="dash-panel flex flex-col gap-3 p-5">
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
         <h3 className="dash-display m-0 text-[22px]">{e.name}</h3>
-        <span className="dash-muted">Joined {when.format(e.waitlistedAt)}</span>
+        <span className="dash-muted">Joined {coachTime(e.waitlistedAt)}</span>
         {intake.seenAt === null ? <span className="dash-badge">New</span> : null}
+        {intake.answers.some((a) => a.callAsked) ? <CallBadge className="" /> : null}
         <span className="dash-muted">{STATE[e.state](e)}</span>
       </div>
       <p className="m-0">{planWanted(e)}</p>
@@ -141,19 +141,11 @@ function WaitlistCard({ e }: { e: WaitlistEntry }) {
       <details>
         <summary className="cursor-pointer underline underline-offset-4">Intake answers</summary>
         <dl className="m-0 mt-3 flex flex-col gap-2 text-[14px]">
-          {intake.answers.map((a) => (
-            <div key={a.id}>
-              <dt className="dash-muted text-[13px]">{a.label}</dt>
-              <dd className={a.answer === null ? "dash-muted m-0" : "m-0 whitespace-pre-wrap break-words"}>
-                {a.answer ?? "Not answered"}
-                {a.under18 ? <Under18Badge /> : null}
-              </dd>
-            </div>
-          ))}
+          <IntakeAnswerRows answers={intake.answers} />
         </dl>
-        <p className="m-0 mt-3 text-[14px]">Asked for {WEEKDAYS[intake.askedWeekday]} check-ins.</p>
+        <p className="m-0 mt-3 text-[14px]">Asked for {WEEKDAY_NAMES[intake.askedWeekday]} check-ins.</p>
         <p className="m-0 mt-1 text-[14px]">
-          Waiver signed by {intake.waiver.signedName}, {day.format(intake.waiver.signedAt)}, version {intake.waiver.version}.
+          Waiver signed by {intake.waiver.signedName}, {coachDate(intake.waiver.signedAt)}, version {intake.waiver.version}.
           {intake.waiver.text ? null : " The signed text cannot be shown here."}
         </p>
         {intake.waiver.text ? (
@@ -200,7 +192,7 @@ function Unfinished({ entries }: { entries: UnfinishedEntry[] }) {
       )}
       <DeleteSeveralForm
         which="unfinished"
-        rows={shown.map((e) => ({ id: e.id, name: e.name, sent: `Joined ${when.format(e.waitlistedAt)}`, start: e.email }))}
+        rows={shown.map((e) => ({ id: e.id, name: e.name, sent: `Joined ${coachTime(e.waitlistedAt)}`, start: e.email }))}
       />
       {entries.length === 0 ? null : (
         <>
@@ -209,7 +201,7 @@ function Unfinished({ entries }: { entries: UnfinishedEntry[] }) {
               <li key={e.id} className="flex flex-col gap-1">
                 <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
                   <span className="min-w-0 break-words font-semibold">{e.name}</span>
-                  <span className="dash-muted">Joined {when.format(e.waitlistedAt)}</span>
+                  <span className="dash-muted">Joined {coachTime(e.waitlistedAt)}</span>
                   <span className="dash-muted">{planWanted(e)}</span>
                 </div>
                 <p className="m-0 break-words">
@@ -283,7 +275,7 @@ async function Questions({ searchParams }: { searchParams: Promise<Params> }) {
           rows={waitlist
             .filter((e) => e.state !== "paying")
             .slice(-WAITLIST_DELETE_MAX)
-            .map((e) => ({ id: e.id, name: e.name, sent: `Joined ${when.format(e.waitlistedAt)}`, start: e.email }))}
+            .map((e) => ({ id: e.id, name: e.name, sent: `Joined ${coachTime(e.waitlistedAt)}`, start: e.email }))}
         />
         {waitlist.length === 0 ? (
           <p className="dash-muted m-0">Nobody is on the waitlist.</p>

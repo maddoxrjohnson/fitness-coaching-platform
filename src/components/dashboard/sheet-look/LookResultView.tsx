@@ -1,4 +1,6 @@
-import type { RestyleChange, RestyleReport, RestyleTabReport } from "@/lib/sheets/restyle";
+import { plural } from "@/lib/plural";
+import type { RestyleReport } from "@/lib/sheets/restyle-plan";
+import type { RestyleChange, RestyleTabReport } from "@/lib/sheets/restyle-tab";
 import type { SheetLookOutcome } from "@/lib/sheet-look/steps";
 
 const SHOW = 20;
@@ -66,7 +68,7 @@ function TabReport({ tab }: { tab: RestyleTabReport }) {
   return (
     <details>
       <summary className="cursor-pointer text-[13px]">
-        <span className="font-semibold">{tab.tab}</span>: {tab.cellsChanged === 1 ? "1 cell changed" : `${tab.cellsChanged} cells changed`}
+        <span className="font-semibold">{tab.tab}</span>: {`${plural(tab.cellsChanged, "cell")} changed`}
       </summary>
       <dl className="m-0 mt-1 flex flex-col gap-1 pl-4 text-[12px] [overflow-wrap:anywhere]">
         {KINDS.filter((k) => tab[k.key].length > 0).map((k) => (
@@ -89,22 +91,22 @@ export default function LookResultView({ outcome }: { outcome: SheetLookOutcome 
     <div className="flex min-w-0 flex-col gap-3 text-[14px]">
       {plan && plan.unmapped.length > 0 ? (
         <div>
-          <p className="m-0 text-[13px] font-semibold">Stopped by {plan.unmapped.length === 1 ? "1 thing" : `${plan.unmapped.length} things`} outside the mapping</p>
+          <p className="m-0 text-[13px] font-semibold">Stopped by {plural(plan.unmapped.length, "thing")} outside the mapping</p>
           <Listed items={plan.unmapped} error />
         </div>
       ) : null}
       {afterApply ? (
         <ul className="m-0 flex list-none flex-col gap-1 p-0 text-[13px]">
           <li>
-            <span className="dash-muted">A fresh check after it:</span> {afterApply.requests === 0 ? "nothing left to do" : `${afterApply.requests} requests left; press Check again`}
+            <span className="dash-muted">A fresh check after it:</span> {afterApply.requests === 0 ? "nothing left to do" : `${plural(afterApply.requests, "request")} left; press Check again`}
             {afterApply.unmapped.length > 0 ? `, ${afterApply.unmapped.length} unmapped` : ""}
           </li>
           <li>
-            <span className="dash-muted">Border shape changed:</span> {afterApply.borderChanges.count === 0 ? "none" : `${afterApply.borderChanges.count} cells`}
+            <span className="dash-muted">Border shape changed:</span> {afterApply.borderChanges.count === 0 ? "none" : plural(afterApply.borderChanges.count, "cell")}
             {afterApply.borderChanges.count > 0 ? <Listed items={afterApply.borderChanges.cells} /> : null}
           </li>
           <li>
-            <span className="dash-muted">Protection changed:</span> {afterApply.protectionChanges.count === 0 ? "none" : `${afterApply.protectionChanges.count} ${afterApply.protectionChanges.count === 1 ? "rule" : "rules"}`}
+            <span className="dash-muted">Protection changed:</span> {afterApply.protectionChanges.count === 0 ? "none" : plural(afterApply.protectionChanges.count, "rule")}
             {afterApply.protectionChanges.count > 0 ? <Listed items={afterApply.protectionChanges.rules} /> : null}
           </li>
         </ul>
@@ -132,13 +134,13 @@ export default function LookResultView({ outcome }: { outcome: SheetLookOutcome 
                 ) : r.status === "fails" ? (
                   <>
                     <span className="dash-err">
-                      {r.part}: fails, {r.added.length === 1 ? "1 new problem" : `${r.added.length} new problems`} after the restyle
+                      {r.part}: fails, {plural(r.added.length, "new problem")} after the restyle
                     </span>
                     <Listed items={r.added} error />
                   </>
                 ) : r.status === "no new problems" ? (
                   <span>
-                    {r.part}: no new problems ({r.before.length === 1 ? "1 problem" : `${r.before.length} problems`} the sheet had before the restyle)
+                    {r.part}: no new problems ({plural(r.before.length, "problem")} the sheet had before the restyle)
                   </span>
                 ) : (
                   <span>{r.part}: passes</span>

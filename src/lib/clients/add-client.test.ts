@@ -24,6 +24,10 @@ describe("validateNewClient", () => {
     if (!r.ok) expect(Object.keys(r.errors).sort()).toEqual(["displayName", "startDate", "timezone"]);
   });
 
+  it("refuses a start date whose year was typed with two digits, which a date box sends as the year 26", () => {
+    expect(validateNewClient({ ...good, startDate: "0026-11-02" })).toEqual({ ok: false, errors: { startDate: "Pick a real date, or leave it empty" } });
+  });
+
   it("refuses a name that is too long and values that are not text", () => {
     expect(validateNewClient({ ...good, displayName: "x".repeat(101) }).ok).toBe(false);
     expect(validateNewClient({ displayName: 42, timezone: null }).ok).toBe(false);

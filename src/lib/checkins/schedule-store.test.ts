@@ -3,7 +3,8 @@ import { eq } from "drizzle-orm";
 import { beforeAll, describe, expect, it } from "vitest";
 import * as schema from "../../db/schema";
 import { applyMigrations } from "../../db/migrate-sql";
-import { getSchedule, mainWeekdayOn, setScheduleRule, validateScheduleRule } from "./schedule-store";
+import { mainWeekdayOn } from "./schedule";
+import { getSchedule, setScheduleRule, validateScheduleRule } from "./schedule-store";
 import { testPg } from "../../db/test-pg";
 
 const base = { days: [1], mainWeekday: 1, perDay: 1, photoGapMinutes: 180, deadlineHour: 12 };
@@ -110,6 +111,8 @@ describe("schedules in the database", () => {
     const missing = { ok: false, message: "That client no longer exists." };
     expect(await setScheduleRule(db, "00000000-0000-4000-8000-000000000000", { ...base, effectiveFrom: "2026-11-02" })).toEqual(missing);
     expect(await setScheduleRule(db, "nope", { ...base, effectiveFrom: "2026-11-02" })).toEqual(missing);
+    // As long as an id and made of its characters, but not one: Postgres would refuse it with an error.
+    expect(await setScheduleRule(db, "-".repeat(36), { ...base, effectiveFrom: "2026-11-02" })).toEqual(missing);
     expect((await db.select().from(schema.auditLog)).length).toBe(before);
   });
 

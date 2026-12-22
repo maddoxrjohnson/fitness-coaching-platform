@@ -1,21 +1,13 @@
+import { plural } from "@/lib/plural";
 import { shortDate, type WeekSummary } from "@/lib/sheets/tracker";
-
-const round = (v: number, places: number) => Math.round(v * 10 ** places) / 10 ** places;
-
-/** A change with its sign; a change that rounds to nothing has none. */
-function signed(v: number, places: number): string {
-  const r = round(v, places);
-  return `${r > 0 ? "+" : r < 0 ? "−" : ""}${Math.abs(r).toFixed(places)}`;
-}
-
-const whole = (v: number) => Math.round(v).toLocaleString("en-US");
+import { signed, whole } from "./format";
 
 const yesNo = (met: boolean | null) => (met === null ? "" : ` Met: ${met ? "Yes" : "No"}.`);
 
 function weightLine(w: WeekSummary): string {
   if (w.avgWeight === null) return "No weigh-ins";
   const change = w.change !== null && w.changeShare !== null ? `, ${signed(w.change, 1)} lb (${signed(w.changeShare * 100, 1)}%)` : "";
-  return `${w.avgWeight.toFixed(1)} lb${change}, ${w.weighIns} weigh-in${w.weighIns === 1 ? "" : "s"}`;
+  return `${w.avgWeight.toFixed(1)} lb${change}, ${plural(w.weighIns, "weigh-in")}`;
 }
 
 function stepsLine(w: WeekSummary): string {

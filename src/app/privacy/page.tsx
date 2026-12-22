@@ -8,7 +8,7 @@ export const metadata: Metadata = {
 
 export default function PrivacyPage() {
   return (
-    <LegalPage title="Privacy Policy" updated="20 December 2026">
+    <LegalPage title="Privacy Policy" updated="21 December 2026">
       <h2>Who I am</h2>
       <p>
         I am Maddox Johnson, a sole proprietor in Virginia, USA, doing business as 777 Training and Nutrition. I run this site
@@ -46,7 +46,8 @@ export default function PrivacyPage() {
           An intake form: your training history and schedule, your goal, your date of birth, your height and weight, how many meals a day you
           prefer, your favorite protein, carb and fat sources and fruits, which days you prefer to train and to rest, and
           any food allergies, pre-existing conditions or other health matters you tell me about, the muscle groups you want
-          to prioritize and your preferred weekly check-in day.
+          to prioritize, your preferred weekly check-in day, whether you want a video call with me before your plan starts
+          and, if you do, when you are free for it.
         </li>
         <li>A health waiver you sign by typing your name (kept with the date and the waiver&apos;s version).</li>
       </ul>
@@ -63,7 +64,10 @@ export default function PrivacyPage() {
         If my spots are full when you apply: the same details from the payment form and the intake form and waiver, kept as
         your waitlist entry so I can offer you a spot. No payment is taken.
       </p>
-      <p>If you ask a question: your name, email address and question, so I can reply.</p>
+      <p>
+        If you ask a question: your name, email address and question, so I can reply. If you also ask for a free call: that
+        you did, and when you are free for it.
+      </p>
       <p>
         I also keep my own notes about applicants and clients, such as why I made a plan change or what we discussed.
       </p>
@@ -154,7 +158,8 @@ export default function PrivacyPage() {
         <li>Read, move and delete coaching files in my own Drive.</li>
         <li>
           Send alert emails from my own Gmail to myself, for example when a check-in is overdue or someone pays. They can
-          include your name. My app cannot read my email.
+          include your name and, after your intake or a question, that you asked for a call (never the times you gave). My app
+          cannot read my email.
         </li>
       </ul>
       <p>
@@ -187,8 +192,8 @@ export default function PrivacyPage() {
         </li>
         <li>
           I delete the details you typed on the payment form within 2 days if you do not finish paying. If a bank payment
-          fails, I delete them when Stripe tells me, with any intake form and waiver you sent (and cancel the monthly plan it
-          would have started). If a bank payment is
+          fails, I delete them when Stripe tells me, with any intake form and waiver you sent (and cancel the plan it would
+          have started). If a bank payment is
           never confirmed, I delete them, and any intake form and waiver, after 30 days.
         </li>
         <li>I keep payment records for as long as tax law requires.</li>

@@ -6,12 +6,14 @@ import type { TrayItem } from "@/lib/checkins/tray";
 import type { ClientDetail as Detail, PoseOnePair } from "@/lib/dashboard/queries";
 import { dayNamesOf } from "@/lib/plan/labels";
 import { addDays, isDueDate, localDate, ruleOn } from "@/lib/checkins/schedule";
+import { WEEKDAY_NAMES, listed } from "@/lib/checkins/schedule-labels";
 import { trayDays } from "@/lib/checkins/tray-days";
-import { COACH_TIMEZONE } from "@/lib/demo";
 import { photoUrl } from "@/lib/photos/serve";
 import { checkinLabel, timeNote } from "./checkins/CheckinPhotos";
 import HoldingTray from "./checkins/HoldingTray";
 import NeedsReview from "./checkins/NeedsReview";
+import { coachTime } from "./coach-time";
+import { timeZoneName } from "./format";
 import HistoryList from "./HistoryList";
 import ImportedPlanLog from "./ImportedPlanLog";
 import BillingPanel from "./BillingPanel";
@@ -34,16 +36,6 @@ const shownItem = (m: TrayItem, tz: string) => ({
   width: m.viewWidth,
   height: m.viewHeight,
 });
-
-const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
-const listed = (words: string[]) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`);
-
-function tzName(tz: string, at: Date): string {
-  return new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "long" })
-    .formatToParts(at)
-    .find((p) => p.type === "timeZoneName")?.value ?? tz;
-}
 
 function PoseOneTile({ week, photo }: { week: number; photo: PoseOnePair["latest"] }) {
   if (!photo?.sha256) {
@@ -105,18 +97,6 @@ export default function ClientDetail({
       }).format(latest.receivedAt)
     : null;
 
-  const coachTime = (at: Date | null) =>
-    at
-      ? new Intl.DateTimeFormat("en-US", {
-          timeZone: COACH_TIMEZONE,
-          weekday: "short",
-          month: "short",
-          day: "numeric",
-          hour: "numeric",
-          minute: "2-digit",
-        }).format(at)
-      : null;
-
   // The client's next usual check-in day by their schedule (today counts), to prefill the move form. Moves are left
   // out on purpose: a day already moved can be moved again, and a moved-to day cannot be moved from.
   const today = localDate(now, detail.timezone);
@@ -129,7 +109,7 @@ export default function ClientDetail({
     ? "No check-in schedule set"
     : rule.days.length === 7
       ? `Checks in every day${perDay}`
-      : `Checks in ${listed(rule.days.map((d) => `${WEEKDAYS[d]}s`))}${perDay}`;
+      : `Checks in ${listed(rule.days.map((d) => `${WEEKDAY_NAMES[d]}s`))}${perDay}`;
 
   return (
     <>
@@ -137,7 +117,7 @@ export default function ClientDetail({
         <div>
           <h1 className="dash-display m-0 text-[38px] leading-[1.05]">{detail.name}</h1>
           <p className="dash-muted m-0 mt-1.5">
-            {latest ? `Week ${latest.week}. ` : ""}{checksIn}, {tzName(detail.timezone, now)}.
+            {latest ? `Week ${latest.week}. ` : ""}{checksIn}, {timeZoneName(detail.timezone, now)}.
             {sent ? ` Last sent ${sent}.` : ""}
           </p>
           <ContactLine phone={detail.phone} email={detail.email} />
@@ -164,7 +144,7 @@ export default function ClientDetail({
         ) : null}
       </div>
 
-      {detail.review.total > 0 ? <NeedsReview clientId={detail.id} review={detail.review} /> : null}
+      {detail.review.total > 0 ? <NeedsReview key={detail.id} clientId={detail.id} review={detail.review} /> : null}
 
       {latest ? (
         <>
@@ -215,8 +195,8 @@ export default function ClientDetail({
         sheetFileId={detail.sheetFileId}
         planVersion={detail.planVersion}
         sheetPlanVersion={detail.sheetPlanVersion}
-        sheetWritten={coachTime(detail.sheetWrittenAt)}
-        trackerRead={coachTime(detail.tracker.readAt)}
+        sheetWritten={detail.sheetWrittenAt && coachTime(detail.sheetWrittenAt)}
+        trackerRead={detail.tracker.readAt && coachTime(detail.tracker.readAt)}
         trackerIgnored={detail.tracker.ignored}
       />
 

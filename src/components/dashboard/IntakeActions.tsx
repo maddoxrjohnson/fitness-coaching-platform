@@ -1,7 +1,10 @@
 "use client";
 
-import { startTransition, useActionState, useEffect, useRef, useState } from "react";
-import { type IntakeLinkState, type IntakeReadState, markIntakeReadAction, newIntakeLinkAction } from "@/app/app/actions";
+import { startTransition, useActionState } from "react";
+import { type IntakeLinkState, type IntakeReadState, markIntakeReadAction, newIntakeLinkAction } from "@/app/app/intake-actions";
+import { FormError } from "./checkins/form-bits";
+import LinkToCopy, { useLinkToCopy } from "./LinkToCopy";
+import { useOnChange } from "./use-on-change";
 
 /**
  * "Mark read" and "New intake link" on the Intake panel. Both send what came in props (the client id, and the sent time
@@ -27,30 +30,16 @@ export default function IntakeActions({
     { status: "idle" },
   );
   const [link, makeLink, making] = useActionState<IntakeLinkState, void>(() => newIntakeLinkAction(clientId), { status: "idle" });
-  const [copied, setCopied] = useState<"idle" | "copied" | "selected">("idle");
-  const input = useRef<HTMLInputElement>(null);
+  const { reset, ...toCopy } = useLinkToCopy();
 
-  useEffect(() => {
+  useOnChange(read, () => {
     if (read.status === "saved") document.getElementById(headingId)?.focus();
-  }, [read, headingId]);
-
-  useEffect(() => {
-    if (link.status === "made") input.current?.focus();
-  }, [link]);
+  });
+  useOnChange(link, () => {
+    if (link.status === "made") toCopy.input.current?.focus();
+  });
 
   if (!unreadUpTo && !canMakeLink && read.status === "idle" && link.status === "idle") return null;
-
-  // Without clipboard access (an http page, or refused), the link is selected for the coach to copy by hand.
-  const copy = (url: string) => {
-    const selectIt = () => {
-      input.current?.focus();
-      input.current?.select();
-      setCopied("selected");
-    };
-    const write = navigator.clipboard?.writeText(url);
-    if (!write) return selectIt();
-    write.then(() => setCopied("copied")).catch(selectIt);
-  };
 
   return (
     <div className="flex flex-col gap-2">
@@ -66,7 +55,7 @@ export default function IntakeActions({
             className="dash-btn dash-btn-ghost"
             disabled={making}
             onClick={() => {
-              setCopied("idle");
+              reset();
               startTransition(() => makeLink());
             }}
           >
@@ -78,41 +67,19 @@ export default function IntakeActions({
         <p role="status" className="dash-muted m-0 text-[13px]">
           {read.message}
         </p>
-      ) : read.status === "error" ? (
-        <p role="alert" className="dash-err m-0">
-          {read.message}
-        </p>
-      ) : null}
+      ) : (
+        <FormError state={read} />
+      )}
       {canMakeLink && link.status === "idle" ? (
         <p className="dash-muted m-0 max-w-[60ch] text-[13px]">
           {hasIntake ? "Their latest payment has no intake form yet." : "No intake form yet."} A new link stops any older one working.
         </p>
       ) : null}
-      {link.status === "error" ? (
-        <p role="alert" className="dash-err m-0">
-          {link.message}
-        </p>
-      ) : null}
+      <FormError state={link} />
       {link.status === "made" && link.url ? (
-        <div className="flex flex-col gap-2">
-          <p role="status" className="dash-muted m-0 max-w-[60ch] text-[13px]">
-            New link, shown once. Send it on WhatsApp yourself.
-          </p>
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              ref={input}
-              className="dash-input min-w-0 flex-1 basis-[260px]"
-              readOnly
-              value={link.url}
-              aria-label="New intake link"
-              onFocus={(e) => e.currentTarget.select()}
-            />
-            <button type="button" className="dash-btn dash-btn-ghost" onClick={() => copy(link.url!)}>
-              {copied === "copied" ? "Copied" : "Copy"}
-            </button>
-          </div>
-          {copied === "selected" ? <p className="dash-muted m-0 text-[13px]">Selected. Copy it with Ctrl+C.</p> : null}
-        </div>
+        <LinkToCopy url={link.url} label="New intake link" {...toCopy}>
+          New link, shown once. Send it on WhatsApp yourself.
+        </LinkToCopy>
       ) : null}
     </div>
   );

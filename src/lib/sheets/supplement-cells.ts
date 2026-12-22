@@ -1,5 +1,6 @@
 import { MAX_SUPPLEMENTS, SUPPLEMENT_FIELDS, type Plan, type SupplementField } from "../plan/types";
 import type { CellValues } from "./coaching-cells";
+import { cellsLeftOut } from "./left-out";
 import { isPlainNumber } from "./training-cells";
 
 export const SUPPLEMENTS_TAB = "Supplements";
@@ -40,14 +41,5 @@ export function planToSupplementsTab(plan: Plan): Record<string, CellValues> {
   return { [SUPPLEMENTS_TAB]: cells };
 }
 
-/**
- * The supplement cells a set of writes leaves out, as "Supplements!A4": empty when the writes hold every supplement
- * cell as a plain value, or none of them (a plan whose supplements are not managed). The read-back only looks at
- * written cells, so a list written in part would leave the rest of the tab as it was, unseen.
- */
-export function supplementCellsLeftOut(writes: Record<string, Record<string, unknown>>): string[] {
-  const cells = writes[SUPPLEMENTS_TAB] ?? {};
-  const plain = (address: string) => typeof cells[address] === "string" || typeof cells[address] === "number";
-  const missing = [...SUPPLEMENT_CELL_ADDRESSES].filter((address) => !plain(address));
-  return missing.length === SUPPLEMENT_CELL_ADDRESSES.size ? [] : missing.map((address) => `${SUPPLEMENTS_TAB}!${address}`);
-}
+/** The supplement cells a set of writes leaves out when it holds the list only in part (see `cellsLeftOut`). */
+export const supplementCellsLeftOut = (writes: Record<string, Record<string, unknown>>): string[] => cellsLeftOut(writes, [[SUPPLEMENTS_TAB, SUPPLEMENT_CELL_ADDRESSES]]);

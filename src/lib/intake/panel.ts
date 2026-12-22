@@ -3,16 +3,20 @@ import { auditLog, checkouts, clients, intakes } from "../../db/schema";
 import type { Db } from "../../db/types";
 import { localDate, mainWeekdayOn } from "../checkins/schedule";
 import { getSchedule } from "../checkins/schedule-store";
+import { isIsoInstant } from "../iso-instant";
 import { ageOn, dateParts, longDate } from "./dates";
-import { BIRTH_DATE, type Question, questionsFor } from "./questions";
+import { BIRTH_DATE, CALL, isAsked, type Question, questionsFor } from "./questions";
 import { intakeNeededFor } from "./submit";
 import { mintIntakeToken } from "./token";
 import { waiverSha256, waiverTextFor } from "./waiver";
 
-/** `under18`: a date of birth less than 18 years before today (coaching is for adults; the intake is taken anyway). */
-export type IntakeAnswer = { id: string; label: string; answer: string | null; under18?: true };
+/**
+ * `under18`: a date of birth less than 18 years before today (coaching is for adults; the intake is taken anyway).
+ * `callAsked`: the client asked for a video call before their plan starts (their times are the next answer).
+ */
+type IntakeAnswer = { id: string; label: string; answer: string | null; under18?: true; callAsked?: true };
 
-export type IntakeWaiver = {
+type IntakeWaiver = {
   signedName: string;
   signedAt: Date;
   version: number;
@@ -56,12 +60,18 @@ function shownDate(q: Question, value: string | string[] | undefined, today: str
 
 /**
  * The answers in the order the form asked them, with choices shown by their labels (weekdays as day names) and a date
- * of birth with the age on `today` (an ISO date).
+ * of birth with the age on `today` (an ISO date). A question the form did not ask them (showIf) is left out.
  */
 export function answersInOrder(formVersion: number, answers: Record<string, string | string[]>, today: string): IntakeAnswer[] {
   const questions = questionsFor(formVersion);
   if (!questions) return Object.entries(answers).map(([id, v]) => ({ id, label: id, answer: Array.isArray(v) ? v.join(", ") : v }));
-  return questions.map((q) => (q.kind === "date" ? shownDate(q, answers[q.id], today) : { id: q.id, label: q.label, answer: shown(q, answers[q.id]) }));
+  return questions
+    .filter((q) => isAsked(q, answers))
+    .map((q) => {
+      if (q.kind === "date") return shownDate(q, answers[q.id], today);
+      const one: IntakeAnswer = { id: q.id, label: q.label, answer: shown(q, answers[q.id]) };
+      return q.id === CALL && answers[q.id] === "yes" ? { ...one, callAsked: true as const } : one;
+    });
 }
 
 /** The waiver a signature signed, checked against the hash stored with it. */
@@ -93,6 +103,8 @@ function todayIn(now: Date, timeZone: string | null): string {
 
 type IntakeRow = typeof intakes.$inferSelect;
 
+const waiverOf = (row: IntakeRow): IntakeWaiver => ({ signedName: row.signedName, signedAt: row.signedAt, version: row.waiverVersion, ...signedWaiver(row.waiverVersion, row.waiverSha256) });
+
 /** An intake row as a CheckoutIntake, its ages on the date at `now` in the checkout's time zone. */
 const checkoutIntake = (row: IntakeRow, timezone: string | null, now: Date): CheckoutIntake => ({
   id: row.id,
@@ -100,25 +112,13 @@ const checkoutIntake = (row: IntakeRow, timezone: string | null, now: Date): Che
   seenAt: row.seenAt,
   answers: answersInOrder(row.formVersion, row.answers, todayIn(now, timezone)),
   askedWeekday: row.checkinWeekday,
-  waiver: { signedName: row.signedName, signedAt: row.signedAt, version: row.waiverVersion, ...signedWaiver(row.waiverVersion, row.waiverSha256) },
+  waiver: waiverOf(row),
 });
 
 /**
- * The intake sent through a checkout's link, read by the checkout's id; null when none came. Ages are on the date at
- * `now` in the time zone given at checkout (a waitlist entry has no client yet).
- */
-export async function getIntakeByCheckout(db: Db, checkoutId: string, now: Date): Promise<CheckoutIntake | null> {
-  const [found] = await db
-    .select({ row: intakes, timezone: checkouts.timezone })
-    .from(intakes)
-    .innerJoin(checkouts, eq(checkouts.id, intakes.checkoutId))
-    .where(eq(intakes.checkoutId, checkoutId));
-  return found ? checkoutIntake(found.row, found.timezone, now) : null;
-}
-
-/**
- * getIntakeByCheckout for many checkouts in one query, keyed by checkout id; a checkout with no intake is left out.
- * The waitlist lists every entry's intake, and a query per entry slowed the page as the list grew.
+ * The intakes sent through these checkouts' links, by checkout id; a checkout with none is left out. Ages are on the
+ * date at `now` in the time zone given at checkout (a waitlist entry has no client yet). One query for them all: the
+ * waitlist lists every entry's intake, and a query per entry slowed the page as the list grew.
  */
 export async function getIntakesByCheckouts(db: Db, checkoutIds: readonly string[], now: Date): Promise<Map<string, CheckoutIntake>> {
   const out = new Map<string, CheckoutIntake>();
@@ -186,7 +186,7 @@ export async function getIntakePanel(db: Db, clientId: string, now: Date): Promi
           unseen: rows.some((r) => r.seenAt === null),
           answers: answersInOrder(latest.formVersion, latest.answers, localDate(now, c.timezone)),
           askedWeekday: latest.checkinWeekday,
-          waiver: { signedName: latest.signedName, signedAt: latest.signedAt, version: latest.waiverVersion, ...signedWaiver(latest.waiverVersion, latest.waiverSha256) },
+          waiver: waiverOf(latest),
         }
       : null,
     currentWeekday: mainWeekdayOn(schedule, localDate(now, c.timezone)),
@@ -207,23 +207,23 @@ export async function intakeBirthDate(db: Db, clientId: string): Promise<string 
   return null;
 }
 
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
-
 /**
  * Marks the client's intakes read up to `upTo` (the sent time of the intake the panel showed, as ISO), clearing them
  * from the "New intake" banner; one sent while the page was open stays new. Returns how many changed, 0 for a bad time.
  */
 export async function markIntakesSeen(db: Db, clientId: string, upTo: unknown, now: Date): Promise<number> {
-  if (typeof upTo !== "string" || !ISO.test(upTo) || Number.isNaN(new Date(upTo).getTime())) return 0;
-  // Compared at milliseconds, as the time came through a JS Date. Passed as ISO text: postgres-js cannot bind a raw Date
-  // inside a sql`` template.
-  const updated = await db
-    .update(intakes)
-    .set({ seenAt: now })
-    .where(and(eq(intakes.clientId, clientId), isNull(intakes.seenAt), sql`date_trunc('milliseconds', ${intakes.submittedAt}) <= ${upTo}::timestamptz`))
-    .returning({ id: intakes.id });
-  if (updated.length) await db.insert(auditLog).values({ action: "intake.seen", entity: "client", entityId: clientId, meta: { count: updated.length } });
-  return updated.length;
+  if (!isIsoInstant(upTo)) return 0;
+  return db.transaction(async (tx) => {
+    // Compared at milliseconds, as the time came through a JS Date. Passed as ISO text: postgres-js cannot bind a raw Date
+    // inside a sql`` template.
+    const updated = await tx
+      .update(intakes)
+      .set({ seenAt: now })
+      .where(and(eq(intakes.clientId, clientId), isNull(intakes.seenAt), sql`date_trunc('milliseconds', ${intakes.submittedAt}) <= ${upTo}::timestamptz`))
+      .returning({ id: intakes.id });
+    if (updated.length) await tx.insert(auditLog).values({ action: "intake.seen", entity: "client", entityId: clientId, meta: { count: updated.length } });
+    return updated.length;
+  });
 }
 
 /**

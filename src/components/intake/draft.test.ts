@@ -39,6 +39,14 @@ describe("the intake draft", () => {
     expect(readDraft("k", 2026, store)).toEqual({});
   });
 
+  it("gives back the video call answer and the times, kept even while a no hides them, so a yes brings them back", () => {
+    const { m, store } = tab();
+    keepDraft("k", { call: "no", callTimes: "Weekday evenings" }, store);
+    expect(readDraft("k", 2026, store)).toEqual({ call: "no", callTimes: "Weekday evenings" });
+    m.set("k", JSON.stringify({ call: "maybe", callTimes: ["x"] }));
+    expect(readDraft("k", 2026, store)).toEqual({});
+  });
+
   it("gives back the date of birth's three menus, each only if the menu can hold it", () => {
     const { m, store } = tab();
     const parts = { "birthDate-month": "3", "birthDate-day": "14", "birthDate-year": "2001" };

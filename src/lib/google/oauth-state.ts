@@ -1,5 +1,6 @@
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { sessionCookieBase } from "../auth/access";
+import { openSigned, sameSecret, signValue } from "../auth/crypto";
 
 /**
  * The short-lived "Connect Google" state: a random `state` and PKCE `verifier`, kept in an HMAC-signed cookie (signed
@@ -33,7 +34,7 @@ export const oauthCookieBase = () => ({ ...sessionCookieBase(), sameSite: "lax" 
 export type OAuthState = { state: string; verifier: string; exp: number; ep: number };
 
 const LABEL = "coach-platform google-oauth-state v1\n";
-const mac = (body: string, secret: string) => createHmac("sha256", secret).update(LABEL + body).digest();
+const signWith = (secret: string) => (body: string) => createHmac("sha256", secret).update(LABEL + body).digest();
 
 const random = () => randomBytes(32).toString("base64url");
 
@@ -41,25 +42,12 @@ export function newOAuthState(now = Date.now(), epoch = 0): OAuthState {
   return { state: random(), verifier: random(), exp: Math.floor(now / 1000) + STATE_TTL_SECONDS, ep: epoch };
 }
 
-export function signOAuthState(s: OAuthState, secret: string): string {
-  const body = Buffer.from(JSON.stringify(s)).toString("base64url");
-  return `${body}.${mac(body, secret).toString("base64url")}`;
-}
+export const signOAuthState = (s: OAuthState, secret: string): string => signValue(s, signWith(secret));
 
 /** The payload when the signature is right and it has not expired, otherwise null. */
 export function verifyOAuthState(value: string | undefined, secret: string, now = Date.now()): OAuthState | null {
   if (!value) return null;
-  const parts = value.split(".");
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
-  const expected = mac(parts[0], secret);
-  const given = Buffer.from(parts[1], "base64url");
-  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
-  let p: Partial<OAuthState> | null;
-  try {
-    p = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
-  } catch {
-    return null;
-  }
+  const p = openSigned(value, signWith(secret)) as Partial<OAuthState> | null;
   if (!p || typeof p.state !== "string" || typeof p.verifier !== "string" || typeof p.exp !== "number") return null;
   if (p.exp <= Math.floor(now / 1000)) return null;
   const ep = p.ep === undefined ? 0 : p.ep;
@@ -68,12 +56,7 @@ export function verifyOAuthState(value: string | undefined, secret: string, now 
 }
 
 /** Compares the returned `state` with the cookie's in constant time. */
-export function sameState(given: string | null, expected: string): boolean {
-  if (!given) return false;
-  const a = createHash("sha256").update(given).digest();
-  const b = createHash("sha256").update(expected).digest();
-  return timingSafeEqual(a, b);
-}
+export const sameState = (given: string | null, expected: string): boolean => !!given && sameSecret(given, expected);
 
 export const codeChallenge = (verifier: string) => createHash("sha256").update(verifier).digest("base64url");
 

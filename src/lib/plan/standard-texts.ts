@@ -1,4 +1,4 @@
-import { EXPECTATION_COUNT, NOTE_LINE_COUNT, type Plan, type StandardTextsContent } from "./types";
+import { EXPECTATION_COUNT, NOTE_LINE_COUNT, type Plan, type StandardTextsContent, blankTexts } from "./types";
 
 type TrackerKey = keyof StandardTextsContent["trackerNotes"];
 
@@ -34,13 +34,7 @@ export function setText(c: StandardTextsContent, field: StandardTextField, text:
 
 /** Texts built box by box, say from the plan form's values. */
 export function textsFrom(read: (field: StandardTextField) => string): StandardTextsContent {
-  const c: StandardTextsContent = {
-    expectations: Array.from({ length: EXPECTATION_COUNT }, () => ""),
-    disclaimer: "",
-    trackerNotes: { log: "", meals: "", activity: "" },
-    overview: "",
-    noteLines: Array.from({ length: NOTE_LINE_COUNT }, () => ""),
-  };
+  const c = blankTexts();
   for (const f of STANDARD_TEXT_FIELDS) setText(c, f, read(f));
   return c;
 }

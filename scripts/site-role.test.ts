@@ -7,10 +7,13 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../src/db/schema";
 import { applyMigrations } from "../src/db/migrate-sql";
 import { testPg } from "../src/db/test-pg";
-import { type CheckoutInput, type CreateSession, choosePlan, countUnpaidCheckouts, purgeUnpaidCheckouts, startCheckout } from "../src/lib/billing/checkout";
-import { handleStripeEvent, type StripeCalls } from "../src/lib/billing/events";
+import { type CheckoutInput, type CreateSession, type PaidCheckoutInput, chooseTerm, startCheckout } from "../src/lib/billing/checkout";
+import type { Billing } from "../src/lib/billing/checkout-text";
+import type { StripeCalls } from "../src/lib/billing/event-types";
+import { handleStripeEvent } from "../src/lib/billing/events";
 import { type OfferStripe, offerSpot, payOffer, readOffer } from "../src/lib/billing/offer";
 import { WAITLIST_MAX, isCountedClient, joinWaitlist, purgeWaitlist } from "../src/lib/billing/waitlist";
+import { countUnpaidCheckouts, purgeUnpaidCheckouts } from "../src/lib/billing/unpaid-checkouts";
 import { intakeLink, intakeLinkState, submitIntake } from "../src/lib/intake/submit";
 import { WAIVER } from "../src/lib/intake/waiver";
 import { recordSiteFailure } from "../src/lib/log/site-failure";
@@ -26,10 +29,10 @@ import { getPricing, savePricing } from "../src/lib/site/pricing-store";
 const SITE_SQL = readFileSync("scripts/site-role.sql", "utf8");
 const NOW = new Date("2026-11-15T03:00:00Z");
 const DAY = 86_400_000;
-const SAVED: Pricing = { currency: "USD", monthly: { perMonth: 200 }, upfront: { perMonth: 160, minMonths: 4 } };
+const SAVED: Pricing = { currency: "USD", perMonth: { 1: 200, 3: 160, 6: 130 } };
 const PAYER = { name: "Avery Test", email: "avery@example.com", phone: "(555) 555-0100", timezone: "America/Chicago" };
 const APPLICANT = { ...PAYER, goal: "Stronger", experience: "Some", trainingDays: 3, notes: null };
-const ANSWERS = { goal: "Build muscle", "birthDate-month": "3", "birthDate-day": "14", "birthDate-year": "2001", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "4", agree: "on", signedName: "Avery Test", waiverVersion: "1", waiverSha256: WAIVER.sha256 };
+const ANSWERS = { goal: "Build muscle", "birthDate-month": "3", "birthDate-day": "14", "birthDate-year": "2001", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "4", call: "no", agree: "on", signedName: "Avery Test", waiverVersion: "1", waiverSha256: WAIVER.sha256 };
 
 let pg: PGlite;
 let db: ReturnType<typeof drizzle<typeof schema>>;
@@ -51,6 +54,18 @@ async function refuses(message: RegExp) {
   await pg.exec("rollback");
 }
 
+/** Expects every query to be refused to a role that was granted nothing. */
+async function refusedToOthers(...queries: string[]) {
+  await pg.exec("create role someone_else nologin");
+  try {
+    await pg.exec("set role someone_else");
+    for (const q of queries) await expect(pg.query(q), q).rejects.toMatchObject({ code: "42501" });
+  } finally {
+    await pg.exec("reset role");
+    await pg.exec("drop role someone_else");
+  }
+}
+
 // A fake Stripe, as in events.test.ts: subscriptions it knows by id, and every cancel asked of it.
 let stripeSubs: Map<string, Stripe.Subscription>;
 let cancelled: string[];
@@ -68,9 +83,9 @@ let closed: string[];
 
 /** startCheckout with a fake Stripe, as site_public would run it; returns the checkout id, session id and intake token. */
 async function start(plan: "monthly" | "upfront", months: number, payer = PAYER) {
-  const choice = choosePlan(SAVED, plan, months);
+  const choice = chooseTerm(SAVED, months);
   if (!choice) throw new Error("no such plan");
-  const input: CheckoutInput = { ...payer, ...choice };
+  const input: PaidCheckoutInput = { ...payer, billing: plan === "monthly" ? "renew" : "once", ...choice };
   let checkoutId = "";
   let token = "";
   const sessionId = `cs_test_${++n}`;
@@ -174,9 +189,9 @@ describe("site_public grants", () => {
 
   it("drops the checkout when Stripe fails or gives no payment page", async () => {
     await savePricing(db, SAVED);
-    const choice = choosePlan(SAVED, "monthly", 1);
+    const choice = chooseTerm(SAVED, 1);
     if (!choice) throw new Error("no such plan");
-    const input: CheckoutInput = { ...PAYER, ...choice };
+    const input: PaidCheckoutInput = { ...PAYER, billing: "renew", ...choice };
     const fails: CreateSession = async () => {
       throw new Error("stripe down");
     };
@@ -205,7 +220,7 @@ describe("site_public grants", () => {
       const failed = event(invoice("in_fail_1", sub, cus, "2027-02-15T04:00:00Z"), "invoice.payment_failed", undefined, new Date("2027-01-15T05:00:00Z"));
       out.push(await handleStripeEvent(db, failed, fakeStripe, NOW));
       // The same person pays upfront: the existing client gets it.
-      const upfront = await start("upfront", 4);
+      const upfront = await start("upfront", 3);
       out.push(await handleStripeEvent(db, event(session(upfront)), fakeStripe, NOW));
       // A session that expires unpaid.
       const expired = await start("monthly", 1, { ...PAYER, email: "blake@example.com" });
@@ -266,13 +281,13 @@ describe("site_public grants", () => {
     const states = await asSite(async () => {
       const out: string[] = [];
       // A bank payer sends the intake while the payment settles; the webhook links it when it does.
-      const later = await start("upfront", 4);
+      const later = await start("upfront", 3);
       out.push(await handleStripeEvent(db, event(session(later, { payment_status: "unpaid" })), fakeStripe, NOW));
       out.push(await intakeLinkState(db, later.token));
       expect(await submitIntake(db, later.token, ANSWERS, NOW)).toEqual({ ok: true });
       out.push(await handleStripeEvent(db, event(session(later), "checkout.session.async_payment_succeeded"), fakeStripe, NOW));
       // A card payer whose payment was recorded before the form was sent.
-      const card = await start("upfront", 4, { ...PAYER, email: "blake@example.com" });
+      const card = await start("upfront", 3, { ...PAYER, email: "blake@example.com" });
       out.push(await handleStripeEvent(db, event(session(card)), fakeStripe, NOW));
       expect(await submitIntake(db, card.token, { ...ANSWERS, checkinDay: "1" }, NOW)).toEqual({ ok: true });
       out.push(await intakeLinkState(db, card.token));
@@ -289,12 +304,12 @@ describe("site_public grants", () => {
   it("deletes an intake with its checkout on a failed bank payment and in the unpaid-checkout purge", async () => {
     const out: string[] = [];
     const lost = await asSite(async () => {
-      const bounced = await start("upfront", 4);
+      const bounced = await start("upfront", 3);
       out.push(await handleStripeEvent(db, event(session(bounced, { payment_status: "unpaid" })), fakeStripe, NOW));
       expect(await submitIntake(db, bounced.token, ANSWERS, NOW)).toEqual({ ok: true });
       out.push(await handleStripeEvent(db, event(session(bounced, { payment_status: "unpaid" }), "checkout.session.async_payment_failed"), fakeStripe, NOW));
       // A settling payment whose result never arrived: purged after 30 days.
-      const settling = await start("upfront", 4, { ...PAYER, email: "blake@example.com" });
+      const settling = await start("upfront", 3, { ...PAYER, email: "blake@example.com" });
       out.push(await handleStripeEvent(db, event(session(settling, { payment_status: "unpaid" })), fakeStripe, NOW));
       expect(await submitIntake(db, settling.token, ANSWERS, NOW)).toEqual({ ok: true });
       return settling;
@@ -325,12 +340,21 @@ describe("site_public grants", () => {
   });
 
   it("takes questions from /ask, and can never read or change them, or delete them directly", async () => {
-    await asSite(() => insertQuestion(db, { name: "Riley Test", email: "riley@example.com", body: "Do you coach beginners?" }));
-    expect(await db.select({ name: schema.questions.name, answeredAt: schema.questions.answeredAt }).from(schema.questions)).toEqual([{ name: "Riley Test", answeredAt: null }]);
+    await asSite(() => insertQuestion(db, { name: "Riley Test", email: "riley@example.com", body: "Do you coach beginners?", callTimes: null }));
+    await asSite(() => insertQuestion(db, { name: "Sam Test", email: "sam@example.com", body: "Can we talk first?", callTimes: "Weekday evenings, EST" }));
+    expect(
+      await db.select({ name: schema.questions.name, callTimes: schema.questions.callTimes, answeredAt: schema.questions.answeredAt }).from(schema.questions).orderBy(schema.questions.name),
+    ).toEqual([
+      { name: "Riley Test", callTimes: null, answeredAt: null },
+      { name: "Sam Test", callTimes: "Weekday evenings, EST", answeredAt: null },
+    ]);
     const denied = [
       "select * from questions",
       "select id from questions",
       "select body from questions",
+      "select call_times from questions",
+      "insert into questions (name, email, body, call_times) values ('A', 'a@example.com', 'Q', 'Mornings') returning call_times",
+      "update questions set call_times = 'x'",
       "insert into questions (name, email, body) values ('A', 'a@example.com', 'Q') returning id",
       "insert into questions (name, email, body, answered_at) values ('A', 'a@example.com', 'Q', now())",
       "insert into questions (name, email, body, created_at) values ('A', 'a@example.com', 'Q', now() - interval '2 years')",
@@ -392,10 +416,10 @@ describe("site_public grants", () => {
       // Checkouts are deleted only through site_delete_checkout and site_purge_checkouts, which keep paid ones (and
       // their intakes), and a new one is inserted open, with no client, paid time or Stripe ids.
       "delete from checkouts",
-      "insert into checkouts (name, email, phone, timezone, plan, months, amount_cents, currency, status) values ('A', 'a@example.com', '1', 'UTC', 'upfront', 4, 1, 'USD', 'paid')",
-      "insert into checkouts (name, email, phone, timezone, plan, months, amount_cents, currency, client_id) values ('A', 'a@example.com', '1', 'UTC', 'upfront', 4, 1, 'USD', gen_random_uuid())",
-      "insert into checkouts (name, email, phone, timezone, plan, months, amount_cents, currency, paid_at) values ('A', 'a@example.com', '1', 'UTC', 'upfront', 4, 1, 'USD', now())",
-      "insert into checkouts (name, email, phone, timezone, plan, months, amount_cents, currency, stripe_session_id) values ('A', 'a@example.com', '1', 'UTC', 'upfront', 4, 1, 'USD', 'cs_x')",
+      "insert into checkouts (name, email, phone, timezone, plan, months, amount_cents, currency, status) values ('A', 'a@example.com', '1', 'UTC', 'upfront', 3, 1, 'USD', 'paid')",
+      "insert into checkouts (name, email, phone, timezone, plan, months, amount_cents, currency, client_id) values ('A', 'a@example.com', '1', 'UTC', 'upfront', 3, 1, 'USD', gen_random_uuid())",
+      "insert into checkouts (name, email, phone, timezone, plan, months, amount_cents, currency, paid_at) values ('A', 'a@example.com', '1', 'UTC', 'upfront', 3, 1, 'USD', now())",
+      "insert into checkouts (name, email, phone, timezone, plan, months, amount_cents, currency, stripe_session_id) values ('A', 'a@example.com', '1', 'UTC', 'upfront', 3, 1, 'USD', 'cs_x')",
       // A new client takes only its name, contact details, zone and stage.
       "insert into clients (display_name, timezone, paid_through) values ('A', 'UTC', '2027-01-01')",
       "insert into clients (display_name, timezone, stripe_customer_id) values ('A', 'UTC', 'cus_x')",
@@ -482,27 +506,13 @@ describe("site_public grants", () => {
   });
 
   it("is the only role besides the owner that may call site_pricing", async () => {
-    await pg.exec("create role someone_else nologin");
-    try {
-      await pg.exec("set role someone_else");
-      await expect(pg.query("select site_pricing()")).rejects.toMatchObject({ code: "42501" });
-    } finally {
-      await pg.exec("reset role");
-      await pg.exec("drop role someone_else");
-    }
+    await refusedToOthers("select site_pricing()");
   });
 
   it("closes a PUBLIC grant on site_pricing when rerun (a restore with --no-privileges loses the migration's revoke)", async () => {
     await pg.exec("grant execute on function site_pricing() to public");
     await pg.exec(SITE_SQL);
-    await pg.exec("create role someone_else nologin");
-    try {
-      await pg.exec("set role someone_else");
-      await expect(pg.query("select site_pricing()")).rejects.toMatchObject({ code: "42501" });
-    } finally {
-      await pg.exec("reset role");
-      await pg.exec("drop role someone_else");
-    }
+    await refusedToOthers("select site_pricing()");
   });
 
   it("runs each definer function as its owner with a search_path no other role can create in", async () => {
@@ -515,60 +525,34 @@ describe("site_public grants", () => {
   });
 
   it("is the only role besides the owner that may call site_link_intake", async () => {
-    await pg.exec("create role someone_else nologin");
-    try {
-      await pg.exec("set role someone_else");
-      await expect(pg.query("select site_link_intake(gen_random_uuid(), now())")).rejects.toMatchObject({ code: "42501" });
-    } finally {
-      await pg.exec("reset role");
-      await pg.exec("drop role someone_else");
-    }
+    await refusedToOthers("select site_link_intake(gen_random_uuid(), now())");
     expect(await asSite(async () => (await pg.query<{ ok: boolean }>("select site_link_intake(gen_random_uuid(), now()) as ok")).rows[0].ok)).toBe(false);
   });
 
   it("closes a PUBLIC grant on site_link_intake when rerun (a restore with --no-privileges loses the migration's revoke)", async () => {
     await pg.exec("grant execute on function site_link_intake(uuid, timestamptz) to public");
     await pg.exec(SITE_SQL);
-    await pg.exec("create role someone_else nologin");
-    try {
-      await pg.exec("set role someone_else");
-      await expect(pg.query("select site_link_intake(gen_random_uuid(), now())")).rejects.toMatchObject({ code: "42501" });
-    } finally {
-      await pg.exec("reset role");
-      await pg.exec("drop role someone_else");
-    }
+    await refusedToOthers("select site_link_intake(gen_random_uuid(), now())");
   });
 
   it("is the only role besides the owner that may call the checkout delete functions, also after a rerun", async () => {
     await pg.exec("grant execute on function site_delete_checkout(uuid, text[]) to public; grant execute on function site_purge_checkouts(timestamptz, timestamptz) to public");
     await pg.exec(SITE_SQL);
-    await pg.exec("create role someone_else nologin");
-    try {
-      await pg.exec("set role someone_else");
-      await expect(pg.query("select site_delete_checkout(gen_random_uuid(), '{open}')")).rejects.toMatchObject({ code: "42501" });
-      await expect(pg.query("select site_purge_checkouts(now(), now())")).rejects.toMatchObject({ code: "42501" });
-    } finally {
-      await pg.exec("reset role");
-      await pg.exec("drop role someone_else");
-    }
+    await refusedToOthers(
+      "select site_delete_checkout(gen_random_uuid(), '{open}')",
+      "select site_purge_checkouts(now(), now())",
+    );
   });
 
   it("is the only role here besides the owner that may call site_purge_questions, also after a rerun", async () => {
     await pg.exec("grant execute on function site_purge_questions(timestamptz) to public");
     await pg.exec(SITE_SQL);
-    await pg.exec("create role someone_else nologin");
-    try {
-      await pg.exec("set role someone_else");
-      await expect(pg.query("select site_purge_questions(now())")).rejects.toMatchObject({ code: "42501" });
-    } finally {
-      await pg.exec("reset role");
-      await pg.exec("drop role someone_else");
-    }
+    await refusedToOthers("select site_purge_questions(now())");
     expect(await asSite(async () => (await pg.query<{ n: number }>("select site_purge_questions('-infinity') as n")).rows[0].n)).toBe(0);
   });
 
   it("never deletes a paid checkout, or its intake, through the delete functions", async () => {
-    const c = await asSite(() => start("upfront", 4));
+    const c = await asSite(() => start("upfront", 3));
     await asSite(() => handleStripeEvent(db, event(session(c)), fakeStripe, NOW));
     await asSite(() => submitIntake(db, c.token, ANSWERS, NOW));
     // Old enough that only being paid keeps it.
@@ -579,7 +563,7 @@ describe("site_public grants", () => {
     expect(await db.select({ status: schema.checkouts.status }).from(schema.checkouts)).toEqual([{ status: "paid" }]);
     expect(await db.select({ id: schema.intakes.id }).from(schema.intakes)).toHaveLength(1);
     // An open one goes only when open is asked for.
-    const open = await asSite(() => start("upfront", 4, { ...PAYER, email: "blake@example.com" }));
+    const open = await asSite(() => start("upfront", 3, { ...PAYER, email: "blake@example.com" }));
     const del = (statuses: string) => asSite(async () => (await pg.query<{ v: boolean }>("select site_delete_checkout($1, $2) as v", [open.id, statuses])).rows[0].v);
     expect(await del("{pending}")).toBe(false);
     expect(await del("{open}")).toBe(true);
@@ -606,7 +590,7 @@ describe("site_public grants", () => {
   });
 
   it("cannot move a paid checkout off paid, or change its client or paid time, so it cannot delete it that way", async () => {
-    const c = await asSite(() => start("upfront", 4));
+    const c = await asSite(() => start("upfront", 3));
     await asSite(() => handleStripeEvent(db, event(session(c)), fakeStripe, NOW));
     const [other] = await db.insert(schema.clients).values({ displayName: "Blake Test", timezone: "UTC" }).returning({ id: schema.clients.id });
     await asSite(async () => {
@@ -687,9 +671,9 @@ describe("site_public grants", () => {
 describe("site_public and the waitlist", () => {
   const WAITER = { ...PAYER, name: "Jordan Test", email: "jordan@example.com" };
   const input = (payer = WAITER): CheckoutInput => {
-    const choice = choosePlan(SAVED, "upfront", 4);
+    const choice = chooseTerm(SAVED, 3);
     if (!choice) throw new Error("no such plan");
-    return { ...payer, ...choice };
+    return { ...payer, billing: null, ...choice };
   };
   const full = () => asSite(() => readSiteFull(db));
   /** joinWaitlist as the site's role, expecting a new entry; returns its intake link token. */
@@ -709,8 +693,8 @@ describe("site_public and the waitlist", () => {
         ...WAITER,
         email,
         plan: "upfront",
-        months: 4,
-        amountCents: 64000,
+        months: 3,
+        amountCents: 48000,
         currency: "USD",
         status: "waitlist",
         intakeNeeded: true,
@@ -780,7 +764,7 @@ describe("site_public and the waitlist", () => {
     const token = await join();
     await asSite(() => submitIntake(db, token, ANSWERS, new Date()));
     const [{ id }] = await db.select({ id: schema.checkouts.id }).from(schema.checkouts);
-    const open = await asSite(() => start("upfront", 4, { ...PAYER, email: "blake@example.com" }));
+    const open = await asSite(() => start("upfront", 3, { ...PAYER, email: "blake@example.com" }));
     // Both past the purge's 48 hours, so only being on the waitlist keeps the entry.
     await db.update(schema.checkouts).set({ createdAt: new Date(Date.now() - 60 * DAY) });
     await asSite(async () => {
@@ -950,32 +934,41 @@ describe("site_public and the waitlist", () => {
       return { id, token: r.token };
     }
     /** A fake Stripe for the Pay button: sessions it made, by id, with the status a test sets. */
-    let sessions: Map<string, { status: string; url: string | null }>;
+    let sessions: Map<string, NonNullable<Awaited<ReturnType<OfferStripe["retrieve"]>>>>;
+    let expired: string[];
     let made: Stripe.Checkout.SessionCreateParams[];
     const offerStripe: OfferStripe = {
       async create(params) {
         made.push(params);
         const id = `cs_test_offer_${++n}`;
-        sessions.set(id, { status: "open", url: `https://checkout.stripe.example/c/pay/${id}` });
+        const price = params.line_items?.[0].price_data;
+        sessions.set(id, { status: "open", url: `https://checkout.stripe.example/c/pay/${id}`, mode: params.mode ?? null, amountCents: price?.unit_amount ?? null, currency: price?.currency ?? null });
         return { id, url: `https://checkout.stripe.example/c/pay/${id}` };
       },
       async retrieve(id) {
-        return sessions.get(id) ?? null;
+        const s = sessions.get(id);
+        return s ? { ...s } : null;
+      },
+      async expire(id) {
+        expired.push(id);
+        const s = sessions.get(id);
+        if (s?.status === "open") Object.assign(s, { status: "expired", url: null });
       },
     };
-    const pay = (token: string) => asSite(() => payOffer(db, token, SAVED, "https://site.example", offerStripe));
+    const pay = (token: string, billing: Billing = "once") => asSite(() => payOffer(db, token, billing, SAVED, "https://site.example", offerStripe));
     const rowOf = async (id: string) => (await db.select().from(schema.checkouts).where(eq(schema.checkouts.id, id)))[0];
     const asOffer = (row: { id: string; stripeSessionId: string | null }) => ({ id: row.id, sessionId: row.stripeSessionId ?? "", plan: "upfront" });
 
     beforeEach(async () => {
       sessions = new Map();
+      expired = [];
       made = [];
       await savePricing(db, SAVED);
     });
 
     it("shows a live offer by first name, plan and months only, and nothing for an unknown or replaced link", async () => {
       const { id, token } = await offered();
-      expect(await asSite(() => readOffer(db, token))).toEqual({ state: "live", firstName: "Jordan", plan: "upfront", months: 4 });
+      expect(await asSite(() => readOffer(db, token))).toEqual({ state: "live", firstName: "Jordan", months: 3 });
       expect(await asSite(() => readOffer(db, "A".repeat(43)))).toEqual({ state: "gone" });
       expect(await asSite(() => readOffer(db, "not a token"))).toEqual({ state: "gone" });
       const again = await offerSpot(db, id);
@@ -987,15 +980,15 @@ describe("site_public and the waitlist", () => {
 
     it("starts the payment at today's price, reuses an open session, and replaces an expired one", async () => {
       const { id, token } = await offered();
-      await savePricing(db, { ...SAVED, upfront: { perMonth: 150, minMonths: 4 } });
+      await savePricing(db, { ...SAVED, perMonth: { ...SAVED.perMonth, 3: 150 } });
       const pricing = await getPricing(db);
-      const first = await asSite(() => payOffer(db, token, pricing, "https://site.example", offerStripe));
+      const first = await asSite(() => payOffer(db, token, "once", pricing, "https://site.example", offerStripe));
       expect(first).toMatchObject({ ok: true, url: expect.stringContaining("cs_test_offer_") });
       expect(made[0]).toMatchObject({ client_reference_id: id, mode: "payment", success_url: "https://site.example/checkout/done", cancel_url: `https://site.example/checkout/offer?t=${token}` });
       let row = await rowOf(id);
-      expect(row).toMatchObject({ status: "waitlist", amountCents: 60000, stripeSessionId: expect.stringContaining("cs_test_offer_"), sessionStartedAt: expect.any(Date) });
+      expect(row).toMatchObject({ status: "waitlist", amountCents: 45000, stripeSessionId: expect.stringContaining("cs_test_offer_"), sessionStartedAt: expect.any(Date) });
       // A second press: the same open session, none made.
-      expect(await asSite(() => payOffer(db, token, pricing, "https://site.example", offerStripe))).toEqual(first);
+      expect(await asSite(() => payOffer(db, token, "once", pricing, "https://site.example", offerStripe))).toEqual(first);
       expect(made).toHaveLength(1);
       // Paid in Stripe, the webhook not here yet: being processed.
       sessions.get(row.stripeSessionId!)!.status = "complete";
@@ -1009,10 +1002,43 @@ describe("site_public and the waitlist", () => {
       expect(third.ok && third.url.endsWith(row.stripeSessionId!)).toBe(true);
     });
 
-    it("refuses a gone link, and an upfront length no longer sold", async () => {
+    it("closes an open page for the other way to pay, or for an older price, before opening the one picked", async () => {
+      const { id, token } = await offered();
+      expect((await pay(token, "once")).ok).toBe(true);
+      const first = (await rowOf(id)).stripeSessionId!;
+      const second = await pay(token, "renew");
+      expect(second.ok).toBe(true);
+      expect(expired).toEqual([first]);
+      expect(made.map((p) => p.mode)).toEqual(["payment", "subscription"]);
+      const row = await rowOf(id);
+      expect(row.stripeSessionId).not.toBe(first);
+      // The closed page's expired event arrives now: it is not the entry's session any more, so nothing is undone.
+      expect(await asSite(() => handleStripeEvent(db, event(session({ id, sessionId: first, plan: "upfront" }, { payment_status: "unpaid" }), "checkout.session.expired"), fakeStripe, NOW))).toBe("ignored");
+      expect((await rowOf(id)).stripeSessionId).toBe(row.stripeSessionId);
+      // The same choice at a new price: the page left open shows the old one.
+      const dearer = { ...SAVED, perMonth: { ...SAVED.perMonth, 3: 170 } };
+      expect((await asSite(() => payOffer(db, token, "renew", dearer, "https://site.example", offerStripe))).ok).toBe(true);
+      expect(expired).toEqual([first, row.stripeSessionId]);
+      expect(made[2].line_items?.[0].price_data?.unit_amount).toBe(51000);
+      expect((await rowOf(id)).amountCents).toBe(51000);
+    });
+
+    it("never opens a second page when the first was paid, or could not be closed, in the meantime", async () => {
+      const { id, token } = await offered();
+      await pay(token, "once");
+      const open = sessions.get((await rowOf(id)).stripeSessionId!)!;
+      const refusing = (after: string): OfferStripe => ({ ...offerStripe, expire: async () => void Object.assign(open, { status: after }) });
+      const renew = (stripe: OfferStripe) => asSite(() => payOffer(db, token, "renew", SAVED, "https://site.example", stripe));
+      expect(await renew(refusing("open"))).toEqual({ ok: false, reason: "unavailable" });
+      expect(await renew(refusing("complete"))).toEqual({ ok: false, reason: "paid" });
+      expect(made).toHaveLength(1);
+    });
+
+    it("refuses a gone link, and a term no longer sold", async () => {
       expect(await pay("A".repeat(43))).toEqual({ ok: false, reason: "gone" });
-      const { token } = await offered();
-      expect(await asSite(() => payOffer(db, token, { ...SAVED, upfront: { perMonth: 160, minMonths: 6 } }, "https://site.example", offerStripe))).toEqual({ ok: false, reason: "not_sold" });
+      const { id, token } = await offered();
+      await db.update(schema.checkouts).set({ months: 4 }).where(eq(schema.checkouts.id, id));
+      expect(await pay(token)).toEqual({ ok: false, reason: "not_sold" });
       expect(made).toHaveLength(0);
     });
 
@@ -1030,6 +1056,19 @@ describe("site_public and the waitlist", () => {
       expect(await db.select().from(schema.checkinSchedules)).toHaveLength(1);
       expect(await asSite(() => readOffer(db, token))).toMatchObject({ state: "paid" });
       expect(await pay(token)).toEqual({ ok: false, reason: "paid" });
+    });
+
+    it("pays with a plan that renews through the webhook, and records its renewals", async () => {
+      const { id, token } = await offered();
+      await pay(token, "renew");
+      const row = await rowOf(id);
+      const paid = session({ id, sessionId: row.stripeSessionId!, plan: "upfront" }, { mode: "subscription", subscription: "sub_offer", invoice: "in_offer", payment_intent: null, customer: "cus_offer", success_url: "https://site.example/checkout/done" });
+      expect(await asSite(() => handleStripeEvent(db, event(paid), fakeStripe, NOW))).toBe("paid");
+      // Without lines, the site's role reads the plan's months from the payment before.
+      const bare = { ...invoice("in_offer_2", "sub_offer", "cus_offer", "2027-05-15T03:00:00Z"), lines: { object: "list", data: [] } };
+      expect(await asSite(() => handleStripeEvent(db, event(bare, "invoice.paid"), fakeStripe, NOW))).toBe("renewed");
+      const rows = await db.select().from(schema.payments);
+      expect(rows.map((p) => [p.stripeObjectId, p.kind, p.months]).sort()).toEqual([["in_offer", "monthly", 3], ["in_offer_2", "monthly", 3]]);
     });
 
     it("keeps the entry and its offer when the session expires, so the link can pay again", async () => {
@@ -1134,10 +1173,13 @@ describe("site_public and the waitlist", () => {
       await db.update(schema.checkouts).set({ offeredAt: new Date(Date.now() - 15 * DAY) }).where(eq(schema.checkouts.id, id));
       expect((await asSite(() => readOffer(db, token))).state).toBe("live");
       expect(await pay(token)).toEqual(first);
+      // The other way to pay would need a new page, which is out of time; the open one is left alone.
+      expect(await pay(token, "renew")).toEqual({ ok: false, reason: "gone" });
+      expect(expired).toEqual([]);
       const sessionId = (await rowOf(id)).stripeSessionId!;
-      sessions.set(sessionId, { status: "open", url: null });
+      sessions.set(sessionId, { ...sessions.get(sessionId)!, url: null });
       expect(await pay(token)).toEqual({ ok: false, reason: "unavailable" });
-      sessions.set(sessionId, { status: "expired", url: null });
+      sessions.set(sessionId, { ...sessions.get(sessionId)!, status: "expired" });
       expect(await pay(token)).toEqual({ ok: false, reason: "gone" });
       expect(made).toHaveLength(1);
     });
@@ -1175,26 +1217,17 @@ describe("site_public and the waitlist", () => {
       "grant execute on function site_capacity() to public; grant execute on function site_purge_waitlist(timestamptz, timestamptz) to public; grant execute on function site_drop_unstarted_waitlist(text) to public; grant execute on function site_offer(text) to public; grant execute on function site_lock_offer(text) to public; grant execute on function site_start_offer(uuid, text, text, text, integer, text) to public; grant execute on function site_offer_pending(uuid, text) to public; grant execute on function site_offer_paid(uuid, text, uuid, timestamptz, text, text, boolean) to public; grant execute on function site_offer_session_ended(uuid, text) to public; grant execute on function site_release_stale_offers(timestamptz, timestamptz) to public",
     );
     await pg.exec(SITE_SQL);
-    await pg.exec("create role someone_else nologin");
-    try {
-      await pg.exec("set role someone_else");
-      await expect(pg.query("select site_capacity()")).rejects.toMatchObject({ code: "42501" });
-      await expect(pg.query("select site_purge_waitlist(now(), now())")).rejects.toMatchObject({ code: "42501" });
-      await expect(pg.query("select site_drop_unstarted_waitlist('a@example.com')")).rejects.toMatchObject({ code: "42501" });
-      for (const q of [
-        "select site_offer('h')",
-        "select site_lock_offer('h')",
-        "select site_start_offer(gen_random_uuid(), 'h', null, 'cs', 100, 'USD')",
-        "select site_offer_pending(gen_random_uuid(), 'cs')",
-        "select site_offer_paid(gen_random_uuid(), 'cs', gen_random_uuid(), now(), null, null, true)",
-        "select site_offer_session_ended(gen_random_uuid(), 'cs')",
-        "select site_release_stale_offers(now(), now())",
-      ]) {
-        await expect(pg.query(q), q).rejects.toMatchObject({ code: "42501" });
-      }
-    } finally {
-      await pg.exec("reset role");
-      await pg.exec("drop role someone_else");
-    }
+    await refusedToOthers(
+      "select site_capacity()",
+      "select site_purge_waitlist(now(), now())",
+      "select site_drop_unstarted_waitlist('a@example.com')",
+      "select site_offer('h')",
+      "select site_lock_offer('h')",
+      "select site_start_offer(gen_random_uuid(), 'h', null, 'cs', 100, 'USD')",
+      "select site_offer_pending(gen_random_uuid(), 'cs')",
+      "select site_offer_paid(gen_random_uuid(), 'cs', gen_random_uuid(), now(), null, null, true)",
+      "select site_offer_session_ended(gen_random_uuid(), 'cs')",
+      "select site_release_stale_offers(now(), now())",
+    );
   });
 });

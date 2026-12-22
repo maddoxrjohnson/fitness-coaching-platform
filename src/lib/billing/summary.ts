@@ -1,13 +1,16 @@
-import { and, desc, eq, gt, inArray, isNotNull, not, or } from "drizzle-orm";
+import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, not, or } from "drizzle-orm";
 import { clients, payments, subscriptions } from "../../db/schema";
 import type { Db } from "../../db/types";
-import { localDate } from "../checkins/schedule";
+import { addDays, localDate } from "../checkins/schedule";
 import { ONBOARDING } from "../clients/stage-labels";
 import { type BillingInput, type BillingState, billingStateAt, endedOrCancelling } from "./state";
 import { renewingPlans } from "./renewing";
 import { stripeCustomerUrl, stripeSubscriptionUrl } from "./stripe";
+import { linkedOneOff } from "./subscription-state";
 
 type ClientBilling = { paidThrough: string | null; billingLapsed: boolean; timezone: string };
+
+type SubscriptionRow = typeof subscriptions.$inferSelect;
 
 type CurrentPayment = { kind: "monthly" | "upfront"; subscription: string | null };
 
@@ -18,21 +21,53 @@ type CurrentPayment = { kind: "monthly" | "upfront"; subscription: string | null
  * usual rule applies to the rest: the latest other payment wins if it belongs to a running subscription. Running: its
  * row is active, past due or unpaid, or cancelling on a client-local date not yet passed (with no end date, the
  * paid-through date, as billingState reads it). A subscription with no row never overrides, and neither does one an
- * upfront checkout on the site replaced (that checkout is then the latest other payment; see sessionPaid in ./events).
- * The lapsed flag follows the webhook's own "current subscription" (events.ts currentSubscription), which skips linked
- * one-offs the same way but keeps a subscription that no longer runs, so the flag can still be cleared when it ends;
- * billingState doesn't read the flag, so the two meanings never show different states.
+ * upfront checkout on the site replaced (that checkout is then the latest other payment; see sessionPaid in
+ * ./session-events). The other way round, a subscription that no longer runs gives way to what the client still has:
+ * another subscription that runs (one with no row counts, as in ./renewing), or a payment made once that their last day
+ * paid for comes from. A monthly plan that renewed once more after they bought 6 months, say, and was then cancelled:
+ * their coaching is not over. Of several the latest payment wins, a linked one-off last, as above.
+ * The lapsed flag follows the webhook's own "current subscription" (currentSubscription in ./subscription-state), which
+ * skips linked one-offs the same way but keeps a subscription that no longer runs, so the flag can still be cleared when
+ * it ends; billingState doesn't read the flag, so the two meanings never show different states.
  */
 export async function currentPayments(db: Db, rows: (ClientBilling & { id: string })[], now: Date) {
   const out = new Map<string, CurrentPayment>();
   if (rows.length === 0) return out;
   const ids = rows.map((r) => r.id);
   const latest = await db
-    .selectDistinctOn([payments.clientId], { clientId: payments.clientId, kind: payments.kind, subscription: payments.stripeSubscriptionId, source: payments.source })
+    .selectDistinctOn([payments.clientId], {
+      clientId: payments.clientId,
+      kind: payments.kind,
+      subscription: payments.stripeSubscriptionId,
+      source: payments.source,
+      status: subscriptions.status,
+      endsOn: subscriptions.endsOn,
+    })
     .from(payments)
+    .leftJoin(subscriptions, eq(subscriptions.stripeSubscriptionId, payments.stripeSubscriptionId))
     .where(inArray(payments.clientId, ids))
     .orderBy(payments.clientId, desc(payments.paidAt), desc(payments.recordedAt));
   for (const r of latest) if (r.clientId) out.set(r.clientId, { kind: r.kind, subscription: r.subscription });
+  const byId = new Map(rows.map((r) => [r.id, r]));
+  /** Whether a payment's subscription has ended, or was set to end on a day now past. */
+  const over = (r: { clientId: string | null; status: SubscriptionRow["status"] | null; endsOn: string | null }) => {
+    if (r.status !== "cancelling") return r.status === "ended";
+    const c = byId.get(r.clientId!)!;
+    const endsOn = r.endsOn ?? c.paidThrough;
+    return !endsOn || endsOn < localDate(now, c.timezone);
+  };
+  const overLast = latest.filter((r) => r.kind === "monthly" && over(r)).map((r) => r.clientId!);
+  if (overLast.length > 0) {
+    const rest = await db
+      .select({ clientId: payments.clientId, kind: payments.kind, subscription: payments.stripeSubscriptionId, status: subscriptions.status, endsOn: subscriptions.endsOn })
+      .from(payments)
+      .innerJoin(clients, eq(clients.id, payments.clientId))
+      .leftJoin(subscriptions, eq(subscriptions.stripeSubscriptionId, payments.stripeSubscriptionId))
+      .where(and(inArray(clients.id, overLast), or(isNotNull(payments.stripeSubscriptionId), and(eq(payments.kind, "upfront"), eq(payments.paidThrough, clients.paidThrough)))))
+      // The one that wins comes last.
+      .orderBy(desc(linkedOneOff), payments.paidAt, payments.recordedAt);
+    for (const r of rest) if (!over(r)) out.set(r.clientId!, { kind: r.kind, subscription: r.subscription });
+  }
   const linkedLast = latest.filter((r) => r.kind === "upfront" && r.source === "linked" && r.clientId).map((r) => r.clientId!);
   if (linkedLast.length === 0) return out;
   const others = await db
@@ -45,18 +80,9 @@ export async function currentPayments(db: Db, rows: (ClientBilling & { id: strin
     })
     .from(payments)
     .leftJoin(subscriptions, eq(subscriptions.stripeSubscriptionId, payments.stripeSubscriptionId))
-    .where(and(inArray(payments.clientId, linkedLast), not(and(eq(payments.kind, "upfront"), eq(payments.source, "linked"))!)))
+    .where(and(inArray(payments.clientId, linkedLast), not(linkedOneOff)))
     .orderBy(payments.clientId, desc(payments.paidAt), desc(payments.recordedAt));
-  const byId = new Map(rows.map((r) => [r.id, r]));
-  for (const r of others) {
-    const c = r.clientId ? byId.get(r.clientId) : undefined;
-    if (!c || !r.subscription || !r.status || r.status === "ended") continue;
-    if (r.status === "cancelling") {
-      const endsOn = r.endsOn ?? c.paidThrough;
-      if (!endsOn || endsOn < localDate(now, c.timezone)) continue;
-    }
-    out.set(c.id, { kind: r.kind, subscription: r.subscription });
-  }
+  for (const r of others) if (r.clientId && r.subscription && r.status && !over(r)) out.set(r.clientId, { kind: r.kind, subscription: r.subscription });
   return out;
 }
 
@@ -104,7 +130,7 @@ export async function planStillRuns(db: Db, clientId: string, now: Date): Promis
 }
 
 export type BillingAlertClient = { id: string; name: string };
-export type BillingAlerts = { problems: BillingAlertClient[]; endedOrCancelling: BillingAlertClient[] };
+type BillingAlerts = { problems: BillingAlertClient[]; endedOrCancelling: BillingAlertClient[] };
 
 /** Stages the banner counts: onboarding, active and lapsed. Applied and archived clients are left out. */
 const COUNTED = [...ONBOARDING, "active", "lapsed"] as const;
@@ -143,31 +169,77 @@ export async function billingAlerts(db: Db, now: Date): Promise<BillingAlerts> {
   return { problems, endedOrCancelling: ending };
 }
 
+/** How long before a term paid once runs out the coach is told, in days. */
+const TERM_ENDING_DAYS = 7;
+
+/** Whether a payment that is not the subscription's own covers the client up to `paidThrough`. */
+async function paidOutside(db: Db, clientId: string, subscription: string, paidThrough: string): Promise<boolean> {
+  const own = eq(payments.stripeSubscriptionId, subscription);
+  const [row] = await db
+    .select({ id: payments.id })
+    .from(payments)
+    .where(and(eq(payments.clientId, clientId), eq(payments.paidThrough, paidThrough), or(isNull(payments.stripeSubscriptionId), not(own))))
+    .limit(1);
+  return row !== undefined;
+}
+
+/**
+ * Clients whose paid time runs out within TERM_ENDING_DAYS (today counted, in their time zone) with nothing to renew it,
+ * soonest first, for the coach alert: he writes to them himself. That is a term paid once, or time paid for outside a
+ * plan that stops before it. A plan that stops inside its own term, with nothing else paid for, is not named: the coach
+ * was told when it was cancelled. Onboarding and active clients only (ENDED_COUNTED), and never one with a plan Stripe
+ * still renews behind the one shown.
+ */
+export async function termsEnding(db: Db, now: Date): Promise<{ id: string; name: string; paidThrough: string }[]> {
+  const rows = await db
+    .select({ id: clients.id, name: clients.displayName, paidThrough: clients.paidThrough, billingLapsed: clients.billingLapsed, timezone: clients.timezone })
+    .from(clients)
+    // Two days back leaves out most past ones whatever the zone; the exact day is checked below.
+    .where(and(inArray(clients.status, [...ONBOARDING, "active"]), gte(clients.paidThrough, addDays(now.toISOString().slice(0, 10), -2))))
+    .orderBy(clients.paidThrough, clients.displayName);
+  const due = rows.filter((c) => {
+    const today = localDate(now, c.timezone);
+    return c.paidThrough !== null && c.paidThrough >= today && c.paidThrough <= addDays(today, TERM_ENDING_DAYS);
+  });
+  const current = await currentPayments(db, due, now);
+  const subs = await subscriptionStates(db, [...current.values()].flatMap((p) => p.subscription ?? []));
+  const out: { id: string; name: string; paidThrough: string }[] = [];
+  for (const c of due) {
+    const pay = current.get(c.id);
+    const sub = pay?.subscription ? subs.get(pay.subscription) : null;
+    const stopsBefore = (sub?.status === "ended" || sub?.status === "cancelling") && sub.endsOn !== null && sub.endsOn < c.paidThrough!;
+    if (pay?.kind !== "upfront" && !(stopsBefore && (await paidOutside(db, c.id, pay!.subscription!, c.paidThrough!)))) continue;
+    if ((await renewingPlans(db, c.id)).length > 0) continue;
+    out.push({ id: c.id, name: c.name, paidThrough: c.paidThrough! });
+  }
+  return out;
+}
+
 export type BillingPanel = {
   plan: "monthly" | "upfront" | null;
   paidThrough: string | null;
   state: BillingState;
   /** The latest five, newest first. `paidOn` is the client-local date. */
-  payments: { id: string; paidOn: string; kind: "monthly" | "upfront"; amountCents: number; currency: string }[];
+  payments: { id: string; paidOn: string; kind: "monthly" | "upfront"; months: number | null; amountCents: number; currency: string }[];
   /** The customer in the Stripe dashboard; null when the client has no Stripe customer. */
   stripeUrl: string | null;
   /**
    * What the client pays, from their latest payment that took money (a free trial's $0 invoice says nothing about the
-   * price), on their current subscription while one runs (see currentPayments), else of the plan's kind (a monthly plan
-   * is never priced by a one-off, nor an upfront one by a monthly payment): per month for a monthly one, or the amount
-   * and the months it covers for an upfront one (months null when not recorded). Null with no such payment.
+   * price), on their current subscription while one runs (see currentPayments), else of the plan's kind (a plan that
+   * renews is never priced by a one-off, nor one paid once by a renewal): the amount every so many months for one that
+   * renews (1 when not recorded, as only monthly plans are that old), or the amount and the months it covers for one paid
+   * once (months null when not recorded). Null with no such payment.
    */
-  price: { amountCents: number; currency: string; per: "month" } | { amountCents: number; currency: string; months: number | null } | null;
+  price: { amountCents: number; currency: string; everyMonths: number } | { amountCents: number; currency: string; months: number | null } | null;
   /**
    * Which Stripe button the panel offers: "link" while the client has no Stripe customer and no payment linked from
    * Stripe, "refresh" once either exists (a Refresh keeps the customer already linked).
    */
   stripeAction: "link" | "refresh";
   /**
-   * Set when Stripe still renews a monthly plan other than the one shown: every plan that still renews, oldest payment
-   * first. More than one, or one behind an upfront plan, means the client pays twice. Just one, while the monthly plan
-   * shown has ended or is set to cancel, is the plan they have left (the shown one follows the latest payment, so this
-   * lasts until that plan next renews). Empty otherwise.
+   * Set when Stripe still renews a plan other than the one shown: every plan that still renews, oldest payment
+   * first. More than one, or one behind a plan paid once, means the client pays twice. Just one, while the renewing plan
+   * shown is set to cancel, is the plan they have left (shown itself once the other has ended). Empty otherwise.
    */
   renewing: { id: string; paidOn: string; url: string | null; shown: boolean; failing: boolean }[];
 };
@@ -184,7 +256,7 @@ export async function getBillingPanel(db: Db, clientId: string, now: Date): Prom
     .where(eq(clients.id, clientId));
   if (!c) return null;
   const recent = await db
-    .select({ id: payments.id, paidAt: payments.paidAt, kind: payments.kind, amountCents: payments.amountCents, currency: payments.currency })
+    .select({ id: payments.id, paidAt: payments.paidAt, kind: payments.kind, months: payments.months, amountCents: payments.amountCents, currency: payments.currency })
     .from(payments)
     .where(eq(payments.clientId, clientId))
     .orderBy(desc(payments.paidAt), desc(payments.recordedAt))
@@ -209,9 +281,9 @@ export async function getBillingPanel(db: Db, clientId: string, now: Date): Prom
       )
       .orderBy(desc(payments.paidAt), desc(payments.recordedAt))
       .limit(1);
-  // A monthly plan is priced by its own subscription's latest paid invoice, so a later linked one-off doesn't price it.
+  // A renewing plan is priced by its own subscription's latest paid invoice, so a later linked one-off doesn't price it.
   // A $0 trial invoice says nothing about the price: with no paid one on the subscription, the client's latest paid
-  // payment of the plan's kind counts (any subscription's for a monthly plan, never a one-off), else there is no price.
+  // payment of the plan's kind counts (any subscription's for a renewing plan, never a one-off), else there is no price.
   let [last] = plan === "monthly" && subscription ? await lastPaid(subscription) : [];
   if (!last) [last] = await lastPaid(null);
   const renewing = (await renewingPlans(db, clientId)).map((p) => ({
@@ -225,12 +297,12 @@ export async function getBillingPanel(db: Db, clientId: string, now: Date): Prom
     plan,
     paidThrough: c.paidThrough,
     state,
-    payments: recent.map((p) => ({ id: p.id, paidOn: localDate(p.paidAt, c.timezone), kind: p.kind, amountCents: p.amountCents, currency: p.currency })),
+    payments: recent.map((p) => ({ id: p.id, paidOn: localDate(p.paidAt, c.timezone), kind: p.kind, months: p.months, amountCents: p.amountCents, currency: p.currency })),
     stripeUrl: c.customer ? stripeCustomerUrl(c.customer) : null,
     price: !last
       ? null
       : last.kind === "monthly"
-        ? { amountCents: last.amountCents, currency: last.currency, per: "month" }
+        ? { amountCents: last.amountCents, currency: last.currency, everyMonths: last.months ?? 1 }
         : { amountCents: last.amountCents, currency: last.currency, months: last.months },
     stripeAction: c.customer || linked ? "refresh" : "link",
     renewing: renewing.some((p) => !p.shown) ? renewing : [],

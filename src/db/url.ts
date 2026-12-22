@@ -9,6 +9,17 @@ function isLocal(url: string): boolean {
   return LOCAL_HOSTS.has((host.startsWith("[") ? host.slice(0, host.indexOf("]") + 1) : host.split(":")[0]).toLowerCase());
 }
 
+/** Whether postgres.js can read the URL, parsed as it does: the hosts decoded, and of a list, the first. */
+function readable(url: string): boolean {
+  const authority = url.slice(url.indexOf("://") + 3).split(/[?/]/)[0];
+  try {
+    const hosts = decodeURIComponent(authority.slice(authority.indexOf("@") + 1));
+    return URL.canParse(url.replace(hosts, hosts.split(",")[0]));
+  } catch {
+    return false;
+  }
+}
+
 /**
  * The database URL for postgres.js (the app, the scripts and drizzle-kit, which uses postgres.js here too).
  *
@@ -22,7 +33,8 @@ function isLocal(url: string): boolean {
  *   SCRAM-SHA-256, never SCRAM-SHA-256-PLUS, so it cannot bind the channel anyway. The verified certificate is what
  *   stops a man in the middle. The libpq tools (psql, pg_dump) keep the URL as it is.
  *
- * Every other parameter stays as written. An empty URL stays empty; a URL with a "#" is refused.
+ * Every other parameter stays as written. An empty URL stays empty; a URL with a "#", or one that cannot be read, is
+ * refused with an error that quotes none of it.
  */
 export function postgresUrl(url: string): string {
   if (url === "") return url;
@@ -34,5 +46,10 @@ export function postgresUrl(url: string): string {
   const dropped = local ? ["channel_binding"] : ["channel_binding", "sslmode", "sslrootcert"];
   const kept = (q === -1 ? [] : url.slice(q + 1).split("&")).filter((p) => p !== "" && !dropped.includes(p.split("=")[0]));
   if (!local) kept.push("sslmode=verify-full");
-  return kept.length > 0 ? `${base}?${kept.join("&")}` : base;
+  const out = kept.length > 0 ? `${base}?${kept.join("&")}` : base;
+  // postgres.js would throw Node's own error, whose `input` is the whole URL, so the log would hold the password.
+  if (!readable(out)) {
+    throw Object.assign(new TypeError('the database URL cannot be read: check its host and port, and percent-encode any "/" or "?" in the password'), { code: "ERR_INVALID_URL" });
+  }
+  return out;
 }

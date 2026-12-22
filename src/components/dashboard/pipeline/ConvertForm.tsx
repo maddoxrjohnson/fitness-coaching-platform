@@ -1,7 +1,8 @@
 "use client";
 
 import { useActionState } from "react";
-import { type ConvertFormState, convertApplicationAction, linkApplicationAction } from "@/app/app/actions";
+import { type ConvertFormState, convertApplicationAction, linkApplicationAction } from "@/app/app/pipeline-actions";
+import { FormError } from "../checkins/form-bits";
 
 /** Convert to client. When a client already has this email, offers to link the application to that client instead. */
 export default function ConvertForm({ id }: { id: string }) {
@@ -28,16 +29,8 @@ export default function ConvertForm({ id }: { id: string }) {
           </form>
         </div>
       ) : null}
-      {state.status === "error" ? (
-        <p role="alert" className="dash-err m-0">
-          {state.message}
-        </p>
-      ) : null}
-      {linked.status === "error" ? (
-        <p role="alert" className="dash-err m-0">
-          {linked.message}
-        </p>
-      ) : null}
+      <FormError state={state} />
+      <FormError state={linked} />
     </div>
   );
 }

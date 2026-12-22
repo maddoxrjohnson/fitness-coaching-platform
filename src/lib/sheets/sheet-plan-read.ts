@@ -13,9 +13,9 @@ import {
   emptyPlan,
   targetCalories,
 } from "../plan/types";
+import { cellIndex, quoted } from "./a1";
 import { DIET_WORD, INTRA_ROW, NO_TSP_LABEL, ROTATION_COLUMN, TARGET_ROW } from "./coaching-cells";
 import { BLOCK_ROWS, DAY_TAB, VEG_PLACEHOLDER, intraRow, mealFirstRow, planToDayTabCells } from "./day-tab-cells";
-import { cellIndex, quoted } from "./sheet-write";
 
 /**
  * Reading a plan back out of an existing client sheet (one built by hand from the template, before the app), so the
@@ -79,8 +79,8 @@ const MEAL_TOTAL_LABELS = ["CALS", "PRO", "CARB", "FAT", "FIBER", "Na", "K"];
  * The salt boxes' labels: new plan sheets say "(tsp)" next to them; older ones say the same words without " (tsp)",
  * which the reader still takes (`LEGACY_LABELS`).
  */
-export const SALT_LABEL = "ADDED SALT (tsp)";
-export const NO_SALT_LABEL = "ADDED NO SALT (tsp)";
+const SALT_LABEL = "ADDED SALT (tsp)";
+const NO_SALT_LABEL = "ADDED NO SALT (tsp)";
 const LEGACY_LABELS: Readonly<Record<string, string>> = { [SALT_LABEL]: "ADDED SALT", [NO_SALT_LABEL]: "ADDED NO SALT" };
 
 /** Text labels of a blank day tab that the reader relies on. */
@@ -112,7 +112,7 @@ export function layoutProblems(planTab: string, plan: Grid, days: Record<DietKey
   return out;
 }
 
-export type SheetPlanRead = {
+type SheetPlanRead = {
   plan: Plan;
   /** Cells the plan could not take as they are (a word or number it does not understand). The plan holds a default there. */
   problems: string[];
@@ -294,7 +294,7 @@ export function expectedDayTabValues(plan: Plan, day: DietKey, bank: FoodBank, s
   return out;
 }
 
-export type CellDiff = { tab: string; cell: string; app: string | number; sheet: unknown };
+type CellDiff = { tab: string; cell: string; app: string | number; sheet: unknown };
 
 /**
  * Numbers agree to a millionth (relative). A blank sheet cell never matches a number: every compared number cell is a

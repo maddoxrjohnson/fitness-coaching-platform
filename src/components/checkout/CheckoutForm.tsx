@@ -1,83 +1,65 @@
 "use client";
 
-import { startTransition, useActionState, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { unstable_rethrow } from "next/navigation";
+import { startTransition, useActionState, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CheckoutState } from "@/app/checkout/actions";
+import { failSoft } from "@/components/form/fail-soft";
+import Field from "@/components/form/Field";
+import Honeypot from "@/components/form/Honeypot";
 import { focusFirstError, keepInTab, openedAfresh, pick, takeKept, typedSoFar } from "@/components/form/keep-typed";
+import { useHydrated } from "@/components/form/use-hydrated";
 import { canonicalZone } from "@/lib/applications/validate";
-import { SPOT_OPENED } from "@/lib/billing/checkout-text";
+import { type Billing, RELOAD_MESSAGE, SPOT_OPENED, isBilling } from "@/lib/billing/checkout-text";
 import { INTAKE_DONE } from "@/lib/intake/done-text";
+import { HONEYPOT, honeypotOf } from "@/lib/site/honeypot";
 import { type ZoneGroup, unlistedZone } from "@/lib/site/time-zones";
+import BillingChoice from "./BillingChoice";
 
-type Field = { name: "name" | "email" | "phone" | "timezone"; label: string; hint?: string };
+type Name = "name" | "email" | "phone" | "timezone";
 
-const FIELDS: Record<Field["name"], Field> = {
-  name: { name: "name", label: "Name" },
-  email: { name: "email", label: "Email", hint: "Stripe sends your receipt here." },
-  phone: { name: "phone", label: "Phone", hint: "WhatsApp is how coaching runs, so use the number you have WhatsApp on." },
-  timezone: { name: "timezone", label: "Time zone", hint: "Check-ins are due before noon in your time zone." },
+const FIELDS: Record<Name, { label: string; hint?: string }> = {
+  name: { label: "Name" },
+  email: { label: "Email", hint: "Stripe sends your receipt here." },
+  phone: { label: "Phone", hint: "WhatsApp is how coaching runs, so use the number you have WhatsApp on." },
+  timezone: { label: "Time zone", hint: "Check-ins are due before noon in your time zone." },
 };
 
 const NAMES = ["name", "email", "phone", "timezone"] as const;
 const KEPT = "checkout-form";
 
-const noSubscribe = () => () => {};
-
 type Action = (prev: CheckoutState, formData: FormData) => Promise<CheckoutState>;
 
-/** Shown when the call fails in the browser; differs from the server's unavailable message on purpose. */
-export const RELOAD_MESSAGE = "Payment could not start. Reload the page and try again.";
-
-/**
- * The action, with a call that fails in the browser (BotID's script blocked or missing, the network down) turned into
- * a message to reload, so the page keeps what was typed instead of showing an error page. Next's redirect to Stripe
- * arrives as a rejection too, and is passed on. After such a failure the next press reloads the page instead of
- * calling again: BotID leaves its failed script in the page and a second call would wait on it for ever.
- */
-export function failSoft(action: Action, reload: () => void = () => window.location.reload()): Action {
-  let failed = false;
-  return async (prev, formData) => {
-    if (failed) {
-      reload();
-      return prev;
-    }
-    try {
-      return await action(prev, formData);
-    } catch (err) {
-      unstable_rethrow(err);
-      failed = true;
-      return { status: "error", message: RELOAD_MESSAGE, errors: {} };
-    }
-  };
-}
+/** What a call that fails in the browser shows; the next press then reloads the page (failSoft). */
+export const NOT_SENT: CheckoutState = { status: "error", message: RELOAD_MESSAGE, errors: {} };
 
 const legalLink = "underline underline-offset-4 text-[var(--color-link)]";
 
-type Values = Record<Field["name"], string>;
+type Values = Record<Name, string>;
 
 export default function CheckoutForm({
   action,
-  plan,
   months,
+  total,
   demo,
   zones,
   waitlist = false,
 }: {
   action: Action;
-  plan: "monthly" | "upfront";
   months: number;
+  /** The whole term's price as shown ("$420"). */
+  total: string;
   demo: boolean;
   /** The time zone menu, built on the server (zoneGroups). */
   zones: ZoneGroup[];
   /** The spots are full: the form joins the waitlist, and says so to the action. */
   waitlist?: boolean;
 }) {
-  const [safeAction] = useState(() => failSoft(action));
+  const [safeAction] = useState(() => failSoft(action, NOT_SENT));
   const [state, formAction, pending] = useActionState(safeAction, { status: "idle" } as CheckoutState);
   // Every field lives in state and the form is sent from it: React resets form fields after a form action, and
   // what was typed must survive a failed attempt.
   const [values, setValues] = useState<Values>({ name: "", email: "", phone: "", timezone: "" });
   const [agree, setAgree] = useState(false);
+  const [billing, setBilling] = useState<Billing | null>(null);
   const form = useRef<HTMLFormElement>(null);
   const summary = useRef<HTMLSpanElement>(null);
   const done = useRef<HTMLParagraphElement>(null);
@@ -88,15 +70,18 @@ export default function CheckoutForm({
   // submit would be the browser's own, never the action with the BotID headers it checks. A disabled default button also
   // stops Enter from submitting. method="post" below keeps the typed details out of the URL should a native submit still
   // happen (an extension calling form.submit(), say); Next just renders the page again for it.
-  const hydrated = useSyncExternalStore(noSubscribe, () => true, () => false);
+  const hydrated = useHydrated();
 
-  // Start from what was typed before the page was ready, or before the reload a failed send asked for. The agreement is
-  // never carried over from an earlier load: it is ticked on the page that is sent.
+  // Start from what was typed before the page was ready, or before the reload a failed send asked for. The agreement and
+  // the way to pay are never carried over from an earlier load: they are picked on the page that is sent.
   useLayoutEffect(() => {
     const typed = typedSoFar(form.current?.elements ?? []);
     const before = { ...pick(NAMES, takeKept(KEPT)), ...pick(NAMES, typed.text) };
     if (Object.keys(before).length) setValues((v) => ({ ...v, ...before }));
-    if (typed.ticked.agree && openedAfresh()) setAgree(true);
+    if (!openedAfresh()) return;
+    if (typed.ticked.agree) setAgree(true);
+    const [picked] = typed.ticked.billing ?? [];
+    if (isBilling(picked)) setBilling(picked);
   }, []);
 
   const mustReload = state.status === "error" && (state.message === RELOAD_MESSAGE || state.message === SPOT_OPENED);
@@ -109,6 +94,8 @@ export default function CheckoutForm({
   useEffect(() => {
     try {
       const detected = canonicalZone(Intl.DateTimeFormat().resolvedOptions().timeZone) ?? "";
+      // Known only in the browser, so it is set once the page is there; a first render with it would not match the server's.
+      // eslint-disable-next-line react-hooks/set-state-in-effect
       setValues((v) => (v.timezone ? v : { ...v, timezone: detected }));
     } catch {}
   }, []);
@@ -128,11 +115,12 @@ export default function CheckoutForm({
     const data = new FormData();
     for (const [k, v] of Object.entries(values)) data.set(k, v);
     if (agree) data.set("agree", "on");
-    data.set("plan", plan);
     data.set("months", String(months));
+    // Sent even while empty: the action takes a form without the field for a page from before the choice.
+    data.set("billing", billing ?? "");
     if (waitlist) data.set("waitlist", "1");
     // The honeypot is the one field read from the page: people never see it, and bots fill it there.
-    data.set("company_url_2", String(new FormData(e.currentTarget).get("company_url_2") ?? ""));
+    data.set(HONEYPOT, honeypotOf(new FormData(e.currentTarget)));
     startTransition(() => formAction(data));
   };
 
@@ -150,67 +138,50 @@ export default function CheckoutForm({
     );
   }
 
-  const set = (n: Field["name"]) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setValues((v) => ({ ...v, [n]: e.target.value }));
+  const set = (n: Name) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setValues((v) => ({ ...v, [n]: e.target.value }));
 
-  const label = (f: Field, control: (p: { id: string; describedBy?: string }) => React.ReactNode) => {
-    const err = errors[f.name];
-    const ids = [f.hint ? `${f.name}-hint` : null, err ? `${f.name}-err` : null].filter(Boolean).join(" ");
-    return (
-      <div className="flex flex-col gap-1.5">
-        <label htmlFor={f.name} className="text-[length:var(--text-body-sm)] font-medium">
-          {f.label}
-        </label>
-        {f.hint ? (
-          <span id={`${f.name}-hint`} className="text-[length:var(--text-caption)] font-medium text-[var(--color-text-muted)]">
-            {f.hint}
-          </span>
-        ) : null}
-        {control({ id: f.name, describedBy: ids || undefined })}
-        {err ? (
-          <span id={`${f.name}-err`} className="apply-err">
-            {err}
-          </span>
-        ) : null}
-      </div>
-    );
-  };
-  const bad = (n: keyof typeof errors) => (errors[n] ? true : undefined);
+  // Joining the waitlist charges nothing, so it does not ask how to pay until the action finds a client who can pay now.
+  const askBilling = !waitlist || Boolean(errors.billing) || billing !== null;
   const unlisted = unlistedZone(zones, values.timezone);
 
   return (
     <form ref={form} method="post" onSubmit={onSubmit} className="flex flex-col gap-6" noValidate>
-      {label(FIELDS.name, (a) => (
-        <input id={a.id} aria-describedby={a.describedBy} className="apply-input" name="name" value={values.name} onChange={set("name")} autoComplete="name" maxLength={80} required aria-invalid={bad("name")} />
-      ))}
-      {label(waitlist ? { ...FIELDS.email, hint: "So I can reach you when a spot opens." } : FIELDS.email, (a) => (
-        <input id={a.id} aria-describedby={a.describedBy} className="apply-input" name="email" type="email" value={values.email} onChange={set("email")} autoComplete="email" maxLength={254} required aria-invalid={bad("email")} />
-      ))}
-      {label(FIELDS.phone, (a) => (
-        <input id={a.id} aria-describedby={a.describedBy} className="apply-input" name="phone" type="tel" value={values.phone} onChange={set("phone")} autoComplete="tel" maxLength={30} required aria-invalid={bad("phone")} />
-      ))}
-      {label(FIELDS.timezone, (a) => (
-        <select id={a.id} aria-describedby={a.describedBy} className="apply-input" name="timezone" value={values.timezone} onChange={set("timezone")} required aria-invalid={bad("timezone")}>
-          <option value="">Choose your time zone</option>
-          {unlisted ? <option value={unlisted.value}>{unlisted.label}</option> : null}
-          {zones.map((g) => (
-            <optgroup key={g.label} label={g.label}>
-              {g.zones.map((z) => (
-                <option key={z.value} value={z.value}>
-                  {z.label}
-                </option>
-              ))}
-            </optgroup>
-          ))}
-        </select>
-      ))}
+      <Field name="name" {...FIELDS.name} error={errors.name}>
+        {(a) => (
+          <input id={a.id} aria-describedby={a.describedBy} className="apply-input" name="name" value={values.name} onChange={set("name")} autoComplete="name" maxLength={80} required aria-invalid={a.invalid} />
+        )}
+      </Field>
+      <Field name="email" {...FIELDS.email} hint={waitlist ? "So I can reach you when a spot opens." : FIELDS.email.hint} error={errors.email}>
+        {(a) => (
+          <input id={a.id} aria-describedby={a.describedBy} className="apply-input" name="email" type="email" value={values.email} onChange={set("email")} autoComplete="email" maxLength={254} required aria-invalid={a.invalid} />
+        )}
+      </Field>
+      <Field name="phone" {...FIELDS.phone} error={errors.phone}>
+        {(a) => (
+          <input id={a.id} aria-describedby={a.describedBy} className="apply-input" name="phone" type="tel" value={values.phone} onChange={set("phone")} autoComplete="tel" maxLength={30} required aria-invalid={a.invalid} />
+        )}
+      </Field>
+      <Field name="timezone" {...FIELDS.timezone} error={errors.timezone}>
+        {(a) => (
+          <select id={a.id} aria-describedby={a.describedBy} className="apply-input" name="timezone" value={values.timezone} onChange={set("timezone")} required aria-invalid={a.invalid}>
+            <option value="">Choose your time zone</option>
+            {unlisted ? <option value={unlisted.value}>{unlisted.label}</option> : null}
+            {zones.map((g) => (
+              <optgroup key={g.label} label={g.label}>
+                {g.zones.map((z) => (
+                  <option key={z.value} value={z.value}>
+                    {z.label}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
+          </select>
+        )}
+      </Field>
 
-      {/* Honeypot: hidden from people and assistive tech; bots fill it. */}
-      <div aria-hidden="true" style={{ position: "absolute", left: "-9999px" }}>
-        <label>
-          Leave this empty
-          <input name="company_url_2" tabIndex={-1} autoComplete="off" />
-        </label>
-      </div>
+      <Honeypot />
+
+      {askBilling ? <BillingChoice months={months} total={total} value={billing} onChange={setBilling} error={errors.billing} /> : null}
 
       <div className="flex flex-col gap-1.5">
         <div className="flex items-start gap-3">
@@ -222,7 +193,7 @@ export default function CheckoutForm({
             checked={agree}
             onChange={(e) => setAgree(e.target.checked)}
             required
-            aria-invalid={bad("agree")}
+            aria-invalid={errors.agree ? true : undefined}
             aria-describedby={errors.agree ? "agree-err" : undefined}
           />
           {/* New tab, so following a link never leaves a half-filled form behind. */}
@@ -250,7 +221,7 @@ export default function CheckoutForm({
 
       <div className="flex flex-wrap items-center gap-5">
         <button type="submit" className="pill pill-primary" disabled={pending || !hydrated}>
-          {pending ? (demo || waitlist ? "Sending" : "Opening Stripe") : waitlist ? "Continue to the intake form" : "Continue to payment"}
+          {pending ? (demo || !askBilling ? "Sending" : "Opening Stripe") : askBilling ? "Continue to payment" : "Continue to the intake form"}
         </button>
         {state.status === "error" ? (
           <span ref={summary} tabIndex={-1} className="apply-err" role="alert">

@@ -1,3 +1,4 @@
+import { inspect } from "node:util";
 import { describe, expect, it } from "vitest";
 import { postgresUrl } from "./url";
 
@@ -8,6 +9,27 @@ describe("postgresUrl", () => {
   it("refuses a URL with a fragment, which could hide the host or the sslmode", () => {
     expect(() => postgresUrl("postgres://u:p@example.com#@localhost/db")).toThrow(/#/); // trufflehog:ignore
     expect(() => postgresUrl(`${base}#x`)).toThrow(/#/);
+  });
+
+  it("refuses a URL postgres.js cannot read, without quoting any of it, as Node's own error does", () => {
+    const unreadable = [
+      "postgres://user:fake/pa?ss@example.com/app", // trufflehog:ignore
+      "postgres://user:fakepass@example.com:54x/app", // trufflehog:ignore
+      "db.example.com/app?x=fakepass",
+      // Readable as written, but not once a parameter follows the space, or the host is decoded, as postgres.js does.
+      "postgres://user:fakepass@example.com:5432 ", // trufflehog:ignore
+      "postgres://user:x@fake,z%21:w/rest@example.com/app", // trufflehog:ignore
+    ];
+    for (const url of unreadable) {
+      let thrown: unknown;
+      try {
+        postgresUrl(url);
+      } catch (e) {
+        thrown = e;
+      }
+      expect(thrown).toMatchObject({ name: "TypeError", code: "ERR_INVALID_URL", message: expect.stringContaining("database URL") });
+      expect(inspect(thrown)).not.toMatch(/fake|db\.example/);
+    }
   });
 
   it("verifies a remote server's certificate and host name, whatever sslmode the URL had", () => {

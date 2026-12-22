@@ -1,10 +1,10 @@
 import { drizzle } from "drizzle-orm/pglite";
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as schema from "../../db/schema";
 import { applyMigrations } from "../../db/migrate-sql";
 import { testPg } from "../../db/test-pg";
-import { answersInOrder, getIntakeByCheckout, getIntakePanel, getIntakesByCheckouts, intakeBirthDate, markIntakesSeen, newIntakeLink, signedWaiver } from "./panel";
+import { answersInOrder, getIntakePanel, getIntakesByCheckouts, intakeBirthDate, markIntakesSeen, newIntakeLink, signedWaiver } from "./panel";
 import { newIntakes } from "./notice";
 import { intakeLinkState } from "./submit";
 import { newIntakeToken } from "./token";
@@ -142,27 +142,60 @@ describe("the intake panel", () => {
     });
   });
 
+  it("flags a video call asked for, with the times under it, and leaves the times out when no call was wanted", async () => {
+    const c = await client();
+    await intake((await checkout(c)).id, c.id, { formVersion: 3, answers: { goal: "Build muscle", checkinDay: "4", call: "yes", callTimes: "Weekday evenings, Central" } });
+    const answers = (await getIntakePanel(db, c.id, NOW))!.intake!.answers;
+    expect(answers.map((a) => a.id).slice(-4)).toEqual(["health", "call", "callTimes", "questions"]);
+    expect(answers.find((a) => a.id === "call")).toEqual({
+      id: "call",
+      label: "Would you like a video call with me before your plan starts?",
+      answer: "Yes",
+      callAsked: true,
+    });
+    expect(answers.find((a) => a.id === "callTimes")).toEqual({ id: "callTimes", label: "When are you free for a call?", answer: "Weekday evenings, Central" });
+    const no = answersInOrder(3, { call: "no", callTimes: "kept by mistake" }, "2026-11-15");
+    expect(no.find((a) => a.id === "call")).toEqual({ id: "call", label: expect.any(String), answer: "No" });
+    expect(no.map((a) => a.id)).not.toContain("callTimes");
+    // An earlier version never asked: no call answer at all.
+    expect(answersInOrder(2, {}, "2026-11-15").map((a) => a.id)).not.toContain("call");
+  });
+
   it("ages a waitlist entry's date of birth in the time zone given at checkout, not in UTC", async () => {
     const c = await client();
     // NOW is 15 Nov in UTC but still 14 Nov in Chicago, the checkout's zone: the 18th birthday has not come there yet.
     const row = await checkout(c, { clientId: null, status: "waitlist", timezone: "America/Chicago", waitlistedAt: NOW, intakeNeeded: true });
     await intake(row.id, null, { formVersion: 2, answers: { birthDate: "2008-11-15" } });
-    const dob = (await getIntakeByCheckout(db, row.id, NOW))!.answers.find((a) => a.id === "birthDate");
+    const dob = (await getIntakesByCheckouts(db, [row.id], NOW)).get(row.id)!.answers.find((a) => a.id === "birthDate");
     expect(dob).toEqual({ id: "birthDate", label: "Date of birth", answer: "15 November 2008, age 17", under18: true });
     expect(answersInOrder(2, { birthDate: "2008-11-15" }, NOW.toISOString().slice(0, 10)).find((a) => a.id === "birthDate")?.under18).toBeUndefined();
   });
 
-  it("loads many checkouts' intakes in one call exactly as one at a time, leaving out a checkout with none", async () => {
+  it("loads many checkouts' intakes in one call, each with its own answers, zone and waiver, leaving out a checkout with none", async () => {
     const c = await client();
     const chicago = await checkout(c, { clientId: null, status: "waitlist", timezone: "America/Chicago", waitlistedAt: NOW, intakeNeeded: true });
     const utc = await checkout(c, { clientId: null, status: "waitlist", timezone: "UTC", waitlistedAt: NOW, intakeNeeded: true });
     const none = await checkout(c, { clientId: null, status: "waitlist", waitlistedAt: NOW, intakeNeeded: true });
-    await intake(chicago.id, null, { formVersion: 2, answers: { birthDate: "2008-11-15" }, seenAt: NOW });
-    await intake(utc.id, null, { formVersion: 2, answers: { birthDate: "2008-11-15" } });
+    const first = await intake(chicago.id, null, { formVersion: 2, answers: { birthDate: "2008-11-15" }, seenAt: NOW });
+    const second = await intake(utc.id, null, { formVersion: 2, answers: { birthDate: "2008-11-15" }, checkinWeekday: 2, signedName: "Blake Test", waiverSha256: "0".repeat(64) });
     const many = await getIntakesByCheckouts(db, [chicago.id, utc.id, none.id], NOW);
     expect([...many.keys()].sort()).toEqual([chicago.id, utc.id].sort());
-    expect(many.get(chicago.id)).toEqual(await getIntakeByCheckout(db, chicago.id, NOW));
-    expect(many.get(utc.id)).toEqual(await getIntakeByCheckout(db, utc.id, NOW));
+    expect(many.get(chicago.id)).toEqual({
+      id: first.id,
+      submittedAt: NOW,
+      seenAt: NOW,
+      answers: answersInOrder(2, { birthDate: "2008-11-15" }, "2026-11-14"),
+      askedWeekday: 4,
+      waiver: { signedName: "Avery Test", signedAt: NOW, version: 1, text: WAIVER_V1, problem: null },
+    });
+    expect(many.get(utc.id)).toEqual({
+      id: second.id,
+      submittedAt: NOW,
+      seenAt: null,
+      answers: answersInOrder(2, { birthDate: "2008-11-15" }, "2026-11-15"),
+      askedWeekday: 2,
+      waiver: { signedName: "Blake Test", signedAt: NOW, version: 1, text: null, problem: "text_mismatch" },
+    });
     expect(many.get(chicago.id)?.answers.find((a) => a.id === "birthDate")?.under18).toBe(true);
     expect(many.get(utc.id)?.answers.find((a) => a.id === "birthDate")?.under18).toBeUndefined();
     expect((await getIntakesByCheckouts(db, [], NOW)).size).toBe(0);
@@ -205,6 +238,18 @@ describe("mark read", () => {
     expect((await getIntakePanel(db, b.id, NOW))?.intake?.unseen).toBe(true);
     const audit = await db.select().from(schema.auditLog);
     expect(audit).toEqual([expect.objectContaining({ action: "intake.seen", entity: "client", entityId: a.id, meta: { count: 1 } })]);
+  });
+
+  it("marks them together with the audit row, or not at all", async () => {
+    const c = await client();
+    await intake((await checkout(c)).id, c.id);
+    await db.execute(sql`create function no_audit() returns trigger language plpgsql as $$ begin raise exception 'audit refused'; end $$`);
+    await db.execute(sql`create trigger no_audit before insert on audit_log for each row execute function no_audit()`);
+    await expect(markIntakesSeen(db, c.id, NOW.toISOString(), NOW)).rejects.toThrow();
+    await db.execute(sql`drop function no_audit() cascade`);
+    expect((await newIntakes(db)).total).toBe(1);
+    expect(await markIntakesSeen(db, c.id, NOW.toISOString(), NOW)).toBe(1);
+    expect((await newIntakes(db)).total).toBe(0);
   });
 });
 

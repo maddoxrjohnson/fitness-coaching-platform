@@ -33,7 +33,7 @@ export type Macros = {
   potassiumMg: number;
 };
 
-export type RowResult = Macros & { unit: string };
+type RowResult = Macros & { unit: string };
 
 export const ZERO_MACROS: Macros = {
   calories: 0,

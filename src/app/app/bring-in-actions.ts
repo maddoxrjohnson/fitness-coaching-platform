@@ -2,11 +2,11 @@
 
 import { revalidatePath } from "next/cache";
 import { getDb } from "@/db/client";
+import { isUuid } from "@/db/uuid";
 import type { Db } from "@/db/types";
 import { requireCoach } from "@/lib/auth";
 import type { SheetPart } from "@/lib/bring-in/state";
 import { type StepMode, type StepResult, type TrialCopyResult, convertApply, convertCheck, convertTrialCopy, importHistory, readPart, readPlan } from "@/lib/bring-in/steps";
-import { isUuid } from "@/lib/checkins/checkin-view";
 import { bringInDeadline } from "@/lib/bring-in/limits";
 import { getNow, isDemo } from "@/lib/demo";
 import { safeAction } from "@/lib/log/safe-action";

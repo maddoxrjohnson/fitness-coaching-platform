@@ -1,14 +1,13 @@
 import Link from "next/link";
 import type { CSSProperties } from "react";
-import { formatPrice, upfrontSummary } from "@/lib/site/pricing";
+import { TERMS, formatPrice, monthsLabel, termTotal } from "@/lib/site/pricing";
 import { getPublicPricing } from "@/lib/site/public-pricing";
-import { upfrontLengths } from "@/lib/billing/checkout";
 import Arrow from "./Arrow";
 import Reveal from "./Reveal";
 import Tick from "./Tick";
 import Words from "./Words";
 
-/** What both plans include, as the section already says it. */
+/** What every plan includes, as the section already says it. */
 const INCLUDED = [
   "Weekly check-ins",
   "Hand-made plan changes",
@@ -25,31 +24,15 @@ const INCLUDED = [
  */
 export default async function PricingSection() {
   const { pricing, full } = await getPublicPricing();
-  const up = upfrontSummary(pricing);
-  const [short, long] = upfrontLengths(pricing);
-  const plans = [
-    {
-      name: "Month to month",
-      price: formatPrice(pricing.monthly.perMonth, pricing.currency),
-      note: "Billed monthly.",
-      flag: null,
-      buttons: [{ label: full ? "Join the waitlist" : "Start monthly", aria: undefined, href: "/checkout?plan=monthly&months=1", cls: "btn btn-p" }],
-    },
-    {
-      name: `${pricing.upfront.minMonths} months or more`,
-      price: formatPrice(pricing.upfront.perMonth, pricing.currency),
-      note: `Paid upfront, from ${formatPrice(up.total, pricing.currency)} for ${pricing.upfront.minMonths} months.`,
-      flag: up.saved > 0 ? "Best value" : null,
-      // The shorter length is in the paper's primary (near-black), the longer one in its secondary (felt green).
-      // When full both say "Join the waitlist", so a screen reader also hears which length each is for.
-      buttons: [short, long].map((m, i) => ({
-        label: full ? "Join the waitlist" : `Pay ${m} months`,
-        aria: full ? `Join the waitlist, ${m} months` : undefined,
-        href: `/checkout?plan=upfront&months=${m}`,
-        cls: i === 0 ? "btn btn-p" : "btn btn-s",
-      })),
-    },
-  ];
+  const plans = TERMS.map((term) => ({
+    term,
+    name: monthsLabel(term),
+    price: formatPrice(pricing.perMonth[term], pricing.currency),
+    // True whether the plan renews or is paid once.
+    note: term === 1 ? "Billed one month at a time." : `Billed as ${formatPrice(termTotal(pricing, term), pricing.currency)} for ${term} months.`,
+    flag: term === 6 && pricing.perMonth[6] < pricing.perMonth[1] ? "Best value" : null,
+    href: `/checkout?months=${term}`,
+  }));
   return (
     <section className="surface-felt price4" id="pricing">
       <Reveal className="wrap">
@@ -64,7 +47,7 @@ export default async function PricingSection() {
         {/* Paper receipts on the felt: real prices, printed (they never count or roll). */}
         <div className="rcpts">
           {plans.map((p, i) => (
-            <div key={p.name} className="rc surface-paper" data-r style={{ "--s": i } as CSSProperties}>
+            <div key={p.term} className="rc surface-paper" data-r style={{ "--s": i } as CSSProperties}>
               <div className="rc-h">
                 <h3>{p.name}</h3>
                 {/* Red goes on black only: the flag is a small black object on the paper. */}
@@ -75,20 +58,24 @@ export default async function PricingSection() {
                 <span className="price-per"> / month</span>
               </p>
               <p className="note">{p.note}</p>
+              {/* Near-black, and felt green for the longest term. While full all three say "Join the waitlist", so a
+                  screen reader also hears which term each is for. */}
               <div className="btns">
-                {p.buttons.map((b) => (
-                  <Link key={b.href} className={b.cls} href={b.href} aria-label={b.aria}>
-                    {b.label}
-                    <Arrow />
-                  </Link>
-                ))}
+                <Link className={p.term === 6 ? "btn btn-s" : "btn btn-p"} href={p.href} aria-label={full ? `Join the waitlist, ${p.name}` : undefined}>
+                  {full ? "Join the waitlist" : `Choose ${p.name}`}
+                  <Arrow />
+                </Link>
               </div>
               <p className="rc-ft">Every plan built and adjusted by me</p>
             </div>
           ))}
         </div>
+        {/* As /terms says it. */}
+        <p className="price-cancel">
+          Renew automatically or pay once: you choose at checkout. Cancel anytime. You won&apos;t be charged again, and your coaching runs to the end of the term you&apos;ve paid for.
+        </p>
         <p className="sr-only" id="included-heading">
-          Both plans include
+          Every plan includes
         </p>
         <ul className="incl" role="list" aria-labelledby="included-heading">
           {INCLUDED.map((item) => (
@@ -98,6 +85,13 @@ export default async function PricingSection() {
             </li>
           ))}
         </ul>
+        {/* Kept while the spots are full too: a call can still lead to the waitlist. */}
+        <p className="price-call">
+          Not sure yet?{" "}
+          <Link className="text-link" href="/ask?call=1">
+            Request a free <span className="whitespace-nowrap">15-minute call.</span>
+          </Link>
+        </p>
       </Reveal>
     </section>
   );

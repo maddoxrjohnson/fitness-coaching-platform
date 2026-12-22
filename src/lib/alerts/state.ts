@@ -7,7 +7,7 @@ import { eq, sql } from "drizzle-orm";
 import { auditLog, coachSettings } from "../../db/schema";
 import type { Db } from "../../db/types";
 
-export const ALERTS_KEY = "alerts";
+const ALERTS_KEY = "alerts";
 
 /** What an inbox alert is about: Google needs reconnecting, a problem stopped the check, or exports are waiting. */
 export type InboxAlertKind = "signin_expired" | "error" | "waiting";
@@ -32,12 +32,12 @@ export type AlertsState = {
 
 export type InboxEpisodes = Partial<Record<InboxAlertKind, string>>;
 
-export const INBOX_KINDS: readonly InboxAlertKind[] = ["signin_expired", "error", "waiting"];
+const INBOX_KINDS: readonly InboxAlertKind[] = ["signin_expired", "error", "waiting"];
 
 const isoOrNull = (v: unknown): string | null => (typeof v === "string" && !Number.isNaN(Date.parse(v)) ? v : null);
 
 /** Reads a saved value defensively: anything missing or malformed takes its default (alerts on, nothing sent yet). */
-export function parseAlertsState(value: unknown): AlertsState {
+function parseAlertsState(value: unknown): AlertsState {
   const v = typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
   const episodes: InboxEpisodes = {};
   const map = typeof v.inboxEpisodes === "object" && v.inboxEpisodes !== null ? (v.inboxEpisodes as Record<string, unknown>) : {};

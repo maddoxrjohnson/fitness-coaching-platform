@@ -1,8 +1,9 @@
 "use client";
 
 import { useActionState } from "react";
-import { sweepLeftoversAction } from "@/app/app/actions";
-import type { SettingsFormState } from "@/app/app/checkin-actions";
+import { sweepLeftoversAction } from "@/app/app/pipeline-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
+import { plural } from "@/lib/plural";
 import { FormMessage } from "./checkins/form-bits";
 
 /**
@@ -15,7 +16,7 @@ export default function SweepLeftoversForm({ left }: { left: number }) {
     <form action={formAction} className="flex flex-col gap-2">
       {state.status === "saved" ? null : (
         <p role="alert" className="dash-err m-0">
-          {left === 1 ? "1 file" : `${left} files`} on this computer could not be removed.
+          {plural(left, "file")} on this computer could not be removed.
         </p>
       )}
       {state.status === "saved" ? null : (

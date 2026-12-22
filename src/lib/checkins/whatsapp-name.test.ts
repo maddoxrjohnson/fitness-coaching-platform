@@ -5,7 +5,8 @@ import * as schema from "../../db/schema";
 import { applyMigrations } from "../../db/migrate-sql";
 import type { Db } from "../../db/types";
 import { setImportSettings } from "./import-settings";
-import { NAME_IS_COACH, NAME_USED, cleanWhatsappName, getWhatsappName, isNameConflict, setWhatsappName } from "./whatsapp-name";
+import { cleanWhatsappName } from "./settings-forms";
+import { NAME_IS_COACH, NAME_USED, getWhatsappName, isNameConflict, setWhatsappName } from "./whatsapp-name";
 import { testPg } from "../../db/test-pg";
 
 describe("cleanWhatsappName", () => {

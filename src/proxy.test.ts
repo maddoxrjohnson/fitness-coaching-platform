@@ -140,7 +140,7 @@ describe("proxy on the coach-only copy", () => {
     }
   });
 
-  it("closes files the matcher does not leave out, like the starter images in public/", () => {
+  it("closes files the matcher does not leave out, like the images in public/", () => {
     expect(isPlain404(proxy(at("/file.svg")))).toBe(true);
     expect(isPlain404(proxy(at("/about/stage.jpg")))).toBe(true);
   });

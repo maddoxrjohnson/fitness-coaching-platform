@@ -2,15 +2,24 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { IntakeState } from "@/app/intake/actions";
 import { INTAKE_DONE } from "@/lib/intake/done-text";
-import { LONG_MAX, QUESTIONS } from "@/lib/intake/questions";
+import { LONG_MAX, QUESTIONS, STEPS } from "@/lib/intake/questions";
 
 // The form's state comes from useActionState; each test sets the result it renders.
 let current: IntakeState = { status: "idle" };
 /** The action the form gave useActionState. */
 let given: ((prev: IntakeState, formData: FormData) => Promise<IntakeState>) | undefined;
-vi.mock("react", async (original) => ({ ...(await original<typeof import("react")>()), useActionState: (action: typeof given) => ((given = action), [current, () => {}, false]) }));
+/** The initial states the form gave useActionState, one per render. */
+const initials: IntakeState[] = [];
+/** When set, each render gets a new idle object, as a server render would were the initial state made afresh each time. */
+let freshEachRender = false;
+vi.mock("react", async (original) => ({
+  ...(await original<typeof import("react")>()),
+  useActionState: (action: typeof given, initial: IntakeState) => (
+    (given = action), initials.push(initial), [freshEachRender ? { status: "idle" } : current, () => {}, false]
+  ),
+}));
 
-const { answersFrom, default: IntakeForm, failSoft, NOT_SENT_MESSAGE, OLD_PAGE_MESSAGE } = await import("./IntakeForm");
+const { default: IntakeForm, failSoft, NOT_SENT_MESSAGE, OLD_PAGE_MESSAGE } = await import("./IntakeForm");
 
 function render(state: IntakeState, action = async (s: IntakeState) => s): string {
   current = state;
@@ -32,21 +41,35 @@ function render(state: IntakeState, action = async (s: IntakeState) => s): strin
 /** Text as renderToStaticMarkup escapes it. */
 const escaped = (text: string) => text.replaceAll("'", "&#x27;");
 const headings = (html: string) => [...html.matchAll(/<h1[^>]*>([^<]*)<\/h1>/g)].map((m) => m[1]);
+/** The step heading's text. */
+const stepTitle = (html: string) => /<h2[^>]*id="intake-step"[^>]*>(.*?)<\/h2>/.exec(html)?.[1].replaceAll("<!-- -->", "");
+/** The names of the form's fields, in order. */
+const names = (html: string) => [...new Set([...html.matchAll(/<(?:input|textarea|select)[^>]*\sname="([^"]+)"/g)].map((m) => m[1]))];
+/** The form showing step `i`: a send's result with an error on a field there takes it to that step. */
+const ON_STEP: IntakeState[] = [
+  { status: "idle" },
+  { status: "error", message: "Fix the highlighted answers.", errors: { meals: "e" } },
+  { status: "error", message: "Fix the highlighted answers.", errors: { agree: "e" } },
+];
 
 describe("IntakeForm", () => {
-  it("renders Submit disabled until hydration, and a native submit as a POST, so answers never go in a URL", () => {
-    const html = render({ status: "idle" });
-    expect(html.match(/<form[^>]*>/)?.[0]).toContain('method="post"');
-    const button = html.match(/<button[^>]*type="submit"[^>]*>[^<]*<\/button>/)?.[0];
-    expect(button).toMatch(/\sdisabled=""/);
-    expect(button).toContain("Submit");
+  it("renders Next and Submit disabled until hydration, and a native submit as a POST, so answers never go in a URL", () => {
+    for (const [i, label] of [[0, "Next"], [1, "Next"], [2, "Submit"]] as const) {
+      const html = render(ON_STEP[i]);
+      expect(html.match(/<form[^>]*>/)?.[0]).toContain('method="post"');
+      const buttons = html.match(/<button[^>]*type="submit"[^>]*>[^<]*<\/button>/g) ?? [];
+      expect(buttons, label).toHaveLength(1);
+      expect(buttons[0]).toMatch(/\sdisabled=""/);
+      expect(buttons[0]).toContain(label);
+    }
   });
 
   it("names the waiver's tick and signature and marks fields with an error, which early typing and the focus rely on", () => {
     const first = QUESTIONS[0].id;
-    const html = render({ status: "error", message: "Fix the highlighted answers.", errors: { [first]: "e", agree: "e", signedName: "e" } });
-    const controls = [...html.matchAll(/<(?:input|textarea)[^>]*>/g)].map((m) => m[0]);
-    for (const n of [first, "agree", "signedName"]) expect(controls.find((c) => c.includes(` name="${n}"`)), n).toContain('aria-invalid="true"');
+    const marked = (html: string, n: string) => [...html.matchAll(/<(?:input|textarea)[^>]*>/g)].map((m) => m[0]).find((c) => c.includes(` name="${n}"`));
+    expect(marked(render({ status: "error", message: "Fix the highlighted answers.", errors: { [first]: "e" } }), first)).toContain('aria-invalid="true"');
+    const html = render({ status: "error", message: "Fix the highlighted answers.", errors: { agree: "e", signedName: "e" } });
+    for (const n of ["agree", "signedName"]) expect(marked(html, n), n).toContain('aria-invalid="true"');
   });
 
   it("shows the page's intro above the form until it is sent, errors included", () => {
@@ -79,10 +102,65 @@ describe("IntakeForm", () => {
   });
 });
 
+describe("rendering on the server", () => {
+  it("gives useActionState one initial state for the page's life, and updates nothing as it first renders", () => {
+    initials.length = 0;
+    render({ status: "idle" });
+    render({ status: "idle" });
+    expect(initials).toHaveLength(2);
+    expect(initials[0]).toBe(initials[1]);
+    expect(initials[0]).toEqual({ status: "idle" });
+    // A render that set state on its first pass would loop here: "Too many re-renders".
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    freshEachRender = true;
+    try {
+      expect(() => render({ status: "idle" })).not.toThrow();
+    } finally {
+      freshEachRender = false;
+    }
+    expect(log).not.toHaveBeenCalled();
+    log.mockRestore();
+  });
+});
+
+describe("the steps", () => {
+  it("show one step at a time, its questions only, the waiver on the last", () => {
+    for (const [i, state] of ON_STEP.entries()) {
+      const html = render(state);
+      expect(stepTitle(html), String(i)).toBe(`Step ${i + 1} of 3 · ${STEPS[i].title}`);
+      const fields = names(html).filter((n) => n !== "agree" && n !== "signedName");
+      expect(fields.map((n) => n.replace(/-(month|day|year)$/, "")).filter((n, j, all) => all.indexOf(n) === j), String(i)).toEqual(STEPS[i].ids.filter((id) => id !== "callTimes"));
+      expect(names(html).includes("agree"), String(i)).toBe(i === 2);
+      expect(html.includes(">Back</button>"), String(i)).toBe(i > 0);
+    }
+  });
+
+  it("start on the first step with an empty progress bar, labelled and read as a share", () => {
+    const html = render({ status: "idle" });
+    const bar = html.match(/<div[^>]*role="progressbar"[^>]*>/)?.[0];
+    expect(bar).toContain('aria-valuenow="0"');
+    expect(bar).toContain('aria-valuemin="0"');
+    expect(bar).toContain('aria-valuemax="100"');
+    expect(bar).toContain('aria-label="Required answers filled in"');
+    expect(html.indexOf('role="progressbar"')).toBeLessThan(html.indexOf('name="checkinDay"'));
+  });
+
+  it("open on the earliest step with an error from the send, its message by the button", () => {
+    const html = render({ status: "error", message: "Fix the highlighted answers.", errors: { call: "Pick one.", health: "Answer this question.", agree: "e" } });
+    expect(stepTitle(html)).toBe("Step 2 of 3 · Food and training");
+    expect(html).toMatch(/<textarea[^>]*name="health"[^>]*aria-invalid="true"/);
+    expect(html).toContain('role="alert">Fix the highlighted answers.</span>');
+    expect(stepTitle(render({ status: "error", message: "m", errors: { "birthDate-year": "e", call: "e" } }))).toBe("Step 1 of 3 · About you");
+    // A message with no field to fix (the connection, say) stays where it was sent from.
+    expect(stepTitle(render({ status: "error", message: NOT_SENT_MESSAGE, errors: {} }))).toBe("Step 1 of 3 · About you");
+  });
+});
+
 describe("the long answers", () => {
   it("say their limit, where the field names it as its description", () => {
-    const html = render({ status: "idle" });
-    for (const q of QUESTIONS.filter((x) => x.kind === "long")) {
+    const html = ON_STEP.map((s) => render(s)).join("");
+    // The call's times show only once a call is asked for.
+    for (const q of QUESTIONS.filter((x) => x.kind === "long" && !x.showIf)) {
       expect(html, q.id).toMatch(new RegExp(`<textarea[^>]*id="${q.id}"[^>]*aria-describedby="${q.id}-hint"`));
       expect(new RegExp(`id="${q.id}-hint"[^>]*>([^<]*)<`).exec(html)?.[1], q.id).toContain(`Up to ${LONG_MAX} characters.`);
     }
@@ -123,22 +201,6 @@ describe("the date of birth", () => {
     const firstMarked = [...html.matchAll(/<(?:select|input|textarea)[^>]*>/g)].map((m) => m[0]).find((c) => c.includes('aria-invalid="true"'));
     expect(firstMarked).toContain('name="birthDate-day"');
     expect(html).toContain(`<span id="birthDate-err" class="apply-err">${message}</span>`);
-  });
-});
-
-describe("answersFrom", () => {
-  it("keeps each kind of answer as the form does, and only the form's own questions", () => {
-    const one = (kind: string) => QUESTIONS.find((q) => q.kind === kind)!.id;
-    const [long, choice, multi] = [one("long"), one("choice"), one("multi")];
-    expect(
-      answersFrom({ text: { [long]: "Typed early", signedName: "Sam", "birthDate-month": "3", "birthDate-year": "2001", birthDate: "x" }, ticked: { [choice]: ["a"], [multi]: ["b", "c"], agree: ["on"] } }),
-    ).toEqual({
-      [long]: "Typed early",
-      [choice]: "a",
-      [multi]: ["b", "c"],
-      "birthDate-month": "3",
-      "birthDate-year": "2001",
-    });
   });
 });
 

@@ -11,6 +11,7 @@ import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { prepareClientTemplate } from "../src/lib/sheets/draft";
 import { accessToken, apiWithToken, googleConfigDir } from "../src/lib/sheets/google-api";
+import { run } from "./cli";
 
 const cfg = googleConfigDir();
 
@@ -28,7 +29,4 @@ async function main() {
   console.log("prepared template made and its id saved to the config dir (not shared)");
 }
 
-main().catch((e) => {
-  console.error(e instanceof Error ? e.message : e);
-  process.exit(1);
-});
+run(main);

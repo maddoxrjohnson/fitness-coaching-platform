@@ -8,8 +8,8 @@ import { correctField, relabelPose } from "@/lib/checkins/checkin-edits";
 import { setImportSettings } from "@/lib/checkins/import-settings";
 import { INBOX_RETRY_NOW_COMMAND } from "@/lib/checkins/inbox-notice";
 import { dismissReviewItem } from "@/lib/checkins/needs-review";
-import { validateTemplate } from "@/lib/checkins/questionnaire";
 import { assignTemplate, saveTemplate } from "@/lib/checkins/questionnaire-store";
+import { validateTemplate } from "@/lib/checkins/questionnaire-template";
 import { localDate } from "@/lib/checkins/schedule";
 import { sheetMainDayChange } from "@/lib/checkins/schedule-change";
 import { setScheduleRule, validateScheduleRule } from "@/lib/checkins/schedule-store";
@@ -20,38 +20,27 @@ import { addClient, validateNewClient } from "@/lib/clients/add-client";
 import { setContact } from "@/lib/clients/contact";
 import { setShowDate } from "@/lib/clients/show-date";
 import { getClientDetail } from "@/lib/dashboard/queries";
-import { getNow, isCoachOnly, isDemo } from "@/lib/demo";
-import { googleStore } from "@/lib/google/env";
-import { safeAction } from "@/lib/log/safe-action";
-import { GoogleTokenExpired, loadGoogleApi, redact, reservedSheetIds } from "@/lib/sheets/google-api";
-import { linkExistingSheet } from "@/lib/sheets/link-sheet";
+import { getNow, isDemo } from "@/lib/demo";
+import { googleStoreOrGuess } from "@/lib/google/env";
+import { loggedNull, safeAction } from "@/lib/log/safe-action";
+import type { SettingsFormState } from "./form-state";
 
 // Server actions are public endpoints: each one re-checks access and re-validates its own input.
 // Each is wrapped (src/lib/log/safe-action.ts) so an unhandled failure logs only its error name and code, never a query's
 // parameters.
 
-export type SettingsFormState = {
-  status: "idle" | "saved" | "error";
-  message?: string;
-  errors?: Record<string, string>;
-  /** A terminal command to show under the message. */
-  command?: string;
-};
-
 const FIX = "Fix the highlighted fields.";
 const GONE: SettingsFormState = { status: "error", message: "That client no longer exists." };
+/** Why a save was refused: its fields' errors under one line, or its own message. */
+const refusal = (r: { message?: string; errors?: Record<string, string> }): SettingsFormState =>
+  r.errors ? { status: "error", message: FIX, errors: r.errors } : { status: "error", message: r.message };
+
 // Waiting exports back off from 15 minutes, doubling up to 6 hours (drive-inbox.ts).
 const RETRIED = "Exports that did not import are tried again automatically within a few hours; to try now, run:";
 
 /** The retry line after a save: the local one-pass command, or on the server (db mode) the Check inbox now button. */
 function retried(saved: string): SettingsFormState {
-  let store: "disk" | "db";
-  try {
-    store = googleStore();
-  } catch {
-    store = isCoachOnly() ? "db" : "disk";
-  }
-  if (store === "db") {
+  if (googleStoreOrGuess() === "db") {
     return { status: "saved", message: `${saved} Exports that did not import are tried again automatically within a few hours; to try now, use Check inbox now on Settings.` };
   }
   return { status: "saved", message: `${saved} ${RETRIED}`, command: INBOX_RETRY_NOW_COMMAND };
@@ -75,7 +64,7 @@ export const addClientAction = safeAction("addClientAction", async (_prev: Setti
   });
   if (!checked.ok) return { status: "error", message: FIX, errors: checked.errors };
   // A failure comes back as a message: a thrown action swaps the form for the error page and loses what was typed.
-  const id = await addClient(await getDb(), checked.value).catch(() => null);
+  const id = await addClient(await getDb(), checked.value).catch(loggedNull("addClientAction"));
   if (!id) return { status: "error", message: "The client could not be added. Try again." };
   revalidatePath("/app");
   redirect(`/app/clients/${id}/checkins/settings`);
@@ -86,7 +75,7 @@ export const saveWhatsappNameAction = safeAction("saveWhatsappNameAction", async
   if (isDemo()) return { status: "error", message: "WhatsApp names cannot be changed in the shared demo." };
   const clientId = String(formData.get("clientId") ?? "");
   const result = await setWhatsappName(await getDb(), clientId, formData.get("whatsappName"));
-  if (!result.ok) return result.errors ? { status: "error", message: FIX, errors: result.errors } : { status: "error", message: result.message };
+  if (!result.ok) return refusal(result);
   revalidateClient(clientId);
   if (!result.changed) return { status: "saved", message: "No changes to save." };
   if (!result.named) return { status: "saved", message: "WhatsApp name cleared." };
@@ -98,7 +87,7 @@ export const saveShowDateAction = safeAction("saveShowDateAction", async (_prev:
   if (isDemo()) return { status: "error", message: "Show dates cannot be changed in the shared demo." };
   const clientId = String(formData.get("clientId") ?? "");
   const result = await setShowDate(await getDb(), clientId, formData.get("showDate"));
-  if (!result.ok) return result.errors ? { status: "error", message: FIX, errors: result.errors } : { status: "error", message: result.message };
+  if (!result.ok) return refusal(result);
   revalidateClient(clientId);
   if (!result.changed) return { status: "saved", message: "No changes to save." };
   return { status: "saved", message: result.set ? "Show date saved." : "Show date cleared." };
@@ -113,7 +102,7 @@ export const saveContactAction = safeAction("saveContactAction", async (_prev: S
     email: formData.get("email"),
     phone: formData.get("phone"),
   });
-  if (!result.ok) return result.errors ? { status: "error", message: FIX, errors: result.errors } : { status: "error", message: result.message };
+  if (!result.ok) return refusal(result);
   revalidateClient(clientId);
   // The name also heads the plan and check-in pages.
   revalidatePath(`/app/clients/${clientId}/plan`);
@@ -170,7 +159,7 @@ export const saveTemplateAction = safeAction("saveTemplateAction", async (_prev:
   const checked = validateTemplate(raw);
   if (!checked.ok) return { status: "error", message: FIX, errors: checked.errors };
   // A failure here must come back as a message: a thrown action swaps the form for the error page and loses the typed questions.
-  const saved = await saveTemplate(await getDb(), raw.templateId, checked.value, raw.baseVersion).catch(() => null);
+  const saved = await saveTemplate(await getDb(), raw.templateId, checked.value, raw.baseVersion).catch(loggedNull("saveTemplateAction"));
   if (!saved) return { status: "error", message: "The template could not be saved. Your questions are still here; try again." };
   if (!saved.ok) return { status: "error", message: saved.message };
   revalidatePath("/app/templates");
@@ -263,23 +252,4 @@ export const dismissReviewItemAction = safeAction("dismissReviewItemAction", asy
   if (!result.ok) return { status: "error", message: result.message };
   revalidatePath("/app");
   return { status: "saved" };
-});
-
-export const linkSheetAction = safeAction("linkSheetAction", async (_prev: SettingsFormState, formData: FormData): Promise<SettingsFormState> => {
-  await requireCoach();
-  if (isDemo()) return { status: "error", message: "Sheets cannot be linked in the shared demo." };
-  const clientId = String(formData.get("clientId") ?? "");
-  const db = await getDb();
-  let message: string;
-  try {
-    // Signs in only once the database says the link could go ahead; Google is only read.
-    const result = await linkExistingSheet(db, () => loadGoogleApi({ db }), clientId, formData.get("sheetLink"), getNow(), await reservedSheetIds({ db }));
-    if (!result.ok) return { status: "error", message: result.message };
-    message = result.message;
-  } catch (e) {
-    return { status: "error", message: e instanceof GoogleTokenExpired ? e.message : redact(e instanceof Error ? e.message : "Could not link the sheet.") };
-  }
-  revalidateClient(clientId);
-  revalidatePath("/app/clients/[id]/checkins/[checkinId]", "page");
-  return { status: "saved", message };
 });

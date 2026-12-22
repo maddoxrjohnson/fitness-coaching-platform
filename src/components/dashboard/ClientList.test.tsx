@@ -1,5 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
+import { needsYou } from "@/lib/dashboard/needs-you";
 import type { ClientListItem } from "@/lib/dashboard/queries";
 import ClientList from "./ClientList";
 
@@ -20,7 +21,7 @@ describe("ClientList with nobody on it", () => {
 });
 
 describe("ClientList groups", () => {
-  const person = (name: string, needsAttention: boolean): ClientListItem => ({
+  const person = (name: string, needsAttention: boolean, reviewCount = 0): ClientListItem => ({
     id: name,
     name,
     initials: "AT",
@@ -28,7 +29,7 @@ describe("ClientList groups", () => {
     week: 1,
     status: { display: needsAttention ? "overdue" : "done", dueDate: null, deadline: null, count: 0, expected: 1, earlierDay: null, sameDays: 0, needsAttention, openDays: [] },
     line: "",
-    reviewCount: 0,
+    reviewCount,
   });
   const list = (...clients: ClientListItem[]) => renderToStaticMarkup(<ClientList clients={clients} selectedId={null} />);
 
@@ -45,5 +46,11 @@ describe("ClientList groups", () => {
     expect(both).toContain("Everyone else");
     expect(both).toContain("Avery Test");
     expect(both).toContain("Blake Test");
+  });
+
+  it("puts a client with only items to review in Needs you, as the count above the list does", () => {
+    const review = person("Casey Test", false, 2);
+    expect(list(review)).toContain("Needs you");
+    expect([person("Avery Test", true), person("Blake Test", false), review].filter(needsYou).map((c) => c.name)).toEqual(["Avery Test", "Casey Test"]);
   });
 });

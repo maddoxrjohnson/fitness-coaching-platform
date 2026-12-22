@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { accessToken, callTimeoutMs, printableError, redact, reservedSheetIds } from "./google-api";
+import { GoogleNotConnected, GoogleTokenExpired, accessToken, callTimeoutMs, errorReason, googleFailure, printableError, redact, reservedSheetIds } from "./google-api";
 
 describe("accessToken config errors", () => {
   it("never puts file text in the message, even when the JSON is cut off", async () => {
@@ -42,6 +42,28 @@ describe("printableError", () => {
   it("redacts ids in any other message and takes a thrown non-error as text", () => {
     expect(printableError(new Error("copy 1AbCdEfGhIjKlMnOpQrStUvWxYz0123 failed"))).toBe("copy <id> failed");
     expect(printableError("plain text")).toBe("plain text");
+  });
+});
+
+describe("googleFailure and errorReason", () => {
+  const failed = new Error('Failed query: update "clients" set "display_name" = $1\nparams: Made Up Name', { cause: { code: "40001" } });
+
+  it("give an error's message with long ids replaced", () => {
+    const e = new Error("GET https://sheets.example/1AbCdEfGhIjKlMnOpQrStUvWxYz0123 -> 503 try later");
+    expect(googleFailure(e)).toBe("GET https://sheets.example/<id> -> 503 try later");
+    expect(errorReason(e)).toBe(googleFailure(e));
+    expect(errorReason("text")).toBe("unknown error");
+  });
+
+  it("keep an expired connection's own message, its command whole", () => {
+    expect(googleFailure(new GoogleTokenExpired("disk"))).toBe(new GoogleTokenExpired("disk").message);
+    expect(googleFailure(new GoogleNotConnected())).toBe("Google is not connected yet. Connect Google on Settings.");
+  });
+
+  it("never quote a failed database query: one throws it on, the other names its code", () => {
+    expect(() => googleFailure(failed)).toThrow(failed);
+    expect(errorReason(failed)).toMatch(/^a database query failed \(40001\)/);
+    expect(errorReason(failed)).not.toMatch(/Made Up|display_name/);
   });
 });
 

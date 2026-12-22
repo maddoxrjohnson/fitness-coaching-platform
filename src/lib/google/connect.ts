@@ -14,14 +14,14 @@ import { openToken, sealToken, tokenKey } from "./token-crypto";
 export const OUTCOMES = ["connected", "denied", "expired_state", "missing_scope", "wrong_account", "no_refresh_token", "failed"] as const;
 export type OutcomeCode = (typeof OUTCOMES)[number];
 /** `keepCookie`: a valid state cookie that this request did not match, left for the real callback (see the route). */
-export type ConnectOutcome = { code: OutcomeCode; missing?: ScopeName[]; keepCookie?: true };
+type ConnectOutcome = { code: OutcomeCode; missing?: ScopeName[]; keepCookie?: true };
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const REVOKE_URL = "https://oauth2.googleapis.com/revoke";
 const ABOUT_URL = "https://www.googleapis.com/drive/v3/about?fields=user(emailAddress,permissionId)";
 const TIMEOUT_MS = 15_000;
 
-export type ConnectDeps = {
+type ConnectDeps = {
   db: () => Promise<Db>;
   /** AUTH_SECRET (the state cookie's signing key), or null when it is not usable. */
   secret: string | null;
@@ -44,7 +44,7 @@ class StepFailed extends Error {
 }
 
 /** Best effort: tells Google to drop a grant. Never throws. */
-export async function revokeToken(token: string, f: typeof fetch = fetch): Promise<void> {
+async function revokeToken(token: string, f: typeof fetch = fetch): Promise<void> {
   try {
     await f(REVOKE_URL, {
       method: "POST",

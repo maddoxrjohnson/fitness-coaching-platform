@@ -6,11 +6,11 @@ import { seedDemo } from "../../db/seed-demo";
 import * as schema from "../../db/schema";
 import { testPg } from "../../db/test-pg";
 import { DEMO_NOW } from "../demo";
-import { CLIENT_TABS } from "./client-file";
+import { CLIENT_TABS, COACHING_TAB, FOOD_MENU_TAB } from "./client-file";
 import { templateCoachingFormulas } from "./client-formulas";
 import { type BackupWriter, CONVERSION_FIELDS, type ConversionBackup, buildConversionRequests, convertClientSheet, convertSheetCopy, dbBackupWriter, isTimeout, printableProblem } from "./convert-apply";
 import type { GoogleApi } from "./google-api-type";
-import { COACHING_TAB, FOOD_MENU_TAB, buildClientShapeRequests } from "./sheet-write";
+import { buildClientShapeRequests } from "./sheet-write";
 import { FAKE_FOOD_LOOKUP, type FakeSheetFile, applyBatchUpdate, copyFakeFile, fakeConversionWrites, fakeFileMeta, fakeHandBuiltFile, readFakeFile, readRowVisibility, rowKey } from "./test-grid";
 import { updateClientSheet } from "./update-sheet";
 
@@ -142,8 +142,8 @@ describe("convertClientSheet", () => {
   it("refuses without signing in to Google when there is no sheet, no saved plan, or no client", async () => {
     let signIns = 0;
     const run = (id: string) => convertClientSheet(db, async () => (signIns++, fakeGoogle().api), id, DEMO_NOW, { saveBackup: dbBackupWriter(db) });
-    expect(await run(clientId)).toMatchObject({ ok: false, sheetChanged: false, message: expect.stringMatching(/no linked sheet/) });
-    expect(await run(noPlanId)).toMatchObject({ ok: false, message: expect.stringMatching(/Save a plan first/) });
+    expect(await run(clientId)).toMatchObject({ ok: false, sheetChanged: false, message: "This client has no linked sheet to convert." });
+    expect(await run(noPlanId)).toMatchObject({ ok: false, message: "Save a plan first; the converted sheet is written from it." });
     expect(await run("not-an-id")).toMatchObject({ ok: false, message: "That client no longer exists." });
     expect(signIns).toBe(0);
   });
@@ -423,13 +423,13 @@ describe("convertSheetCopy", () => {
   it("refuses without signing in to Google when there is no sheet, no saved plan, or no client", async () => {
     let signIns = 0;
     const run = (id: string) => convertSheetCopy(db, async () => (signIns++, fakeDrive().api), id, DEMO_NOW, { folderId: "private-folder" });
-    expect(await run(clientId)).toMatchObject({ ok: false, kept: false, message: expect.stringMatching(/no linked sheet/) });
-    expect(await run(noPlanId)).toMatchObject({ ok: false, message: expect.stringMatching(/Save a plan first/) });
+    expect(await run(clientId)).toMatchObject({ ok: false, kept: false, message: "This client has no linked sheet to copy." });
+    expect(await run(noPlanId)).toMatchObject({ ok: false, message: "Save a plan first; the converted copy is written from it." });
     expect(await run("not-an-id")).toMatchObject({ ok: false, message: "That client no longer exists." });
     expect(signIns).toBe(0);
   });
 
-  it("converts a private copy and keeps it, leaving the client's sheet, the database and the backup folder untouched", async () => {
+  it("converts a private copy and keeps it, leaving the client's sheet, the database and the stored backups untouched", async () => {
     await linkSheet();
     const original = fakeHandBuiltFile();
     const { api, calls, files, copies } = fakeDrive();

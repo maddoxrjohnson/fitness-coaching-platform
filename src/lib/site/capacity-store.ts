@@ -6,7 +6,7 @@ import type { CapacityStatus } from "./capacity";
 const KEY = "capacity";
 
 /**
- * Whether the coach's spots are full, through site_capacity (drizzle/0032_waitlist.sql), which tells the public site's
+ * Whether the coach's spots are full, through site_capacity (drizzle/0033_offer_spot.sql), which tells the public site's
  * role that and nothing else. Throws when it cannot be read: the checkout action then refuses (fails closed), and the
  * pricing section shows its normal view.
  */

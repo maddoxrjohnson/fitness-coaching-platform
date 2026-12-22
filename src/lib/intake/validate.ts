@@ -1,10 +1,10 @@
-import { CONTROL, LIMITS } from "../applications/validate";
+import { fieldText, LIMITS } from "../applications/validate";
 import { daysInMonth, isoDate, latestDate, MONTHS } from "./dates";
-import { CHECKIN_DAY, DATE_PARTS, type DatePart, datePartNames, LONG_MAX, MAX_AGE_YEARS, type Question, QUESTIONS, SHORT_MAX } from "./questions";
+import { CHECKIN_DAY, DATE_PARTS, type DatePart, datePartNames, isAsked, LONG_MAX, MAX_AGE_YEARS, type Question, QUESTIONS, SHORT_MAX, stepOfField } from "./questions";
 
-export type IntakeAnswers = Record<string, string | string[]>;
+type IntakeAnswers = Record<string, string | string[]>;
 
-export type IntakeInput = {
+type IntakeInput = {
   /** By question id; unanswered optional questions are left out. */
   answers: IntakeAnswers;
   /** 0 = Sunday ... 6 = Saturday. */
@@ -19,12 +19,10 @@ export type IntakeInput = {
  */
 export type IntakeErrors = Record<string, string>;
 
-export type IntakeResult = { ok: true; value: IntakeInput } | { ok: false; errors: IntakeErrors };
-
-const text = (raw: unknown) => (typeof raw === "string" ? raw.replace(/\r\n/g, "\n").replace(CONTROL, "").trim() : "");
+type IntakeResult = { ok: true; value: IntakeInput } | { ok: false; errors: IntakeErrors };
 
 /** The raw values as a list: a form sends one string, or several for checkboxes. */
-const list = (raw: unknown): string[] => (Array.isArray(raw) ? raw : raw === undefined || raw === null || raw === "" ? [] : [raw]).map(text);
+const list = (raw: unknown): string[] => (Array.isArray(raw) ? raw : raw === undefined || raw === null || raw === "" ? [] : [raw]).map(fieldText);
 
 /** A menu's whole number, or null for anything else (empty, a decimal, words). */
 const whole = (v: string) => (/^\d{1,4}$/.test(v) ? Number(v) : null);
@@ -35,7 +33,7 @@ const whole = (v: string) => (/^\d{1,4}$/.test(v) ? Number(v) : null);
  */
 function checkDate(q: Question, raw: Record<string, unknown>, today: string): { value?: string; error?: string; parts?: DatePart[] } {
   const names = datePartNames(q.id);
-  const parts = DATE_PARTS.map((p) => (Array.isArray(raw[names[p]]) ? "" : text(raw[names[p]])));
+  const parts = DATE_PARTS.map((p) => (Array.isArray(raw[names[p]]) ? "" : fieldText(raw[names[p]])));
   const missing = DATE_PARTS.filter((_, i) => !parts[i]);
   if (missing.length === DATE_PARTS.length && !q.required) return {};
   if (missing.length) return { error: "Pick the month, day and year.", parts: missing };
@@ -60,7 +58,7 @@ function checkOne(q: Question, raw: unknown): { value?: string | string[]; error
     if (q.required && value.length === 0) return { error: "Pick at least one." };
     return value.length ? { value } : {};
   }
-  const v = Array.isArray(raw) ? "" : text(raw);
+  const v = Array.isArray(raw) ? "" : fieldText(raw);
   if (!v) return q.required ? { error: q.kind === "choice" ? "Pick one." : "Answer this question." } : {};
   if (q.kind === "choice") return q.options.some((o) => o.value === v) ? { value: v } : { error: "Pick one of the options." };
   const max = q.kind === "long" ? LONG_MAX : SHORT_MAX;
@@ -70,13 +68,17 @@ function checkOne(q: Question, raw: unknown): { value?: string | string[]; error
 
 /**
  * Checks a submitted intake form (the current version, QUESTIONS) and its waiver signature. A date question is read
- * from its three menus' fields (datePartNames). Pure: no database, and the clock is `now`, which only bounds a date.
+ * from its three menus' fields (datePartNames). A question not asked (showIf) is skipped: no error, and its answer is
+ * not kept even if one was sent. Pure: no database, and the clock is `now`, which only bounds a date. The form runs it
+ * too, page by page (stepErrors).
  */
 export function validateIntake(raw: Record<string, unknown>, now: Date): IntakeResult {
   const errors: IntakeErrors = {};
   const answers: IntakeAnswers = {};
   const today = latestDate(now);
   for (const q of QUESTIONS) {
+    // Checked against the answer as kept: the question it depends on comes earlier.
+    if (!isAsked(q, answers)) continue;
     if (q.kind === "date") {
       const r = checkDate(q, raw, today);
       if (r.error) {
@@ -91,10 +93,16 @@ export function validateIntake(raw: Record<string, unknown>, now: Date): IntakeR
   }
 
   if (raw.agree !== "on") errors.agree = "Tick the box to agree to the waiver.";
-  const signedName = text(raw.signedName).replace(/\s+/g, " ");
+  const signedName = fieldText(raw.signedName).replace(/\s+/g, " ");
   if (!signedName) errors.signedName = "Type your full name to sign.";
   else if (signedName.length > LIMITS.name) errors.signedName = `Keep your name under ${LIMITS.name} characters.`;
 
   if (Object.keys(errors).length) return { ok: false, errors };
   return { ok: true, value: { answers, checkinWeekday: Number(answers[CHECKIN_DAY]), signedName } };
+}
+
+/** validateIntake's errors for the fields on one page of the form (STEPS), so the form can check a page before the next. */
+export function stepErrors(raw: Record<string, unknown>, now: Date, step: number): IntakeErrors {
+  const r = validateIntake(raw, now);
+  return r.ok ? {} : Object.fromEntries(Object.entries(r.errors).filter(([name]) => stepOfField(name) === step));
 }

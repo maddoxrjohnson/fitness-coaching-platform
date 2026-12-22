@@ -1,16 +1,16 @@
 import { and, asc, count, desc, eq, inArray, isNull } from "drizzle-orm";
 import type { Db } from "../../db/types";
-import { auditLog, checkinSchedules, checkins, clients, foods, planChanges, planVersions, scheduleExceptions, seasonings, tspOptions } from "../../db/schema";
+import { isUuid } from "../../db/uuid";
+import { auditLog, checkinSchedules, checkins, clients, planChanges, planVersions, scheduleExceptions } from "../../db/schema";
 import { loadPhotoSlots, type PhotoSlot } from "../checkins/checkin-view";
 import { type ExceptionRow, listExceptions } from "../checkins/exceptions";
 import { type ClientReview, clientReviews, NO_REVIEW } from "../checkins/needs-review";
-import { addDays, type ClientSchedule, localDate, type ScheduleException } from "../checkins/schedule";
+import { addDays, type ClientSchedule, localDate } from "../checkins/schedule";
 import { getSchedule, rulesByClient } from "../checkins/schedule-store";
-import { listTray, type Tray } from "../checkins/tray";
+import { listTray, lockClient, type Tray } from "../checkins/tray";
 import { type ImportedLogRow, listClientWeeks, listImportedLog } from "../clients/client-weeks";
 import { ONBOARDING } from "../clients/stage-labels";
-import type { SeasoningBlocks } from "../foodbank/seasoning";
-import type { Food } from "../nutrition/calc";
+import { planStamp } from "../plan/save";
 import { type Plan, WEEKDAYS, withDefaults } from "../plan/types";
 import { reviewedWeek, type WeekSummary } from "../sheets/tracker";
 import { type ClientTracker, checkinLocalDate, loadTracker } from "../sheets/tracker-store";
@@ -56,9 +56,7 @@ export async function listClients(db: Db, now: Date): Promise<ClientListItem[]> 
 
   const items = rows.map((c): ClientListItem => {
     const mine: (CheckinStamp & { week: number })[] = cks.filter((k) => k.clientId === c.id);
-    const exceptions: ScheduleException[] = exs
-      .filter((e) => e.clientId === c.id)
-      .map((e) => ({ originalDate: e.originalDate, newDate: e.newDate, deadlineHour: e.deadlineHour ?? undefined }));
+    const exceptions = exs.filter((e) => e.clientId === c.id);
     const sched: ClientSchedule = { timezone: c.timezone, rules: rules.get(c.id) ?? [] };
     const status = clientStatus(sched, now, mine, exceptions, c.exportCoveredUntil);
     const latest = mine[0] ?? null;
@@ -128,6 +126,8 @@ export type ClientDetail = {
   tracker: ClientTracker & { reviewed: WeekSummary | null };
   plan: Plan | null;
   planVersion: number | null;
+  /** Names the plan as saved, for a save that must not go over another one (`planStamp`). */
+  planStamp: string;
   history: PlanChangeRow[];
   /** Moved check-in days from the last week onward. */
   exceptions: ExceptionRow[];
@@ -144,7 +144,7 @@ export type ClientDetail = {
 };
 
 export async function getClientDetail(db: Db, id: string, now: Date = new Date()): Promise<ClientDetail | null> {
-  if (!/^[0-9a-f-]{36}$/i.test(id)) return null;
+  if (!isUuid(id)) return null;
   const [c] = await db.select().from(clients).where(eq(clients.id, id)).limit(1);
   if (!c) return null;
 
@@ -196,6 +196,7 @@ export async function getClientDetail(db: Db, id: string, now: Date = new Date()
     tracker: { ...tracker, reviewed: last ? reviewedWeek(tracker.weeks, checkinLocalDate(last, c.timezone), schedule) : null },
     plan: pv ? withDefaults(pv.data) : null,
     planVersion: pv?.version ?? null,
+    planStamp: planStamp(pv),
     history: history as PlanChangeRow[],
     exceptions: await listExceptions(db, id, addDays(localDate(now, c.timezone), -7)),
     review: (await clientReviews(db, [id])).get(id) ?? NO_REVIEW,
@@ -207,78 +208,40 @@ export async function getClientDetail(db: Db, id: string, now: Date = new Date()
   };
 }
 
-/** Marks every unreviewed check-in for the client as reviewed. Returns how many were updated. */
+/**
+ * Marks the client's unreviewed check-ins as reviewed, with one audit row. Returns how many were updated. The client is
+ * locked first, as in `../checkins/tray.ts`: an import running at the same moment also writes several of the client's
+ * check-ins, and the two could each hold one the other waits for. Which ones to mark is read before that lock, so a
+ * check-in the import adds or reopens during the wait, which the coach has not seen, still needs a review.
+ */
 export async function markReviewed(db: Db, clientId: string, now: Date): Promise<number> {
-  const updated = await db
-    .update(checkins)
-    .set({ reviewedAt: now })
-    .where(and(eq(checkins.clientId, clientId), isNull(checkins.reviewedAt)))
-    .returning({ id: checkins.id });
-  if (updated.length > 0) {
-    await db.insert(auditLog).values({ action: "checkin.review", entity: "client", entityId: clientId, meta: { count: updated.length } });
-  }
-  return updated.length;
+  return db.transaction(async (tx) => {
+    const unreviewed = and(eq(checkins.clientId, clientId), isNull(checkins.reviewedAt));
+    const seen = await tx.select({ id: checkins.id }).from(checkins).where(unreviewed);
+    if (seen.length === 0 || !(await lockClient(tx, clientId))) return 0;
+    const updated = await tx
+      .update(checkins)
+      .set({ reviewedAt: now })
+      .where(and(unreviewed, inArray(checkins.id, seen.map((c) => c.id))))
+      .returning({ id: checkins.id });
+    if (updated.length > 0) await tx.insert(auditLog).values({ action: "checkin.review", entity: "client", entityId: clientId, meta: { count: updated.length } });
+    return updated.length;
+  });
 }
 
-export type BankFood = Food & { category: string | null };
-
 /**
- * The exercise names in every client's latest plan, for the plan editor's suggestions: one spelling per name
+ * The names `namesOf` finds in every client's latest plan, for the plan editor's suggestions: one spelling per name
  * whatever its capitals, sorted.
  */
-export async function listExerciseNames(db: Db): Promise<string[]> {
+async function latestPlanNames(db: Db, namesOf: (plan: Plan) => { name: string }[]): Promise<string[]> {
   const latest = await db.selectDistinctOn([planVersions.clientId], { data: planVersions.data }).from(planVersions).orderBy(planVersions.clientId, desc(planVersions.version));
   const names = new Map<string, string>();
   for (const { data } of latest) {
-    const { days } = withDefaults(data).training;
-    for (const day of WEEKDAYS) for (const { name } of days[day].exercises) if (name !== "" && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
+    for (const { name } of namesOf(withDefaults(data))) if (name !== "" && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
   }
   return [...names.values()].sort((a, b) => a.localeCompare(b));
 }
 
-/**
- * The supplement names in every client's latest plan, for the plan editor's suggestions: one spelling per name
- * whatever its capitals, sorted.
- */
-export async function listSupplementNames(db: Db): Promise<string[]> {
-  const latest = await db.selectDistinctOn([planVersions.clientId], { data: planVersions.data }).from(planVersions).orderBy(planVersions.clientId, desc(planVersions.version));
-  const names = new Map<string, string>();
-  for (const { data } of latest) {
-    for (const { name } of withDefaults(data).supplements.rows) if (name !== "" && !names.has(name.toLowerCase())) names.set(name.toLowerCase(), name);
-  }
-  return [...names.values()].sort((a, b) => a.localeCompare(b));
-}
+export const listExerciseNames = (db: Db) => latestPlanNames(db, (plan) => WEEKDAYS.flatMap((day) => plan.training.days[day].exercises));
 
-/** The food bank, ordered for pickers. */
-export async function listFoods(db: Db): Promise<BankFood[]> {
-  const rows = await db.select().from(foods).orderBy(asc(foods.category), asc(foods.name));
-  return rows.map((r) => ({
-    name: r.name,
-    category: r.category,
-    proteinPer100: r.proteinPer100,
-    carbsPer100: r.carbsPer100,
-    fiberPer100: r.fiberPer100,
-    fatPer100: r.fatPer100,
-    sodiumMgPer100: r.sodiumMgPer100,
-    potassiumMgPer100: r.potassiumMgPer100,
-    gramsPerUnit: r.gramsPerUnit,
-    unitName: r.unitName,
-  }));
-}
-
-/** The food bank's ADDED SEASONING and TSP OPTIONS blocks, in sheet order (position matters: salt first). */
-export async function getSeasoningBlocks(db: Db): Promise<SeasoningBlocks> {
-  const [s, t] = await Promise.all([
-    db.select().from(seasonings).orderBy(asc(seasonings.position)),
-    db.select().from(tspOptions).orderBy(asc(tspOptions.position)),
-  ]);
-  return {
-    seasonings: s.map((r) => ({
-      name: r.name,
-      sodiumMgPerQuarterTsp: r.sodiumMgPerQuarterTsp,
-      potassiumMgPerQuarterTsp: r.potassiumMgPerQuarterTsp,
-      source: r.source,
-    })),
-    tspOptions: t.map((r) => ({ label: r.label, teaspoons: r.teaspoons })),
-  };
-}
+export const listSupplementNames = (db: Db) => latestPlanNames(db, (plan) => plan.supplements.rows);

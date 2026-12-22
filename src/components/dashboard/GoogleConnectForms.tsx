@@ -1,23 +1,14 @@
 "use client";
 
 import { useActionState } from "react";
-import type { SettingsFormState } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import { disconnectGoogleAction, startGoogleConnectAction } from "@/app/app/google-actions";
 import { FormMessage } from "./checkins/form-bits";
+import OneButtonForm from "./OneButtonForm";
 
 /** "Connect Google" or "Reconnect": the action sets the state cookie and goes on to Google's consent page. */
 export function ConnectGoogleButton({ label }: { label: string }) {
-  const [state, formAction, pending] = useActionState(startGoogleConnectAction, { status: "idle" } as SettingsFormState);
-  return (
-    <form action={formAction} className="flex flex-col gap-2">
-      <div>
-        <button type="submit" className="dash-btn dash-btn-primary" disabled={pending}>
-          {pending ? "Opening Google" : label}
-        </button>
-      </div>
-      <FormMessage state={state} />
-    </form>
-  );
+  return <OneButtonForm action={startGoogleConnectAction} label={label} busy="Opening Google" primary />;
 }
 
 /** "Disconnect Google", behind a second press, so a first connect with the wrong account can be undone. */

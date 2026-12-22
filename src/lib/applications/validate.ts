@@ -13,7 +13,8 @@ export type ApplicationInput = {
 /** The coach's private note on an application. */
 export const MAX_COACH_NOTE = 2000;
 
-export const LIMITS = { name: 80, email: 254, phone: 30, timezone: 64, goal: 1500, experience: 1500, notes: 1500 };
+/** The longest name, email and time zone name the public forms and the coach's contact details take. */
+export const LIMITS = { name: 80, email: 254, timezone: 64 };
 
 // Deliberately loose: one "@", no spaces, a dot in the domain. The coach replies by hand, so a typo just bounces.
 export const EMAIL = /^[^\s@]+@[^\s@.]+(\.[^\s@.]+)+$/;
@@ -31,7 +32,7 @@ export function canonicalZone(zone: string): string | null {
 }
 
 /** Control characters other than newline and tab (NUL among them, which Postgres refuses): nothing typed needs them. */
-export const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/g;
+const CONTROL = /[\u0000-\u0008\u000B-\u001F\u007F]/g;
 
 /** A form field as text, line breaks as \n, without control characters or outer spaces; anything else is empty. */
 export const fieldText = (raw: unknown): string => (typeof raw === "string" ? raw.replace(/\r\n?/g, "\n").replace(CONTROL, "").trim() : "");

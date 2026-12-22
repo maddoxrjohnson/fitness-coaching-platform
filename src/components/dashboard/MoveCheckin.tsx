@@ -1,13 +1,11 @@
 "use client";
 
-import { useActionState } from "react";
+import { useActionState, useRef } from "react";
 import { type ExceptionFormState, moveCheckinAction, removeExceptionAction } from "@/app/app/actions";
 import type { ExceptionRow } from "@/lib/checkins/exceptions";
-
-const fmt = (d: string) =>
-  new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }).format(
-    new Date(`${d}T00:00:00Z`),
-  );
+import { dayLabel } from "@/lib/checkins/schedule-labels";
+import { FieldError, fieldProps, submitWithoutReset } from "./checkins/form-bits";
+import { useOnChange } from "./use-on-change";
 
 const hourLabel = (h: number) => `${h % 12 === 0 ? 12 : h % 12}${h < 12 ? " AM" : " PM"}`;
 
@@ -22,12 +20,11 @@ export default function MoveCheckin({
   suggestedDate: string;
 }) {
   const [state, formAction, pending] = useActionState(moveCheckinAction, { status: "idle" } as ExceptionFormState);
-  const err = (k: string) =>
-    state.errors?.[k] ? (
-      <div className="dash-err" id={`err-move-${k}`}>
-        {state.errors[k]}
-      </div>
-    ) : null;
+  const formRef = useRef<HTMLFormElement>(null);
+  // Ready for the next move once one is saved. A refused one keeps what was typed (see submitWithoutReset).
+  useOnChange(state, () => {
+    if (state.status === "saved") formRef.current?.reset();
+  });
 
   return (
     <div>
@@ -40,13 +37,13 @@ export default function MoveCheckin({
           {exceptions.map((e) => (
             <li key={e.id} className="flex flex-wrap items-center gap-3 text-[14px]">
               <span>
-                {fmt(e.originalDate)} moved to {fmt(e.newDate)}
+                {dayLabel(e.originalDate)} moved to {dayLabel(e.newDate)}
                 {e.deadlineHour !== null ? `, due by ${hourLabel(e.deadlineHour)}` : ""}
               </span>
               <form action={removeExceptionAction}>
                 <input type="hidden" name="clientId" value={clientId} />
                 <input type="hidden" name="exceptionId" value={e.id} />
-                <button type="submit" className="dash-btn dash-btn-ghost" aria-label={`Remove move of ${fmt(e.originalDate)}`}>
+                <button type="submit" className="dash-btn dash-btn-ghost" aria-label={`Remove move of ${dayLabel(e.originalDate)}`}>
                   Remove
                 </button>
               </form>
@@ -54,22 +51,22 @@ export default function MoveCheckin({
           ))}
         </ul>
       ) : null}
-      <form action={formAction} className="flex flex-wrap items-end gap-3">
+      <form ref={formRef} action={formAction} onSubmit={submitWithoutReset(formAction)} className="flex flex-wrap items-end gap-3">
         <input type="hidden" name="clientId" value={clientId} />
         <label className="flex flex-col gap-1">
           <span className="dash-muted text-[13px]">Usual day</span>
-          <input className="dash-input" type="date" name="originalDate" defaultValue={suggestedDate} required aria-invalid={state.errors?.originalDate ? true : undefined} aria-describedby={state.errors?.originalDate ? "err-move-originalDate" : undefined} />
-          {err("originalDate")}
+          <input className="dash-input" type="date" name="originalDate" defaultValue={suggestedDate} required {...fieldProps(state, "move", "originalDate")} />
+          <FieldError state={state} form="move" k="originalDate" />
         </label>
         <label className="flex flex-col gap-1">
           <span className="dash-muted text-[13px]">Moved to</span>
-          <input className="dash-input" type="date" name="newDate" required aria-invalid={state.errors?.newDate ? true : undefined} aria-describedby={state.errors?.newDate ? "err-move-newDate" : undefined} />
-          {err("newDate")}
+          <input className="dash-input" type="date" name="newDate" required {...fieldProps(state, "move", "newDate")} />
+          <FieldError state={state} form="move" k="newDate" />
         </label>
         <label className="flex w-[130px] flex-col gap-1">
           <span className="dash-muted text-[13px]">Due by hour (optional)</span>
-          <input className="dash-input" name="deadlineHour" inputMode="numeric" placeholder="12" aria-invalid={state.errors?.deadlineHour ? true : undefined} aria-describedby={state.errors?.deadlineHour ? "err-move-deadlineHour" : undefined} />
-          {err("deadlineHour")}
+          <input className="dash-input" name="deadlineHour" inputMode="numeric" placeholder="12" {...fieldProps(state, "move", "deadlineHour")} />
+          <FieldError state={state} form="move" k="deadlineHour" />
         </label>
         <button type="submit" className="dash-btn dash-btn-primary" disabled={pending}>
           Move check-in

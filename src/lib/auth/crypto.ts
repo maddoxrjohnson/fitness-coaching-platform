@@ -1,7 +1,13 @@
-import { createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, scrypt, timingSafeEqual } from "node:crypto";
 
 // Server-only primitives for coach sign-in: password hashing, TOTP (RFC 6238) and signed session tokens.
 // Everything here is pure apart from the clock and randomness, which callers can pass in for tests.
+
+/** Whether two secrets match. Compares hashes, so the check takes the same time whatever `given` holds, its length included. */
+export function sameSecret(given: string, expected: string): boolean {
+  const digest = (s: string) => createHash("sha256").update(s).digest();
+  return timingSafeEqual(digest(given), digest(expected));
+}
 
 /* ---------- password (scrypt) ---------- */
 
@@ -17,7 +23,7 @@ const MAX_R = 16;
 const MAX_P = 4;
 const MAX_MEMORY = 256 * 1024 * 1024;
 
-export type PasswordHash = { N: number; r: number; p: number; salt: Buffer; hash: Buffer };
+type PasswordHash = { N: number; r: number; p: number; salt: Buffer; hash: Buffer };
 
 function scryptAsync(password: string, salt: Buffer, keyLength: number, N: number, r: number, p: number) {
   // Node's default maxmem (32 MiB) is below what N = 2^17 needs, so it is set from the parameters, which are bounded.
@@ -63,8 +69,8 @@ export async function verifyPassword(password: string, stored: string): Promise<
 /* ---------- TOTP (RFC 6238: HMAC-SHA1, 30 s step) ---------- */
 
 const BASE32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
-export const TOTP_STEP_SECONDS = 30;
-export const TOTP_DIGITS = 6;
+const TOTP_STEP_SECONDS = 30;
+const TOTP_DIGITS = 6;
 
 export function base32Encode(bytes: Buffer): string {
   let bits = 0;
@@ -134,6 +140,31 @@ export function verifyTotp(
   return matched;
 }
 
+/* ---------- signed values (the session token, the "Connect Google" state) ---------- */
+
+/** A body's signature: an HMAC-SHA256 under the session secret. A second use of the secret signs under its own label. */
+type Sign = (body: string) => Buffer;
+
+/** `base64url(JSON value).base64url(signature)`. */
+export function signValue(value: unknown, sign: Sign): string {
+  const body = Buffer.from(JSON.stringify(value)).toString("base64url");
+  return `${body}.${sign(body).toString("base64url")}`;
+}
+
+/** The value `signValue` signed, or null when the text is malformed or its signature wrong (compared in constant time). */
+export function openSigned(text: string, sign: Sign): unknown {
+  const parts = text.split(".");
+  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
+  const expected = sign(parts[0]);
+  const given = Buffer.from(parts[1], "base64url");
+  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
+  try {
+    return JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
+  } catch {
+    return null;
+  }
+}
+
 /* ---------- session token ---------- */
 
 export const SESSION_TTL_SECONDS = 12 * 60 * 60;
@@ -143,16 +174,15 @@ export const MIN_SECRET_LENGTH = 32;
  * `ep` is the session epoch the token was made under (session-epoch.ts): "Sign out everywhere" moves the stored one
  * on, which ends every token made before. A token made before epochs existed has none and counts as epoch 0.
  */
-export type SessionPayload = { sub: "coach"; iat: number; exp: number; ep: number };
+type SessionPayload = { sub: "coach"; iat: number; exp: number; ep: number };
 
-const sign = (data: string, secret: string) => createHmac("sha256", secret).update(data).digest();
+const signWith = (secret: string): Sign => (body) => createHmac("sha256", secret).update(body).digest();
 
-/** `base64url(JSON payload).base64url(HMAC-SHA256)`, valid for 12 hours. */
+/** A signed payload, valid for 12 hours. */
 export function createSessionToken(secret: string, now = Date.now(), epoch = 0): string {
   const iat = Math.floor(now / 1000);
   const payload: SessionPayload = { sub: "coach", iat, exp: iat + SESSION_TTL_SECONDS, ep: epoch };
-  const body = Buffer.from(JSON.stringify(payload)).toString("base64url");
-  return `${body}.${sign(body, secret).toString("base64url")}`;
+  return signValue(payload, signWith(secret));
 }
 
 /**
@@ -161,18 +191,7 @@ export function createSessionToken(secret: string, now = Date.now(), epoch = 0):
  */
 export function verifySessionToken(token: string, secret: string, now = Date.now()): SessionPayload | null {
   if (secret.length < MIN_SECRET_LENGTH) return null;
-  const parts = token.split(".");
-  if (parts.length !== 2 || !parts[0] || !parts[1]) return null;
-  const expected = sign(parts[0], secret);
-  const given = Buffer.from(parts[1], "base64url");
-  if (given.length !== expected.length || !timingSafeEqual(given, expected)) return null;
-  let payload: unknown;
-  try {
-    payload = JSON.parse(Buffer.from(parts[0], "base64url").toString("utf8"));
-  } catch {
-    return null;
-  }
-  const p = payload as Partial<SessionPayload> | null;
+  const p = openSigned(token, signWith(secret)) as Partial<SessionPayload> | null;
   if (!p || p.sub !== "coach" || typeof p.iat !== "number" || typeof p.exp !== "number") return null;
   if (p.exp <= Math.floor(now / 1000)) return null;
   const ep = p.ep === undefined ? 0 : p.ep;

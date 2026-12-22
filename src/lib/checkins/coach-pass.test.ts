@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyMigrations } from "../../db/migrate-sql";
 import * as schema from "../../db/schema";
 import { testPg } from "../../db/test-pg";
@@ -148,6 +148,19 @@ describe("runCoachPass", () => {
     expect(drive.calls).toContain("list");
     expect(sheets.reads()).toBe(2);
     expect(await getInboxStatus(db)).toMatchObject({ state: "ok" });
+    expect(await lockRows()).toHaveLength(0);
+  });
+
+  it("still ends the pass when the clients cannot be listed, and logs the failure by its code", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const r = await runCoachPass(deps({ connectDrive: async () => (await pg.exec("alter table clients rename to clients_away"), drive.client) }));
+      expect(r).toMatchObject({ ran: true, inbox: { state: "ok" }, trackers: null });
+      expect(logged.mock.calls).toEqual([["tracker reads failed", { error: expect.any(String), code: "42P01" }]]);
+    } finally {
+      logged.mockRestore();
+      await pg.exec("alter table clients_away rename to clients");
+    }
     expect(await lockRows()).toHaveLength(0);
   });
 
@@ -303,7 +316,9 @@ describe("runCoachPass", () => {
       console.error = log;
     }
     // Only the error's name is logged, never its message; the dashboard gets a fixed message.
-    expect(errors).toEqual([["coach alerts failed", { error: "Error" }]]);
+    // The two trackers refused in this pass have a line each, before it.
+    expect(errors.map(([what]) => what)).toEqual(["tracker not read from Google", "tracker not read from Google", "coach alerts failed"]);
+    expect(errors.at(-1)).toEqual(["coach alerts failed", { error: "Error" }]);
     expect(await getAlertsState(db)).toMatchObject({ lastError: { at: START.toISOString(), message: "the alerts check failed" } });
     expect(await lockRows()).toHaveLength(0);
   });

@@ -1,4 +1,5 @@
 import type { StepResult } from "@/lib/bring-in/steps";
+import { plural } from "@/lib/plural";
 
 /** "cellsWritten" as "cells written". */
 const countLabel = (key: string) => key.replace(/([A-Z])/g, " $1").toLowerCase();
@@ -14,7 +15,7 @@ export default function StepResultView({ result }: { result: StepResult }) {
       {result.problems.length > 0 ? (
         <div>
           <p className="m-0 text-[13px] font-semibold">
-            {result.problems.length === 1 ? "1 problem" : `${result.problems.length} problems`}
+            {plural(result.problems.length, "problem")}
           </p>
           <ul className="dash-err m-0 mt-1 list-disc space-y-1 pl-5 [overflow-wrap:anywhere]">
             {result.problems.map((p, i) => (
@@ -26,7 +27,7 @@ export default function StepResultView({ result }: { result: StepResult }) {
       {result.warnings.length > 0 ? (
         <div>
           <p className="m-0 text-[13px] font-semibold">
-            {result.warnings.length === 1 ? "1 warning" : `${result.warnings.length} warnings`}
+            {plural(result.warnings.length, "warning")}
           </p>
           <ul className="m-0 mt-1 list-disc space-y-1 pl-5 [overflow-wrap:anywhere]">
             {result.warnings.map((w, i) => (
@@ -46,7 +47,7 @@ export default function StepResultView({ result }: { result: StepResult }) {
       ) : null}
       {result.lines.length > 0 ? (
         <details open>
-          <summary className="cursor-pointer text-[13px] font-semibold">Report, {result.lines.length === 1 ? "1 line" : `${result.lines.length} lines`}</summary>
+          <summary className="cursor-pointer text-[13px] font-semibold">Report, {plural(result.lines.length, "line")}</summary>
           <pre className="dash-muted m-0 mt-2 whitespace-pre-wrap text-[12px] leading-[1.5] [overflow-wrap:anywhere]">{result.lines.join("\n")}</pre>
         </details>
       ) : null}

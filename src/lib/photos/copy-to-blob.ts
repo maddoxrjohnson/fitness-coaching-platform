@@ -3,7 +3,7 @@ import type { Db } from "../../db/types";
 import { blobContentType, blobPaths, type BlobClient } from "./blob-store";
 import { sha, type PhotoStore } from "./store";
 
-export type CopyCounts = {
+type CopyCounts = {
   /** Rows in the photos table. */
   rows: number;
   /** Of their files (two per row), the ones already in Blob with the recorded hash. The disk is not read for those. */

@@ -1,19 +1,34 @@
 import { drizzle } from "drizzle-orm/pglite";
 import { eq } from "drizzle-orm";
-import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../../db/schema";
 import { applyMigrations } from "../../db/migrate-sql";
 import { testPg } from "../../db/test-pg";
 
 // Outside the demo, against an in-memory database: the checks the forms cannot be trusted to make.
 let db: ReturnType<typeof drizzle<typeof schema>>;
-vi.mock("@/db/client", () => ({ getDb: async () => db }));
-vi.mock("@/lib/auth", () => ({ requireCoach: async () => {} }));
+const getDb = vi.fn(async () => db);
+vi.mock("@/db/client", () => ({ getDb }));
+const requireCoach = vi.fn(async () => {});
+// What requireCoach throws for a signed-out request: Next's redirect error, which the actions' wrapper passes on.
+const signedOut = () => Object.assign(new Error("signed out"), { digest: "NEXT_REDIRECT;replace;/sign-in;307;" });
+vi.mock("@/lib/auth", () => ({ requireCoach }));
 vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 // The real unstable_rethrow, which the actions' wrapper (src/lib/log/safe-action.ts) calls.
 vi.mock("next/navigation", async (importOriginal) => ({ ...(await importOriginal<typeof import("next/navigation")>()), redirect: () => {} }));
 
-const { deleteApplicationAction, deleteClientAction, reopenClientAction, setApplicationStatusAction } = await import("./actions");
+const {
+  convertApplicationAction,
+  deleteApplicationAction,
+  deleteClientAction,
+  linkApplicationAction,
+  markPaymentsSeenAction,
+  reopenClientAction,
+  saveApplicationNoteAction,
+  setApplicationStatusAction,
+  setClientStageAction,
+  sweepLeftoversAction,
+} = await import("./pipeline-actions");
 
 function form(fields: Record<string, string>): FormData {
   const f = new FormData();
@@ -29,6 +44,75 @@ beforeAll(async () => {
 
 beforeEach(() => {
   vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db"); // not the demo
+});
+
+const CLIENT = { clientId: "00000000-0000-4000-8000-000000000001" };
+
+describe("pipeline actions refused before the database", () => {
+  beforeEach(() => {
+    getDb.mockClear();
+    vi.stubEnv("DATABASE_URL", ""); // no database URL is what makes it the demo
+  });
+  afterEach(() => expect(getDb).not.toHaveBeenCalled());
+
+  it("does nothing when asked to change an application's status", async () => {
+    const id = "00000000-0000-4000-8000-000000000003";
+    await expect(setApplicationStatusAction(form({ id, status: "reviewed" }))).resolves.toBeUndefined();
+  });
+
+  it("refuses to convert, link, decline or note an application, or change a client's stage", async () => {
+    const id = "00000000-0000-4000-8000-000000000003";
+    expect(await convertApplicationAction({ status: "idle" }, form({ id }))).toEqual({
+      status: "error",
+      message: "Applications cannot be converted in the shared demo.",
+    });
+    expect(await linkApplicationAction({ status: "idle" }, form({ id, ...CLIENT }))).toEqual({
+      status: "error",
+      message: "Applications cannot be linked in the shared demo.",
+    });
+    await expect(setApplicationStatusAction(form({ id, status: "declined" }))).resolves.toBeUndefined();
+    expect(await saveApplicationNoteAction({ status: "idle" }, form({ id, note: "Fake note" }))).toEqual({
+      status: "error",
+      message: "Notes cannot be changed in the shared demo.",
+    });
+    expect(await setClientStageAction({ status: "idle" }, form({ ...CLIENT, stage: "paid" }))).toEqual({
+      status: "error",
+      message: "Stages cannot be changed in the shared demo.",
+    });
+    await expect(reopenClientAction(form(CLIENT))).resolves.toBeUndefined();
+  });
+
+  it("refuses to delete a person or an application", async () => {
+    const refused = { status: "error", message: "Nobody can be deleted in the shared demo." };
+    expect(await deleteClientAction({ status: "idle" }, form({ ...CLIENT, confirmName: "Avery Test" }))).toEqual(refused);
+    expect(await deleteApplicationAction({ status: "idle" }, form({ id: "00000000-0000-4000-8000-000000000003", confirmName: "Avery Test" }))).toEqual(refused);
+    expect(await sweepLeftoversAction()).toEqual({ status: "error", message: "Files cannot be removed in the shared demo." });
+  });
+
+  it("does nothing in the demo when the Pipeline page marks its payments seen", async () => {
+    await expect(markPaymentsSeenAction("2026-11-15T03:00:00.000Z")).resolves.toBeUndefined();
+  });
+
+  it("stops every one at a refused sign-in", async () => {
+    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+    const id = "00000000-0000-4000-8000-000000000003";
+    const idle = { status: "idle" as const };
+    for (const press of [
+      () => setApplicationStatusAction(form({ id, status: "reviewed" })),
+      () => convertApplicationAction(idle, form({ id })),
+      () => linkApplicationAction(idle, form({ id, ...CLIENT })),
+      () => saveApplicationNoteAction(idle, form({ id, note: "Fake note" })),
+      () => setClientStageAction(idle, form({ ...CLIENT, stage: "paid" })),
+      () => reopenClientAction(form(CLIENT)),
+      () => markPaymentsSeenAction("2026-11-15T03:00:00.000Z"),
+      () => deleteClientAction(idle, form({ ...CLIENT, confirmName: "Avery Test" })),
+      () => deleteApplicationAction(idle, form({ id, confirmName: "Avery Test" })),
+      () => sweepLeftoversAction(),
+    ]) {
+      requireCoach.mockRejectedValueOnce(signedOut());
+      await expect(press()).rejects.toThrow("signed out");
+    }
+  });
 });
 
 describe("pipeline actions outside the demo", () => {

@@ -14,8 +14,8 @@ vi.mock("@/app/app/bring-in-actions", () => ({
   trialCopyAction: vi.fn(),
   readPartAction: vi.fn(),
 }));
-vi.mock("@/app/app/actions", () => ({ updateSheetAction: vi.fn() }));
-vi.mock("@/app/app/checkin-actions", () => ({ linkSheetAction: vi.fn(), saveWhatsappNameAction: vi.fn() }));
+vi.mock("@/app/app/sheet-actions", () => ({ linkSheetAction: vi.fn(), updateSheetAction: vi.fn() }));
+vi.mock("@/app/app/checkin-actions", () => ({ saveWhatsappNameAction: vi.fn() }));
 vi.mock("react", async (importOriginal) => {
   const react = await importOriginal<typeof import("react")>();
   return { ...react, useActionState: (action: unknown, initial: unknown) => [answers.has(action) ? answers.get(action) : initial, () => {}, false] };

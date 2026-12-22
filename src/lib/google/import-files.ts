@@ -2,8 +2,8 @@ import { auditLog, coachSettings } from "../../db/schema";
 import type { Db } from "../../db/types";
 import { FILES_KEY, GOOGLE_FILE_FIELDS, type GoogleFiles, getGoogleFiles } from "./store";
 
-export type FieldStatus = "missing" | "new" | "same" | "would change";
-export type ImportReport = { fields: Record<(typeof GOOGLE_FILE_FIELDS)[number], FieldStatus>; written: boolean };
+type FieldStatus = "missing" | "new" | "same" | "would change";
+type ImportReport = { fields: Record<(typeof GOOGLE_FILE_FIELDS)[number], FieldStatus>; written: boolean };
 
 /**
  * Copies the local Google ids (`diskGoogleFiles`) into coach_settings `google_files`. A field not on disk is "missing"

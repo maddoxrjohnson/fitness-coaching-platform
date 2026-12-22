@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { coachOrigin, googleRedirectUri, googleStore, oauthClient } from "./env";
+import { coachOrigin, dbStoreRefusal, googleRedirectUri, googleStore, googleStoreOrGuess, oauthClient } from "./env";
 
 describe("googleStore", () => {
   it.each([
@@ -17,6 +17,24 @@ describe("googleStore", () => {
   it("refuses any other value, even on the coach copy", () => {
     expect(() => googleStore({ GOOGLE_STORE: "DB" })).toThrow(/GOOGLE_STORE must be/);
     expect(() => googleStore({ GOOGLE_STORE: "files", COACH_ONLY: "1" })).toThrow(/GOOGLE_STORE must be/);
+  });
+});
+
+describe("googleStoreOrGuess", () => {
+  it("is the store, or with an unknown value the coach copy's db and any other copy's disk", () => {
+    expect(googleStoreOrGuess({})).toBe("disk");
+    expect(googleStoreOrGuess({ GOOGLE_STORE: "db" })).toBe("db");
+    expect(googleStoreOrGuess({ GOOGLE_STORE: "nope" })).toBe("disk");
+    expect(googleStoreOrGuess({ GOOGLE_STORE: "nope", COACH_ONLY: "1" })).toBe("db");
+  });
+});
+
+describe("dbStoreRefusal", () => {
+  it("is null where Google is kept in the database, else the given words or the bad value's message", () => {
+    expect(dbStoreRefusal("Not here.", { GOOGLE_STORE: "db" })).toBeNull();
+    expect(dbStoreRefusal("Not here.", { COACH_ONLY: "1" })).toBeNull();
+    expect(dbStoreRefusal("Not here.", {})).toBe("Not here.");
+    expect(dbStoreRefusal("Not here.", { GOOGLE_STORE: "nope" })).toBe('GOOGLE_STORE must be "db", "disk" or unset.');
   });
 });
 

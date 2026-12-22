@@ -4,7 +4,7 @@
 the coach's back office: client CRM, plan editor, Google Sheets sync and check-in tracking.
 
 [![CI](https://github.com/maddoxrjohnson/fitness-coaching-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/maddoxrjohnson/fitness-coaching-platform/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-2699%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-2904%20passing-brightgreen)
 
 Next.js 16 · React 19 · TypeScript · Postgres (Drizzle) · Stripe · Google Drive and Sheets APIs · Vercel
 
@@ -22,8 +22,8 @@ taken.
 
 ## What it does
 
-- **Public site with Stripe checkout and intake.** Pricing, subscriptions and prepaid blocks, promo codes, a waitlist
-  when the roster is full, and an intake form with an e-signed health waiver after payment.
+- **Public site with Stripe checkout and intake.** Terms of 1, 3 or 6 months that renew or are paid once, promo codes,
+  a waitlist when the roster is full, and an intake form with an e-signed health waiver after payment.
 - **Coach dashboard and CRM pipeline.** Applications, payments, onboarding steps and every client's state on one
   screen.
 - **Plan editor with a versioned change log.** Targets, meal plans, cardio and training are versioned in Postgres, and
@@ -75,7 +75,7 @@ snapshot comes from works; this copy runs its own CI on GitHub's runners.
 
 ## Testing
 
-**<!-- tests -->2,699<!-- /tests --> tests**, run with Vitest on every push.
+**<!-- tests -->2,904<!-- /tests --> tests**, run with Vitest on every push.
 
 - **Real Postgres, not mocks.** Database tests run on PGlite with the real migrations applied. Each instance starts
   from a snapshot taken once per run, so it skips initdb, and an ESLint rule stops a test from opening a cold one.

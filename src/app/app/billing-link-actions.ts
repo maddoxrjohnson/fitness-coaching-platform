@@ -4,16 +4,22 @@ import { revalidatePath } from "next/cache";
 import { eq } from "drizzle-orm";
 import Stripe from "stripe";
 import { getDb } from "@/db/client";
+import { isUuid } from "@/db/uuid";
 import { clients } from "@/db/schema";
 import type { Db } from "@/db/types";
 import { requireCoach } from "@/lib/auth";
-import { applyLink, findStripeMatches, LinkError, monthlyGuessCents, previewLink, readStripeHistory, type StripeHistory } from "@/lib/billing/link";
-import { subscriptionStatusOf } from "@/lib/billing/events";
+import { fmtDate } from "@/lib/billing/format";
+import { applyLink, previewLink } from "@/lib/billing/link";
+import { LinkError, type StripeHistory, readStripeHistory } from "@/lib/billing/link-history";
+import { monthlyGuessCents } from "@/lib/billing/link-plan";
+import { findStripeMatches } from "@/lib/billing/link-search";
 import { coachStripe, coachStripeConfigured } from "@/lib/billing/stripe";
-import { isUuid } from "@/lib/checkins/checkin-view";
+import { MAX_MONTHS } from "@/lib/billing/stripe-objects";
+import { subscriptionStatusOf } from "@/lib/billing/subscription-state";
 import { localDate } from "@/lib/checkins/schedule";
 import { getNow, isDemo } from "@/lib/demo";
 import { safeAction } from "@/lib/log/safe-action";
+import { plural } from "@/lib/plural";
 import { getPricing } from "@/lib/site/pricing-store";
 
 // Server actions are public endpoints: each one re-checks access and re-validates everything posted. Only ids and
@@ -30,7 +36,7 @@ const MAX_MONTHS_ENTRIES = 200;
 
 type Failed = { status: "error"; message: string };
 
-export type FoundCustomerView = {
+type FoundCustomerView = {
   id: string;
   name: string | null;
   email: string | null;
@@ -43,7 +49,7 @@ export type FoundCustomerView = {
   linkedTo: string | null;
 };
 
-export type GuestPaymentView = {
+type GuestPaymentView = {
   sessionId: string;
   email: string | null;
   paidOn: string;
@@ -65,7 +71,7 @@ export type FindState =
     }
   | Failed;
 
-export type PreviewRow = { id: string; paidOn: string; kind: "monthly" | "upfront"; amountCents: number; currency: string; paidThrough: string; months: number | null };
+type PreviewRow = { id: string; paidOn: string; kind: "monthly" | "upfront"; amountCents: number; currency: string; paidThrough: string; months: number | null };
 
 export type PreviewState =
   | {
@@ -80,7 +86,7 @@ export type PreviewState =
     }
   | Failed;
 
-export type SaveState = { status: "done"; message: string } | Failed;
+type SaveState = { status: "done"; message: string } | Failed;
 
 const UNREADABLE: Failed = { status: "error", message: "The form could not be read. Reload the page and try again." };
 const NO_CLIENT: Failed = { status: "error", message: "That client no longer exists." };
@@ -122,7 +128,7 @@ function monthsOf(v: unknown): Record<string, number> | null {
   if (entries.length > MAX_MONTHS_ENTRIES) return null;
   const out: Record<string, number> = {};
   for (const [k, m] of entries) {
-    if (!PAYMENT_ID.test(k) || typeof m !== "number" || !Number.isInteger(m) || m < 1 || m > 48) return null;
+    if (!PAYMENT_ID.test(k) || typeof m !== "number" || !Number.isInteger(m) || m < 1 || m > MAX_MONTHS) return null;
     out[k] = m;
   }
   return out;
@@ -268,8 +274,6 @@ export const previewStripeLinkAction = safeAction("previewStripeLinkAction", asy
   }
 });
 
-const fmtDate = (d: string) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }).format(new Date(`${d}T00:00:00Z`));
-
 /**
  * Step 3: records the link. Stripe is read again here and the plan worked out again under the client's lock
  * (applyLink), so only the posted ids and months count.
@@ -293,7 +297,7 @@ export const saveStripeLinkAction = safeAction("saveStripeLinkAction", async (in
     throw err;
   }
   revalidatePath("/app");
-  const recorded = result.added === 0 ? "Nothing new to record" : `Recorded ${result.added} payment${result.added === 1 ? "" : "s"}`;
+  const recorded = result.added === 0 ? "Nothing new to record" : `Recorded ${plural(result.added, "payment")}`;
   const through = result.paidThrough ? ` Paid through ${fmtDate(result.paidThrough)}.` : "";
   const replaced = result.customerReplaced ? " Linked to the new Stripe customer." : "";
   return { status: "done", message: `${recorded}.${through}${replaced}` };

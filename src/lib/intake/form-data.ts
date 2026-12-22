@@ -1,4 +1,4 @@
-import { INTAKE_FORM_VERSION } from "./questions";
+import { INTAKE_FORM_VERSION, isAsked, QUESTIONS } from "./questions";
 
 /**
  * A page from before the questions changed (or one that sends no version, from before the version was sent): its
@@ -6,8 +6,11 @@ import { INTAKE_FORM_VERSION } from "./questions";
  */
 export const FORM_CHANGED = "The questions changed since this page opened, so your answers were not sent. Reload this page: your answers should still be here. Then answer any new question, sign the waiver and press Submit.";
 
+/** The summary by the button when answers need fixing, from the server's check or the page's own. */
+export const FIX_ANSWERS = "Fix the highlighted answers.";
+
 /** What the intake form holds when it is sent. */
-export type IntakeFormInput = {
+type IntakeFormInput = {
   token: string;
   values: Record<string, string | string[]>;
   agree: boolean;
@@ -25,6 +28,9 @@ export function intakeFormData(input: IntakeFormInput): FormData {
   const data = new FormData();
   data.set("t", input.token);
   for (const [k, v] of Object.entries(input.values)) {
+    // A question not asked (the call's times after a no) is not sent; the tab's draft keeps it in case of a yes.
+    const q = QUESTIONS.find((x) => x.id === k);
+    if (q && !isAsked(q, input.values)) continue;
     if (Array.isArray(v)) for (const one of v) data.append(k, one);
     else data.set(k, v);
   }

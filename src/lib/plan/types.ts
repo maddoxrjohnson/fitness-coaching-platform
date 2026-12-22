@@ -4,6 +4,9 @@ export type DietKey = (typeof DIETS)[number];
 
 export const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
+export const WEEKDAY_NAMES: Record<Weekday, string> = {
+  mon: "Monday", tue: "Tuesday", wed: "Wednesday", thu: "Thursday", fri: "Friday", sat: "Saturday", sun: "Sunday",
+};
 
 export const SLOTS = ["carb1", "carb2", "protein1", "protein2", "fat1", "fat2", "fruit", "veg"] as const;
 export type Slot = (typeof SLOTS)[number];
@@ -148,6 +151,7 @@ export const MAX_KEY_DATES = 6;
 
 /** One key date row on the Dashboard: an ISO date (null when not set) and its event. */
 export type KeyDate = { date: string | null; event: string };
+export const KEY_DATE_FIELDS = ["date", "event"] as const satisfies readonly (keyof KeyDate)[];
 
 /**
  * The Dashboard tab's client details the coach types: date of birth and end date (ISO dates), height in feet and
@@ -228,7 +232,7 @@ const blankTargets = (): DietTargets => ({
   water: null,
 });
 
-export const blankMeal = (): Meal => ({
+const blankMeal = (): Meal => ({
   ...(Object.fromEntries(SLOTS.map((s) => [s, { food: "", amount: 0 }])) as Record<Slot, MealItem>),
   salt: "",
   noSalt: "",
@@ -236,7 +240,7 @@ export const blankMeal = (): Meal => ({
 
 const blankMeals = (): Meal[] => Array.from({ length: MAX_MEALS }, blankMeal);
 
-export const blankExercise = (): Exercise =>
+const blankExercise = (): Exercise =>
   Object.fromEntries(EXERCISE_FIELDS.map((f) => [f, ""])) as Exercise;
 
 /** No programme, and not managed by the app. */
@@ -250,7 +254,7 @@ export const blankTraining = (): Training => ({
   ) as Training["days"],
 });
 
-export const blankSupplement = (): Supplement =>
+const blankSupplement = (): Supplement =>
   Object.fromEntries(SUPPLEMENT_FIELDS.map((f) => [f, ""])) as Supplement;
 
 /** No supplements, and not managed by the app. */
@@ -259,7 +263,7 @@ export const blankSupplements = (): Supplements => ({
   rows: Array.from({ length: MAX_SUPPLEMENTS }, blankSupplement),
 });
 
-export const blankMealNote = (): MealNote => ({ notes: "", water: null });
+const blankMealNote = (): MealNote => ({ notes: "", water: null });
 
 /** No sensitivities, notes or water, and not managed by the app. */
 export const blankDayNotes = (): DayNotes => ({
@@ -268,7 +272,7 @@ export const blankDayNotes = (): DayNotes => ({
   meals: Object.fromEntries(DIETS.map((d) => [d, Array.from({ length: MAX_MEALS }, blankMealNote)])) as DayNotes["meals"],
 });
 
-export const blankKeyDate = (): KeyDate => ({ date: null, event: "" });
+const blankKeyDate = (): KeyDate => ({ date: null, event: "" });
 
 /** No details, key dates or free meals, and not managed by the app. */
 export const blankDashboard = (): DashboardDetails => ({
@@ -283,15 +287,17 @@ export const blankDashboard = (): DashboardDetails => ({
   freeMeal: Object.fromEntries(DIETS.map((d) => [d, ""])) as DashboardDetails["freeMeal"],
 });
 
-/** No standard texts, and not managed by the app. */
-export const blankStandardTexts = (): StandardTexts => ({
-  managed: false,
+/** Every box of the standard texts, empty. */
+export const blankTexts = (): StandardTextsContent => ({
   expectations: Array.from({ length: EXPECTATION_COUNT }, () => ""),
   disclaimer: "",
   trackerNotes: { log: "", meals: "", activity: "" },
   overview: "",
   noteLines: Array.from({ length: NOTE_LINE_COUNT }, () => ""),
 });
+
+/** No standard texts, and not managed by the app. */
+export const blankStandardTexts = (): StandardTexts => ({ managed: false, ...blankTexts() });
 
 export function emptyPlan(): Plan {
   return {

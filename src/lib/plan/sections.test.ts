@@ -98,6 +98,15 @@ describe("editedSections and errorSections", () => {
     expect(editedSections(saved, values)).toEqual(new Set(["meals", "dashboard", "cardio"]));
   });
 
+  it("marks text retyped as another way to write the same number, which saving records, but not a number box", () => {
+    const saved = toStrings(fullPlan()) as Values;
+    const values = structuredClone(saved) as Record<string, Record<string, Record<string, Record<string, string>>>>;
+    values.supplements.rows[0].dosage = "1.0";
+    expect(editedSections(saved, values)).toEqual(new Set(["supplements"]));
+    (values.dayNotes.meals.high[0] as unknown as Record<string, string>).water = "0.50";
+    expect(editedSections(saved, values)).toEqual(new Set(["supplements"]));
+  });
+
   it("lists the sections with an error in on-screen order, and names them as a sentence does", () => {
     const ids = errorSections({ "cardio.notes": "x", "training.managed": "x", "targets.high.fat": "x", "unknown.path": "x" });
     expect(ids).toEqual(["meals", "training", "cardio"]);

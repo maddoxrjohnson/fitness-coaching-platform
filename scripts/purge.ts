@@ -5,15 +5,11 @@
 // purges.
 //   DATABASE_URL="$(scripts/local-db.sh url)" npx tsx scripts/purge.ts             # purge
 //   DATABASE_URL="$(scripts/local-db.sh url)" npx tsx scripts/purge.ts --dry-run   # count only
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
-import { postgresUrl } from "../src/db/url";
-import * as schema from "../src/db/schema";
-import type { Db } from "../src/db/types";
-import { countUnpaidCheckouts, purgeUnpaidCheckouts } from "../src/lib/billing/checkout";
+import { countUnpaidCheckouts, purgeUnpaidCheckouts } from "../src/lib/billing/unpaid-checkouts";
 import { countWaitlistPurge, purgeWaitlist } from "../src/lib/billing/waitlist";
 import { clientsDueForDeletion, countOldApplications, purgeOldApplications } from "../src/lib/people/purge";
 import { countOldQuestions, purgeOldQuestions } from "../src/lib/questions/store";
+import { run, withDb } from "./cli";
 
 async function main() {
   const args = process.argv.slice(2);
@@ -21,9 +17,7 @@ async function main() {
   if (args.some((a) => a !== "--dry-run")) throw new Error("usage: purge.ts [--dry-run]");
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("DATABASE_URL is required");
-  const sql = postgres(postgresUrl(url), { max: 1 });
-  const db = drizzle(sql, { schema }) as unknown as Db;
-  try {
+  await withDb(url, async (db) => {
     const now = new Date();
     if (dryRun) {
       console.log(`dry run: unpaid checkouts past their limit (deleted, or waitlist entries put back on the waitlist): ${await countUnpaidCheckouts(db, now)}`);
@@ -37,12 +31,7 @@ async function main() {
       console.log(`waitlist entries deleted: ${await purgeWaitlist(db, now)}`);
     }
     console.log(`clients due for deletion (listed on the Pipeline page): ${(await clientsDueForDeletion(db, now)).length}`);
-  } finally {
-    await sql.end();
-  }
+  });
 }
 
-main().catch((e) => {
-  console.error(e instanceof Error ? e.message : "failed");
-  process.exit(1);
-});
+run(main);

@@ -7,16 +7,13 @@
  */
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { readSheet } from "read-excel-file/node";
-import { parseFoodMenuRows } from "../src/lib/foodbank/parse";
-import { assertSeasoningBlocks, parseSeasoningBlocks, seasoningSetOf } from "../src/lib/foodbank/seasoning";
-import { buildFoodBank } from "../src/lib/nutrition/calc";
-import { INTRA_FOOD, SLOTS, SLOT_CATEGORY, emptyPlan, type Plan } from "../src/lib/plan/types";
+import { assertSeasoningBlocks, seasoningSetOf } from "../src/lib/foodbank/seasoning";
+import { buildFoodBank, computeRow } from "../src/lib/nutrition/calc";
+import { DIETS, INTRA_FOOD, SLOTS, SLOT_CATEGORY, emptyPlan, type Plan } from "../src/lib/plan/types";
 import { planToCoachingCells } from "../src/lib/sheets/coaching-cells";
-import { BLOCK_ROWS, DAY_TAB, FIRST_MEAL_ROW, intraRow, mealFirstRow, planToDayTabs } from "../src/lib/sheets/day-tab-cells";
+import { DAY_TAB, intraRow, mealFirstRow, planToDayTabs } from "../src/lib/sheets/day-tab-cells";
 import { dayTotals, intraTotals, mealTotals } from "../src/lib/plan/totals";
-import { computeRow } from "../src/lib/nutrition/calc";
-import { DIETS } from "../src/lib/plan/types";
+import { readFoodMenu } from "./food-menu";
 
 /** A small deterministic generator, so a failing plan can be rebuilt from its number. */
 function rng(seed: number): () => number {
@@ -48,10 +45,7 @@ const samplePlan = (seed: number, foodsByCategory: Map<string, string[]>, labels
 async function main() {
   const [path, outDir] = process.argv.slice(2);
   if (!path || !outDir) throw new Error("usage: golden-plans.ts <template.xlsx> <out-dir>");
-  const sheet = await readSheet(path, "Coach - Food Menu");
-  const rows = sheet.map((row) => Array.from({ length: 11 }, (_, i) => (typeof row[i] === "string" || typeof row[i] === "number" ? row[i] : null)));
-  const { foods } = parseFoodMenuRows(rows);
-  const blocks = parseSeasoningBlocks(rows);
+  const { foods, blocks } = await readFoodMenu(path);
   assertSeasoningBlocks(blocks);
   const bank = buildFoodBank(foods);
   const seasoning = seasoningSetOf(blocks);
@@ -69,12 +63,9 @@ async function main() {
       expected[tab] = {};
       for (const [addr, v] of Object.entries(cells)) {
         const col = addr[0];
-        const row = Number(addr.slice(1));
-        const rel = (row - FIRST_MEAL_ROW) % BLOCK_ROWS;
         const isInput = col === "C" || col === "D" || col === "P";
         if (isInput) inputs[tab][addr] = v === "" ? null : v;
         else expected[tab][addr] = v;
-        void rel;
       }
     }
     // Values the client file keeps as formulas (CALS in F, the other meal totals in N, the day TOTAL row 7). The

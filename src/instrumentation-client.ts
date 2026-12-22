@@ -7,7 +7,7 @@ import { initBotId } from "botid/client/core";
 // copy, which has neither) never load it. Vercel serves its path on every deployment by itself (checked on
 // all three hosts with no withBotId wrapper: 200 text/javascript), so next.config.ts needs no rewrites. It does nothing
 // in `next dev`. Off Vercel (`next build && next start`), or if a browser blocks the script, the action's call fails
-// and the form asks for a reload (CheckoutForm's, OfferPayForm's and AskForm's failSoft).
+// and the form asks for a reload (failSoft, src/components/form/fail-soft.ts).
 initBotId({
   protect: [
     { path: "/checkout", method: "POST" },

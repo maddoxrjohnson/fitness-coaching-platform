@@ -1,12 +1,11 @@
 import { eq } from "drizzle-orm";
 import { auditLog, clients } from "../../db/schema";
 import type { Db } from "../../db/types";
+import { isUuid } from "../../db/uuid";
 import { EMAIL, LIMITS, PHONE } from "../applications/validate";
 import { MAX_NAME } from "./add-client";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export type Contact = { displayName: string; email: string | null; phone: string | null };
+type Contact = { displayName: string; email: string | null; phone: string | null };
 type Checked = { ok: true; value: Contact } | { ok: false; errors: Record<string, string> };
 type SetResult = { ok: true; changed: boolean } | { ok: false; message?: string; errors?: Record<string, string> };
 
@@ -28,7 +27,7 @@ export function validateContact(raw: { displayName?: unknown; email?: unknown; p
 
 /** Saves the client's name, email and phone. The audit row says which changed and whether each is set, never the values. */
 export async function setContact(db: Db, clientId: string, raw: { displayName?: unknown; email?: unknown; phone?: unknown }): Promise<SetResult> {
-  if (!UUID.test(clientId)) return { ok: false, message: "That client no longer exists." };
+  if (!isUuid(clientId)) return { ok: false, message: "That client no longer exists." };
   const checked = validateContact(raw);
   if (!checked.ok) return { ok: false, errors: checked.errors };
   const value = checked.value;

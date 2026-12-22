@@ -2,9 +2,10 @@ import { describe, expect, it } from "vitest";
 import { buildFoodBank } from "../nutrition/calc";
 import type { SeasoningSet } from "../foodbank/seasoning";
 import { type Plan, emptyPlan } from "../plan/types";
+import { quoted } from "./a1";
 import { checkClientFileWrites, planToClientFile } from "./client-file";
 import { MANAGED_FORMULA_ADDRESSES } from "./client-formulas";
-import { assertManagedFormulasComplete, buildCellWrites, quoted } from "./sheet-write";
+import { assertManagedFormulasComplete, buildCellWrites } from "./sheet-write";
 import { applyCellWrites } from "./test-grid";
 import { LOGBOOK_TAB, TRAINING_CELL_ADDRESSES, TRAINING_TAB, exerciseCell, planToTrainingTab, sessionCell, trainingCellsLeftOut, trainingRowsToShow } from "./training-cells";
 

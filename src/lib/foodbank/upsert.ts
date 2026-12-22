@@ -2,7 +2,7 @@ import type { ParsedFood } from "./parse";
 import type { SeasoningBlocks } from "./seasoning";
 
 /** Minimal query function so the same code runs on postgres.js in production and PGlite in tests. */
-export type Query = (text: string, params: unknown[]) => Promise<unknown>;
+type Query = (text: string, params: unknown[]) => Promise<unknown>;
 
 const UPSERT = `
 insert into foods (name, category, protein_per_100, carbs_per_100, fiber_per_100, fat_per_100,

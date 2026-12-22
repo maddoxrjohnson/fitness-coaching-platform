@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { emptyPlan } from "../plan/types";
-import { COACHING_CELL_ADDRESSES, NO_TSP_LABEL, planToCoachingCells } from "./coaching-cells";
+import { NO_TSP_LABEL, planToCoachingCells } from "./coaching-cells";
 
 const plan = () => {
   const p = emptyPlan();
@@ -40,6 +40,6 @@ describe("planToCoachingCells", () => {
     for (const a of ["J5", "N7", "P7", "R7", "S7", "S10", "S11", "O10", "O11", "O13"]) expect(c[a]).toBeUndefined();
   });
   it("keeps the same addresses whatever the plan holds", () => {
-    expect(Object.keys(c).sort()).toEqual([...COACHING_CELL_ADDRESSES].sort());
+    expect(Object.keys(c).sort()).toEqual(Object.keys(planToCoachingCells(emptyPlan())).sort());
   });
 });

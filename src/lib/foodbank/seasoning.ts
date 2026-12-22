@@ -10,10 +10,9 @@
  *  - the day tabs read fixed cells (two seasoning rows, eight TSP rows), so only that many rows are kept;
  *  - added minerals = teaspoons / 0.25 * mg per 1/4 tsp.
  */
+import { type Cell, num, text } from "./cells";
 
-type Cell = string | number | null | undefined;
-
-export type ParsedSeasoning = {
+type ParsedSeasoning = {
   name: string;
   sodiumMgPerQuarterTsp: number | null;
   potassiumMgPerQuarterTsp: number | null;
@@ -24,18 +23,8 @@ export type TspOption = { label: string; teaspoons: number };
 
 export type SeasoningBlocks = { seasonings: ParsedSeasoning[]; tspOptions: TspOption[] };
 
-export const MAX_SEASONINGS = 2;
-export const MAX_TSP_OPTIONS = 8;
-
-const text = (v: Cell): string => (v === null || v === undefined ? "" : String(v).trim());
-
-function num(v: Cell): number | null {
-  if (typeof v === "number") return Number.isFinite(v) ? v : null;
-  const t = text(v);
-  if (t === "") return null;
-  const n = Number(t);
-  return Number.isFinite(n) ? n : null;
-}
+const MAX_SEASONINGS = 2;
+const MAX_TSP_OPTIONS = 8;
 
 /** Reads the data rows under the block whose title starts with `title`, after its `header` row, until a blank col A. */
 function blockRows(rows: readonly (readonly Cell[])[], title: string, header: string): (readonly Cell[])[] {
@@ -64,7 +53,7 @@ export function parseSeasoningBlocks(rows: readonly (readonly Cell[])[]): Season
   return { seasonings, tspOptions };
 }
 
-export type Seasoning = Pick<ParsedSeasoning, "sodiumMgPerQuarterTsp" | "potassiumMgPerQuarterTsp">;
+type Seasoning = Pick<ParsedSeasoning, "sodiumMgPerQuarterTsp" | "potassiumMgPerQuarterTsp">;
 
 /** Teaspoons for a box value, like INDEX/MATCH on the TSP table: exact text (no trimming), unknown or blank is 0. */
 export function teaspoonsFor(options: readonly TspOption[], value: string | number | null | undefined): number {

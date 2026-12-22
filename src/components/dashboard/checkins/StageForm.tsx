@@ -1,14 +1,15 @@
 "use client";
 
-import { useActionState, useState } from "react";
-import { setClientStageAction } from "@/app/app/actions";
-import type { SettingsFormState } from "@/app/app/checkin-actions";
+import { useActionState } from "react";
+import { setClientStageAction } from "@/app/app/pipeline-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import { STAGE_LABELS, STAGES } from "@/lib/clients/stage-labels";
+import { useSavedValue } from "../use-saved-value";
 import { FormMessage, submitWithoutReset } from "./form-bits";
 
 export default function StageForm({ clientId, current }: { clientId: string; current: string }) {
   const [state, formAction, pending] = useActionState(setClientStageAction, { status: "idle" } as SettingsFormState);
-  const [stage, setStage] = useState(current);
+  const [stage, setStage] = useSavedValue(current, pending);
 
   return (
     <form onSubmit={submitWithoutReset(formAction)} className="flex flex-col gap-3">

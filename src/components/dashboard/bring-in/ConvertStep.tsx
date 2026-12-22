@@ -1,8 +1,9 @@
 "use client";
 
-import { startTransition, useActionState, useEffect, useId, useRef, useState } from "react";
+import { startTransition, useActionState, useId, useRef, useState } from "react";
 import { type BringInFormState, convertSheetAction, trialCopyAction } from "@/app/app/bring-in-actions";
-import { IDLE, Outcome, checkedClean, stepForm, useFocusOnAnswer } from "./step-bits";
+import { useOnChange } from "../use-on-change";
+import { IDLE, Outcome, checkedClean, stepForm, useFocusOnAnswer, useFocusWhenDone } from "./step-bits";
 
 /**
  * Whether Apply may open: the latest answer is a clean Check, and the trial copy made after that same Check (`trialOf`)
@@ -57,14 +58,10 @@ export default function ConvertStep({ clientId, ready }: { clientId: string; rea
   useFocusOnAnswer(state, () => (clean ? copyRef.current : checkRef.current), outcomeRef);
   // The copy's answer has its link in it, so focus goes there.
   useFocusOnAnswer(trial, () => copyLinkRef.current, trialRef);
-  useEffect(() => {
+  useOnChange(confirming, () => {
     if (confirming) confirmRef.current?.focus();
-  }, [confirming]);
-  const wasReady = useRef(ready);
-  useEffect(() => {
-    if (wasReady.current && !ready && document.activeElement === document.body) outcomeRef.current?.focus();
-    wasReady.current = ready;
-  }, [ready]);
+  });
+  useFocusWhenDone(ready, outcomeRef);
 
   const copy = trial.status === "done" && !copying ? trial.copy : null;
   const hint = busy ? null : !clean ? "The trial copy opens after a clean Check." : !trialPassed ? "Make a trial copy and look at every tab first." : null;

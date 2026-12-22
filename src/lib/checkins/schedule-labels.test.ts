@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { describeRule, hourLabel } from "./schedule-labels";
+import { dayLabel, dayYearLabel, describeRule, hourLabel } from "./schedule-labels";
 
 const rule = { effectiveFrom: "2026-11-02", days: [5, 1], mainWeekday: 1, perDay: 1, photoGapMinutes: 180, deadlineHour: 12 };
 
@@ -20,5 +20,12 @@ describe("schedule labels", () => {
     );
     expect(describeRule({ ...rule, photoGapMinutes: 61 })).toContain("photos 1 hour 1 minute apart");
     expect(describeRule({ ...rule, photoGapMinutes: 45 })).toContain("photos 45 minutes apart");
+  });
+});
+
+describe("dayLabel and dayYearLabel", () => {
+  it("name a calendar date's weekday, whatever time zone this runs in", () => {
+    expect(dayLabel("2026-10-26")).toBe("Mon, Oct 26");
+    expect(dayYearLabel("2027-01-01")).toBe("Fri, Jan 1, 2027");
   });
 });

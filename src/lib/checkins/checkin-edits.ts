@@ -5,17 +5,20 @@
 import { and, eq, sql } from "drizzle-orm";
 import { auditLog, checkinMessages, checkins } from "../../db/schema";
 import type { Db } from "../../db/types";
-import { type CoachField, isUuid, SEND_ORDER } from "./checkin-view";
+import { isUuid } from "../../db/uuid";
+import { errorFields } from "../log/error-fields";
+import { type CoachField, SEND_ORDER } from "./checkin-view";
 import { movePose, poseChoices, poseSlots } from "./pose";
 import { parseAnswer, type QuestionField } from "./questionnaire";
 import { getVersion } from "./questionnaire-store";
+import { lockClient } from "./tray";
 
 const MAX_ANSWER = 2000;
 const NOT_THIS_CLIENT = "That message is not in this client's check-ins.";
 const NOT_THIS_CHECKIN = "That photo is not in this check-in.";
 
-export type CorrectionInput = { clientId: string; messageId: string; key: string; value: string };
-export type CorrectionResult = { ok: true; changed: boolean; cleared: boolean } | { ok: false; message: string } | { ok: false; fieldError: string };
+type CorrectionInput = { clientId: string; messageId: string; key: string; value: string };
+type CorrectionResult = { ok: true; changed: boolean; cleared: boolean } | { ok: false; message: string } | { ok: false; fieldError: string };
 
 function invalidAnswer(f: QuestionField): string {
   if (f.type === "scale") return `Enter a number from ${f.min} to ${f.max}.`;
@@ -24,7 +27,11 @@ function invalidAnswer(f: QuestionField): string {
   return `Enter a number${range}${f.units.length > 0 ? `, with ${f.units[0]} after it if you like` : ""}.`;
 }
 
-const COULD_NOT_SAVE = "Could not save the answer. Try again.";
+/** Driver errors can quote the query parameters, which hold the answer, so only the error's name and code are logged. */
+function notSaved(e: unknown): CorrectionResult {
+  console.error("check-in answer not saved", errorFields(e));
+  return { ok: false, message: "Could not save the answer. Try again." };
+}
 
 /**
  * Saves the coach's typed answer to one field, or removes it when the input is empty so the imported answer shows
@@ -41,8 +48,8 @@ export async function correctField(db: Db, input: CorrectionInput): Promise<Corr
       .from(checkinMessages)
       .where(and(eq(checkinMessages.id, messageId), eq(checkinMessages.clientId, clientId), eq(checkinMessages.kind, "questionnaire")));
     if (message?.versionId) version = await getVersion(db, message.versionId);
-  } catch {
-    return { ok: false, message: COULD_NOT_SAVE }; // keeps the form, and what was typed in it, on the page
+  } catch (e) {
+    return notSaved(e); // keeps the form, and what was typed in it, on the page
   }
   if (!message) return { ok: false, message: NOT_THIS_CLIENT };
   const field = version?.fields.find((f) => f.key === key);
@@ -68,23 +75,25 @@ export async function correctField(db: Db, input: CorrectionInput): Promise<Corr
         .where(and(eq(checkinMessages.id, messageId), eq(checkinMessages.clientId, clientId)));
       await tx.insert(auditLog).values({ action: "checkin.correct", entity: "checkin_message", entityId: messageId, meta: { key, cleared } });
     });
-  } catch {
-    // Driver errors can quote the query parameters, which hold the answer, so none of it goes on to the logs.
-    return { ok: false, message: COULD_NOT_SAVE };
+  } catch (e) {
+    return notSaved(e);
   }
   return { ok: true, changed: true, cleared };
 }
 
-export type RelabelInput = { clientId: string; checkinId: string; messageId: string; pose: number };
+type RelabelInput = { clientId: string; checkinId: string; messageId: string; pose: number };
 
 /**
  * Gives a photo a pose number; a photo already holding it takes the old number. Every photo of the check-in gets its
  * number written, with the check-in row locked, so two relabels run one after the other and never leave duplicates.
+ * The client row is locked first, as in `tray.ts`: an import updates messages before their check-in, so without it the
+ * two could each hold what the other waits for.
  */
 export async function relabelPose(db: Db, input: RelabelInput): Promise<{ ok: true; changed: boolean } | { ok: false; message: string }> {
   const { clientId, checkinId, messageId, pose } = input;
   if (!isUuid(clientId) || !isUuid(checkinId) || !isUuid(messageId)) return { ok: false, message: NOT_THIS_CHECKIN };
   return db.transaction(async (tx) => {
+    if (!(await lockClient(tx, clientId))) return { ok: false, message: NOT_THIS_CHECKIN };
     const [checkin] = await tx
       .select({ id: checkins.id })
       .from(checkins)

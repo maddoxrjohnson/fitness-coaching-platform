@@ -25,3 +25,14 @@ export function loggedRowWarnings(before: Plan, after: Plan): string[] {
   }
   return warnings;
 }
+
+/**
+ * What the change list cannot say by itself about the training programme: when the app starts writing it, the one on the
+ * sheet is replaced; after that, a row whose exercise changes. Nothing while the app does not write it.
+ */
+export function trainingWarnings(before: Plan, after: Plan): string[] {
+  if (!after.training.managed) return [];
+  return before.training.managed
+    ? loggedRowWarnings(before, after)
+    : ["The programme on the sheet's Training Plan tab is replaced by this one at the next Update sheet. Sets the client already logged stay in their Logbook rows."];
+}

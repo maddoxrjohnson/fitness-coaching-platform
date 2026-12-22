@@ -1,7 +1,8 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { type SettingsFormState, saveImportSettingsAction } from "@/app/app/checkin-actions";
+import { saveImportSettingsAction } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import type { ImportSettings } from "@/lib/checkins/import-settings";
 import { FieldError, FormMessage, fieldProps, submitWithoutReset } from "./form-bits";
 

@@ -1,10 +1,10 @@
 /**
- * Tells the coach when something a visitor or Stripe needs fails on the public site: one `site.failed` audit row, which
- * the coach alerts email within a pass (src/lib/alerts/collect.ts). At most one row per kind in each REPEAT_MS window (fixed, from 00:00 UTC),
- * however many visitors hit it, so a flood cannot fill the audit log or the coach's mail. The window is claimed with a
- * stripe_events row (the site role may insert and read those, and insert audit rows; it can read no audit row), as a
- * lost checkout's is (src/lib/billing/events.ts). A failure of the database itself cannot be recorded here; it is in
- * the logs only.
+ * Tells the coach when something a visitor or Stripe needs, or a daily purge, fails on the public site: one `site.failed`
+ * audit row, which the coach alerts email within a pass (src/lib/alerts/collect.ts). At most one row per kind in each
+ * REPEAT_MS window (fixed, from 00:00 UTC), however many visitors hit it, so a flood cannot fill the audit log or the
+ * coach's mail. The window is claimed with a stripe_events row (the site role may insert and read those, and insert
+ * audit rows; it can read no audit row), as a lost checkout's is (src/lib/billing/events.ts). A failure of the database
+ * itself cannot be recorded here; it is in the logs only.
  */
 import { after } from "next/server";
 import { getDb } from "../../db/client";
@@ -12,10 +12,22 @@ import { auditLog, stripeEvents } from "../../db/schema";
 import type { Db } from "../../db/types";
 import { errorFields } from "./error-fields";
 
-/** What failed: starting a checkout, paying for an offered spot, sending a question or an intake, a Stripe event. */
-export type SiteFailure = "checkout" | "offer" | "question" | "intake" | "webhook";
+/**
+ * What failed: starting a checkout, paying for an offered spot, sending a question or an intake, a Stripe event, or one of
+ * the daily purges (src/lib/cron-purge.ts).
+ */
+export type SiteFailure =
+  | "checkout"
+  | "offer"
+  | "question"
+  | "intake"
+  | "webhook"
+  | "purge_checkouts"
+  | "purge_applications"
+  | "purge_questions"
+  | "purge_waitlist";
 
-export const REPEAT_MS = 6 * 3_600_000;
+const REPEAT_MS = 6 * 3_600_000;
 
 /** A short fixed code (an SQLSTATE, or Stripe's own, such as `api_key_expired`); anything else is left out. */
 const CODE = /^[A-Za-z0-9_]{1,60}$/;

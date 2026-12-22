@@ -19,7 +19,7 @@ async function Pricing() {
       <div className="dash-panel flex flex-col gap-4 p-5">
         <p className="dash-muted m-0 max-w-[60ch]">
           Checkout charges these prices as soon as you save, except on a payment page someone already has open. The website can take up to
-          an hour to show a change. Anyone already on a monthly plan keeps the price they signed up at.
+          an hour to show a change. Anyone whose plan renews keeps the price they signed up at.
         </p>
         <PricingForm current={current} />
       </div>

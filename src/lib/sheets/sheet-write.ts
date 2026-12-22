@@ -1,37 +1,15 @@
 import { emptyPlan } from "../plan/types";
-import { type CellWrite, type ClientFileWrites, checkClientFileWrites, managedFormulasLeftOut, mergeClientFileWrites, outsideTextLiterals } from "./client-file";
+import { gridRange } from "./a1";
+import { CLIENT_FILE_LOCALE, CLIENT_FILE_TIME_ZONE, COACHING_TAB, type CellWrite, type ClientFileWrites, DAY_TAB_VALIDATION_CLEARS, FOOD_MENU_TAB, checkClientFileWrites, managedFormulasLeftOut, mergeClientFileWrites, outsideTextLiterals, partsHalfWritten } from "./client-file";
 import { writtenLink } from "./cell-link";
-import { DASHBOARD_TAB, EMAIL_CELL, dashboardCellsLeftOut } from "./dashboard-cells";
-import { dayNotesCellsLeftOut } from "./day-notes-cells";
-import { standardTextsCellsLeftOut } from "./standard-texts-cells";
-import { supplementCellsLeftOut } from "./supplement-cells";
-import { LOGBOOK_TAB, type RowSpan, TRAINING_TAB, trainingCellsLeftOut } from "./training-cells";
+import { DASHBOARD_TAB, EMAIL_CELL } from "./dashboard-cells";
+import { LOGBOOK_TAB, type RowSpan, TRAINING_TAB } from "./training-cells";
 import { type FormulaClient, clientFormulaCells, templateCoachingFormulas } from "./client-formulas";
 import { DAY_TAB } from "./day-tab-cells";
-import { CLIENT_FILE_LOCALE, CLIENT_FILE_TIME_ZONE, DAY_TAB_VALIDATION_CLEARS } from "./plan-tab-prep";
-
-/** The template's coach panel tab and its food bank tab; neither may stay in a client file. */
-export const COACHING_TAB = "Coaching";
-export const FOOD_MENU_TAB = "Coach - Food Menu";
+import { namesCoachingInText } from "./formula-refs";
 
 /** One request of the Sheets API `spreadsheets.batchUpdate`; only the kinds this module builds. */
 export type SheetsRequest = Record<string, unknown>;
-
-/** Zero-based column and row of an A1 cell such as "O14". */
-export function cellIndex(cell: string): { column: number; row: number } {
-  const m = /^([A-Z]+)([1-9]\d*)$/.exec(cell);
-  if (!m) throw new Error(`not an A1 cell: ${cell}`);
-  return { column: [...m[1]].reduce((n, ch) => n * 26 + ch.charCodeAt(0) - 64, 0) - 1, row: Number(m[2]) - 1 };
-}
-
-/** An A1 range such as "C21:C108" (or one cell) on a tab, as a Sheets API GridRange (zero-based, end exclusive). */
-export function gridRange(sheetId: number, range: string): { sheetId: number; startRowIndex: number; endRowIndex: number; startColumnIndex: number; endColumnIndex: number } {
-  const [from, to = from] = range.split(":").map(cellIndex);
-  return { sheetId, startRowIndex: from.row, endRowIndex: to.row + 1, startColumnIndex: from.column, endColumnIndex: to.column + 1 };
-}
-
-/** A tab name quoted for an A1 range. */
-export const quoted = (tab: string) => `'${tab.replace(/'/g, "''")}'`;
 
 /**
  * Refuses (throws) writes that break the client-file rules (a coach-only or unknown tab, a cell the app may not fill,
@@ -125,32 +103,16 @@ export function buildCellWrites(tabIds: Record<string, number>, writes: ClientFi
 const LEFT_OUT_SHOWN = 5;
 
 /**
- * Refuses (throws) writes that do not hold a formula for every cell the app manages (see `managedFormulasLeftOut`),
- * naming how many are left out and the first few, and writes that hold the Training Plan programme only in part
- * (see `trainingCellsLeftOut`), the supplement list only in part (see `supplementCellsLeftOut`) or the day tabs'
- * notes and water only in part (see `dayNotesCellsLeftOut`), the Dashboard details only in part (see
- * `dashboardCellsLeftOut`) or the standard texts only in part (see `standardTextsCellsLeftOut`). For callers that write a whole client file; it touches nothing, so it can run before any Google sign-in. Kept apart from `assertClientFileWrites`, which also checks partial writes.
+ * Refuses (throws) writes that hold a part of the plan only in part (see `partsHalfWritten`), naming the first such
+ * part, or that do not hold a formula for every cell the app manages (see `managedFormulasLeftOut`), naming how many
+ * are left out and the first few. For callers that write a whole client file; it touches nothing, so it can run before
+ * any Google sign-in. Kept apart from `assertClientFileWrites`, which also checks partial writes.
  */
 export function assertManagedFormulasComplete(writes: ClientFileWrites): void {
-  const programme = trainingCellsLeftOut(writes);
-  if (programme.length > 0) {
-    throw new Error(`cannot build the sheet write: the training programme is written only in part; ${programme.length} of its cells are left out (first: ${programme[0]})`);
-  }
-  const supplements = supplementCellsLeftOut(writes);
-  if (supplements.length > 0) {
-    throw new Error(`cannot build the sheet write: the supplement list is written only in part; ${supplements.length} of its cells are left out (first: ${supplements[0]})`);
-  }
-  const dayNotes = dayNotesCellsLeftOut(writes);
-  if (dayNotes.length > 0) {
-    throw new Error(`cannot build the sheet write: the day-tab notes and water are written only in part; ${dayNotes.length} of their cells are left out (first: ${dayNotes[0]})`);
-  }
-  const dashboard = dashboardCellsLeftOut(writes);
-  if (dashboard.length > 0) {
-    throw new Error(`cannot build the sheet write: the Dashboard details are written only in part; ${dashboard.length} of their cells are left out (first: ${dashboard[0]})`);
-  }
-  const standardTexts = standardTextsCellsLeftOut(writes);
-  if (standardTexts.length > 0) {
-    throw new Error(`cannot build the sheet write: the standard texts are written only in part; ${standardTexts.length} of their cells are left out (first: ${standardTexts[0]})`);
+  const [half] = partsHalfWritten(writes);
+  if (half) {
+    const { part, whose, cells } = half;
+    throw new Error(`cannot build the sheet write: ${part} ${whose === "its" ? "is" : "are"} written only in part; ${cells.length} of ${whose} cells are left out (first: ${cells[0]})`);
   }
   const missing = managedFormulasLeftOut(writes);
   if (missing.length === 0) return;
@@ -171,27 +133,20 @@ export type TypedCells = Record<string, Record<string, unknown>>;
 const readsCoaching = (formula: string) => outsideTextLiterals(formula).toLowerCase().includes(COACHING_TAB.toLowerCase());
 
 /**
- * Whether a formula names a Coaching cell inside a text literal, as `INDIRECT("Coaching!B9")` does. Such a formula
- * reads the tab without a reference, and wrapped in IFERROR it would show a blank, not `#REF!`, once the tab is gone,
- * so no later check would see it. A literal that only holds the word ("Coaching call") does not count.
- */
-const namesCoachingCellInText = (formula: string) => (formula.match(/"(?:[^"]|"")*"/g) ?? []).some((text) => /(^|[^A-Za-z0-9_.'])coaching!|'coaching'!/i.test(text));
-
-/**
  * `=x` for a formula Sheets wrapped as `=ARRAY_CONSTRAIN(ARRAYFORMULA(x), 1, 1)` (seen on a converted Excel file's day
  * tabs), which shows the same one value as `=x`, so it is accepted as equal; anything else unchanged.
  * Only an exact match with a table formula counts, so a wrapper around anything else still differs.
  * Same value only while no table formula puts a range where one value is expected (none does today: their ranges
  * are MATCH and INDEX lookup ranges); a table formula added later that does so must not be accepted wrapped.
  */
-export function withoutOneCellArrayWrapper(content: unknown): unknown {
+function withoutOneCellArrayWrapper(content: unknown): unknown {
   if (typeof content !== "string") return content;
   const m = /^=ARRAY_CONSTRAIN\(ARRAYFORMULA\(([\s\S]*)\)\s*,\s*1\s*,\s*1\s*\)$/.exec(content);
   return m ? `=${m[1]}` : content;
 }
 
 /** One way a file's client tabs differ from the app's table of the template's Coaching-reading formulas (see `templateFormulaMismatches`). */
-export type TemplateFormulaMismatch = { tab: string; address: string; kind: "unknown" | "different" | "missing"; held: unknown; table: string | undefined };
+type TemplateFormulaMismatch = { tab: string; address: string; kind: "unknown" | "different" | "missing"; held: unknown; table: string | undefined };
 
 /**
  * Compares what a file's client tabs hold, as typed, with the app's table of the template's Coaching-reading
@@ -200,7 +155,7 @@ export type TemplateFormulaMismatch = { tab: string; address: string; kind: "unk
  * a reader the table does not know would be left holding `#REF!`, and a table cell with other text would be
  * overwritten with a formula built from the wrong original. Returned, unknown cells first:
  * - unknown: a formula that names Coaching outside a text literal (see `readsCoaching` for the case rule), or names
- *   a Coaching cell inside one (an INDIRECT target, see `namesCoachingCellInText`), in a cell the table does not have;
+ *   a Coaching cell inside one (an INDIRECT target, see `namesCoachingInText`), in a cell the table does not have;
  * - different: a table cell whose content is not exactly the table's text. This comparison is exact, case included,
  *   so `coaching!` where the table has `Coaching!` is different. The one exception is the table formula wrapped as
  *   `=ARRAY_CONSTRAIN(ARRAYFORMULA(x), 1, 1)` (`withoutOneCellArrayWrapper`), which matches;
@@ -213,7 +168,7 @@ export function templateFormulaMismatches(typed: TypedCells): TemplateFormulaMis
   const found: TemplateFormulaMismatch[] = [];
   for (const [tab, cells] of Object.entries(typed)) {
     for (const [address, content] of Object.entries(cells)) {
-      if (typeof content !== "string" || !content.startsWith("=") || !(readsCoaching(content) || namesCoachingCellInText(content)) || table[tab]?.[address] !== undefined) continue;
+      if (typeof content !== "string" || !content.startsWith("=") || !(readsCoaching(content) || namesCoachingInText(content)) || table[tab]?.[address] !== undefined) continue;
       found.push({ tab, address, kind: "unknown", held: content, table: undefined });
     }
   }

@@ -1,7 +1,9 @@
 "use client";
 
 import { startTransition, useActionState, useOptimistic } from "react";
-import { type SettingsFormState, relabelPoseAction } from "@/app/app/checkin-actions";
+import { relabelPoseAction } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
+import { FormError } from "./form-bits";
 
 /** Relabels a photo as soon as a number is picked. Picking a number another photo holds swaps the two. */
 export default function PoseSelect({ clientId, checkinId, messageId, pose, choices, label }: { clientId: string; checkinId: string; messageId: string; pose: number; choices: number[]; label: string }) {
@@ -36,11 +38,7 @@ export default function PoseSelect({ clientId, checkinId, messageId, pose, choic
           </select>
         </span>
       </div>
-      {state.status === "error" ? (
-        <p role="alert" className="dash-err m-0">
-          {state.message}
-        </p>
-      ) : null}
+      <FormError state={state} />
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { DIETS, type DietKey, MAX_KEY_DATES, type Plan } from "../plan/types";
 import type { CellValues } from "./coaching-cells";
+import { cellsLeftOut } from "./left-out";
 import { dateSerial } from "./setup-cells";
 
 export const DASHBOARD_TAB = "Dashboard";
@@ -77,18 +78,5 @@ export function planToDashboardCells(plan: Plan, contact: ClientContact): Record
   return { [DASHBOARD_TAB]: cells };
 }
 
-/**
- * The Dashboard details cells a set of writes leaves out, as "Dashboard!B5": empty when the writes hold every one of
- * the 24 as a plain value, or none of them (a plan whose Dashboard details are not managed; the Dashboard's managed
- * formulas do not count). The read-back only looks at written cells, so details written in part would leave the rest
- * as they were, unseen.
- */
-export function dashboardCellsLeftOut(writes: Record<string, Record<string, unknown>>): string[] {
-  const all = [...DASHBOARD_CELL_ADDRESSES];
-  const plain = (address: string) => {
-    const value = writes[DASHBOARD_TAB]?.[address];
-    return typeof value === "string" || typeof value === "number";
-  };
-  const missing = all.filter((address) => !plain(address));
-  return missing.length === all.length ? [] : missing.map((address) => `${DASHBOARD_TAB}!${address}`);
-}
+/** The Dashboard details cells a set of writes leaves out when it holds them only in part (see `cellsLeftOut`). */
+export const dashboardCellsLeftOut = (writes: Record<string, Record<string, unknown>>): string[] => cellsLeftOut(writes, [[DASHBOARD_TAB, DASHBOARD_CELL_ADDRESSES]]);

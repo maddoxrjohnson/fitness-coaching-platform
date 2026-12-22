@@ -4,7 +4,7 @@ type Done = { heading: string; text: string; portal: boolean; ask?: true };
 
 /**
  * What /intake says when it shows no form: the page (src/app/intake/page.tsx) on load, and the form when a send succeeds
- * (as `submitted`, or `waitlisted` for a waitlist entry) or finds the link closed, so the two never drift. `portal`: show the monthly plan's portal line.
+ * (as `submitted`, or `waitlisted` for a waitlist entry) or finds the link closed, so the two never drift. `portal`: show the renewing plan's portal line.
  * `ask`: show the link to the question form (AskLine), for someone without his WhatsApp.
  * The page shows its own waiting line for `confirming` (PaymentWait); the form, which cannot wait, shows this text.
  */

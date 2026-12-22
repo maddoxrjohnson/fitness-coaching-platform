@@ -1,0 +1,162 @@
+/* The public site and sign-in: the three surfaces, the display type, the header, the footer and the legal pages, and
+   the form pages' buttons. */
+
+/* tokens.css re-points the role tokens on these three classes; this paints them. */
+.surface-felt,
+.surface-panel,
+.surface-paper {
+  background: var(--color-bg);
+  color: var(--color-text);
+}
+
+.display {
+  font-family: var(--font-display);
+  font-weight: var(--font-weight-display);
+  font-style: var(--font-style-display);
+  letter-spacing: var(--tracking-display);
+  line-height: var(--leading-display);
+  text-wrap: balance;
+}
+.display-lg {
+  font-size: var(--text-display-lg);
+}
+.display-md {
+  font-size: var(--text-display-md);
+}
+.display-sm {
+  font-size: var(--text-display-sm);
+  letter-spacing: var(--tracking-display-sm);
+  line-height: 1.1;
+}
+
+.site-wrap {
+  width: 100%;
+  max-width: calc(var(--site-max) + 2 * var(--site-gutter));
+  margin-inline: auto;
+  padding-inline: var(--site-gutter);
+}
+
+.site-header {
+  display: flex;
+  flex-wrap: wrap; /* one row normally; wraps rather than scrolling sideways at large text sizes */
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  padding-block: var(--space-4);
+}
+.site-header > a {
+  flex: none;
+}
+@media (min-width: 760px) {
+  .site-header {
+    padding-block: var(--space-5);
+  }
+}
+.site-logo {
+  display: block;
+  width: auto;
+  height: 44px;
+}
+.site-footer {
+  padding-block: var(--space-6);
+}
+.site-footer-inner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-4);
+}
+.site-footer-links {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-3) var(--space-5);
+}
+
+/* Privacy and terms: long text at a readable width. */
+.legal-page {
+  padding: 0 var(--site-gutter) clamp(64px, 10vw, 128px);
+}
+/* Same edge as the footer's .site-wrap on every page. */
+.legal-page > .site-header,
+.sign-in > .site-header {
+  max-width: var(--site-max);
+  margin-inline: auto;
+}
+.legal {
+  max-width: 68ch;
+  margin: clamp(32px, 6vw, 72px) auto 0;
+  font-size: var(--text-body-lg);
+  overflow-wrap: anywhere;
+}
+.legal h2 {
+  margin: var(--space-8) 0 var(--space-3);
+  font-size: var(--text-title);
+  font-weight: var(--font-weight-bold);
+  line-height: var(--leading-title);
+}
+.legal p,
+.legal ul {
+  margin: 0 0 var(--space-4);
+}
+.legal ul {
+  padding-left: 1.25em;
+  list-style: disc;
+}
+.legal li + li {
+  margin-top: var(--space-2);
+}
+.legal a {
+  color: var(--color-link);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.legal .legal-updated {
+  margin-top: var(--space-4);
+  color: var(--color-text-muted);
+  font-size: var(--text-body);
+}
+
+/* The form pages' submit buttons (ask, sign-in, checkout, intake). The border is transparent, under the fill, so that
+   forced colours (Windows high contrast), which drop the fill, still draw the button's edge. */
+.pill {
+  display: inline-flex;
+  align-items: center;
+  border: 2px solid transparent;
+  border-radius: var(--radius-pill);
+  font-weight: var(--font-weight-semibold);
+  text-decoration: none;
+  cursor: pointer;
+  transition:
+    background var(--duration-base) var(--ease-out),
+    color var(--duration-base) var(--ease-out);
+}
+.pill:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+.pill-primary {
+  height: 56px;
+  padding: 0 30px;
+  font-size: var(--text-body-lg);
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+.pill-primary:hover {
+  background: var(--color-primary-hover);
+}
+@media (forced-colors: active) {
+  .pill:disabled {
+    border-color: GrayText;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+  .pill {
+    transition: none;
+  }
+}

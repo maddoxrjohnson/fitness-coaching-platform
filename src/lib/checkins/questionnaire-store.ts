@@ -1,12 +1,13 @@
 import { and, asc, desc, eq, ne, sql } from "drizzle-orm";
 import type { Db } from "../../db/types";
+import { isUniqueViolation } from "../../db/unique-violation";
 import { auditLog, clients, questionnaireTemplateVersions, questionnaireTemplates } from "../../db/schema";
-import type { QuestionField, TemplateInput } from "./questionnaire";
+import { isUuid } from "../../db/uuid";
+import type { QuestionField } from "./questionnaire";
+import type { TemplateInput } from "./questionnaire-template";
 
 export type TemplateVersion = { templateId: string; versionId: string; version: number; name: string; fields: QuestionField[] };
 export type TemplateSummary = { id: string; name: string; version: number; questionCount: number };
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 const asFields = (v: unknown) => v as QuestionField[];
 
@@ -34,10 +35,8 @@ export async function listTemplates(db: Db): Promise<TemplateSummary[]> {
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
-/** The latest version of a template, or null if there is no such template. */
-export async function getLatestVersion(db: Db, templateId: string): Promise<TemplateVersion | null> {
-  if (!UUID.test(templateId)) return null;
-  const [row] = await db
+const versionRows = (db: Db) =>
+  db
     .select({
       templateId: questionnaireTemplates.id,
       versionId: questionnaireTemplateVersions.id,
@@ -46,7 +45,12 @@ export async function getLatestVersion(db: Db, templateId: string): Promise<Temp
       fields: questionnaireTemplateVersions.fields,
     })
     .from(questionnaireTemplateVersions)
-    .innerJoin(questionnaireTemplates, eq(questionnaireTemplates.id, questionnaireTemplateVersions.templateId))
+    .innerJoin(questionnaireTemplates, eq(questionnaireTemplates.id, questionnaireTemplateVersions.templateId));
+
+/** The latest version of a template, or null if there is no such template. */
+export async function getLatestVersion(db: Db, templateId: string): Promise<TemplateVersion | null> {
+  if (!isUuid(templateId)) return null;
+  const [row] = await versionRows(db)
     .where(eq(questionnaireTemplateVersions.templateId, templateId))
     .orderBy(desc(questionnaireTemplateVersions.version))
     .limit(1);
@@ -55,24 +59,14 @@ export async function getLatestVersion(db: Db, templateId: string): Promise<Temp
 
 /** One exact version (what a check-in was filled with), or null. */
 export async function getVersion(db: Db, versionId: string): Promise<TemplateVersion | null> {
-  if (!UUID.test(versionId)) return null;
-  const [row] = await db
-    .select({
-      templateId: questionnaireTemplates.id,
-      versionId: questionnaireTemplateVersions.id,
-      version: questionnaireTemplateVersions.version,
-      name: questionnaireTemplates.name,
-      fields: questionnaireTemplateVersions.fields,
-    })
-    .from(questionnaireTemplateVersions)
-    .innerJoin(questionnaireTemplates, eq(questionnaireTemplates.id, questionnaireTemplateVersions.templateId))
-    .where(eq(questionnaireTemplateVersions.id, versionId));
+  if (!isUuid(versionId)) return null;
+  const [row] = await versionRows(db).where(eq(questionnaireTemplateVersions.id, versionId));
   return row ? { ...row, fields: asFields(row.fields) } : null;
 }
 
 /** The latest version of the client's assigned template, or null when none is assigned. */
 export async function getClientTemplate(db: Db, clientId: string): Promise<TemplateVersion | null> {
-  if (!UUID.test(clientId)) return null;
+  if (!isUuid(clientId)) return null;
   const [client] = await db
     .select({ templateId: clients.questionnaireTemplateId })
     .from(clients)
@@ -104,18 +98,11 @@ export async function saveTemplate(db: Db, templateId: string | null, input: Tem
   }
 }
 
-/** True for a unique violation of the template-name index (drizzle may wrap the driver error). */
-function isNameConflict(e: unknown): boolean {
-  type Err = { code?: string; constraint_name?: string; constraint?: string; message?: string; cause?: unknown };
-  for (let err = e as Err | undefined, i = 0; err && i < 3; err = err.cause as Err | undefined, i++) {
-    if (err.code === "23505" && `${err.constraint_name ?? err.constraint ?? err.message ?? ""}`.includes("questionnaire_templates_name_lower_uq"))
-      return true;
-  }
-  return false;
-}
+/** Two saves at once: the second broke the template-name index. */
+const isNameConflict = (e: unknown) => isUniqueViolation(e, "questionnaire_templates_name_lower_uq");
 
 async function saveTemplateOnce(db: Db, templateId: string | null, input: TemplateInput, baseVersion: number | null): Promise<SaveResult> {
-  if (templateId !== null && !UUID.test(templateId)) return { ok: false, message: "That template no longer exists." };
+  if (templateId !== null && !isUuid(templateId)) return { ok: false, message: "That template no longer exists." };
   const fields = input.fields.map((f) => ({ ...f, units: [...f.units] }));
   return db.transaction(async (tx): Promise<SaveResult> => {
     const nameClash = async (exceptId: string | null) => {
@@ -202,8 +189,8 @@ export async function assignTemplate(
   clientId: string,
   templateId: string | null,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
-  if (!UUID.test(clientId)) return { ok: false, message: "That client no longer exists." };
-  if (templateId !== null && !UUID.test(templateId)) return { ok: false, message: "That template no longer exists." };
+  if (!isUuid(clientId)) return { ok: false, message: "That client no longer exists." };
+  if (templateId !== null && !isUuid(templateId)) return { ok: false, message: "That template no longer exists." };
   return db.transaction(async (tx) => {
     const [client] = await tx
       .select({ id: clients.id, templateId: clients.questionnaireTemplateId })

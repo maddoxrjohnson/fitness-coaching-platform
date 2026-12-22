@@ -3,13 +3,12 @@ import { diffPlans } from "../plan/diff";
 import { STANDARD_TEXT_FIELDS, textAt } from "../plan/standard-texts";
 import { DIETS, type Plan, emptyPlan } from "../plan/types";
 import { validatePlan } from "../plan/validate";
+import { cellIndex } from "./a1";
 import { DASHBOARD_TAB } from "./dashboard-cells";
 import { DAY_TAB } from "./day-tab-cells";
-import { cellIndex } from "./sheet-write";
 import { DAILY_TRACKER_TAB, STANDARD_TEXTS_CELL_ADDRESSES, planToStandardTextsCells } from "./standard-texts-cells";
 import {
   STANDARD_TEXTS_READ_RANGES,
-  type StandardTextsReadCell,
   type StandardTextsTabsRead,
   standardTextsCellDiffs,
   standardTextsFromSheet,
@@ -18,15 +17,16 @@ import {
   standardTextsSaveRefusals,
   standardTextsTabsFromResponse,
 } from "./standard-texts-read";
+import type { SheetReadCell } from "./sheet-read";
 
 // All data here is made up.
 
-const text = (value: string): StandardTextsReadCell => ({ userEnteredValue: { stringValue: value }, effectiveValue: { stringValue: value } });
-const plain = (value: number): StandardTextsReadCell => ({ userEnteredValue: { numberValue: value }, effectiveValue: { numberValue: value }, formattedValue: String(value) });
-const formula = (source: string, shown: string): StandardTextsReadCell => ({ userEnteredValue: { formulaValue: source }, effectiveValue: { stringValue: shown } });
+const text = (value: string): SheetReadCell => ({ userEnteredValue: { stringValue: value }, effectiveValue: { stringValue: value } });
+const plain = (value: number): SheetReadCell => ({ userEnteredValue: { numberValue: value }, effectiveValue: { numberValue: value }, formattedValue: String(value) });
+const formula = (source: string, shown: string): SheetReadCell => ({ userEnteredValue: { formulaValue: source }, effectiveValue: { stringValue: shown } });
 const DAY_TABS = DIETS.map((diet) => DAY_TAB[diet]);
 
-type Over = Record<string, Record<string, StandardTextsReadCell>>;
+type Over = Record<string, Record<string, SheetReadCell>>;
 
 /** The template's headings, and what else the read boxes hold that the reader must ignore: the expectation numbers and the day tabs' rotation box. */
 function templateCells(): Over {
@@ -43,7 +43,7 @@ function fakeTabs(over: Over = {}): StandardTextsTabsRead {
   const base = templateCells();
   const tabs: StandardTextsTabsRead = {};
   for (const tab of Object.keys(base)) {
-    const rows: StandardTextsReadCell[][] = [];
+    const rows: SheetReadCell[][] = [];
     for (const [a1, cell] of Object.entries({ ...base[tab], ...over[tab] })) {
       const { row, column } = cellIndex(a1);
       (rows[row] ??= [])[column] = cell;
@@ -76,10 +76,10 @@ const tabsOf = (plan: Plan, over: Over = {}) => {
   return fakeTabs(filled);
 };
 
-const onDayTabs = (cells: Record<string, StandardTextsReadCell>): Over => Object.fromEntries(DAY_TABS.map((tab) => [tab, cells]));
+const onDayTabs = (cells: Record<string, SheetReadCell>): Over => Object.fromEntries(DAY_TABS.map((tab) => [tab, cells]));
 
 describe("standardTextsTabsFromResponse", () => {
-  const sheetOf = (title: string, startRow: number, startColumn: number, rowData: { values?: StandardTextsReadCell[] }[]) => ({ properties: { title }, data: [{ startRow, startColumn, rowData }] });
+  const sheetOf = (title: string, startRow: number, startColumn: number, rowData: { values?: SheetReadCell[] }[]) => ({ properties: { title }, data: [{ startRow, startColumn, rowData }] });
   const all = () => [
     sheetOf(DASHBOARD_TAB, 30, 0, [{ values: [text("EXPECTATIONS")] }, { values: [text("1.0"), text("Test expectation")] }]),
     sheetOf(DAILY_TRACKER_TAB, 5, 11, [{ values: [text("DAILY LOG & METRICS")] }, { values: [text("Test log")] }]),

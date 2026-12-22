@@ -1,10 +1,9 @@
 import { and, asc, eq, ne, sql } from "drizzle-orm";
 import { applications, auditLog, clients } from "../../db/schema";
 import { type Db, rowsOf } from "../../db/types";
+import { isUuid } from "../../db/uuid";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export type ConvertResult =
+type ConvertResult =
   /** `made` is false when the application was already converted (a double click) and this is its client. */
   | { ok: true; clientId: string; made: boolean }
   /** A client that is not archived already has this email; nothing was made. Link to it instead. */
@@ -19,7 +18,7 @@ const sameEmail = (email: string) => sql`lower(${clients.email}) = lower(${email
  * only, never the name or email.
  */
 export async function convertApplication(db: Db, id: string): Promise<ConvertResult> {
-  if (!UUID.test(id)) return { ok: false, reason: "missing" };
+  if (!isUuid(id)) return { ok: false, reason: "missing" };
   return db.transaction(async (tx): Promise<ConvertResult> => {
     const [app] = await tx.select().from(applications).where(eq(applications.id, id)).for("update");
     if (!app) return { ok: false, reason: "missing" };
@@ -72,14 +71,14 @@ export async function makeClientFromApplication(
   return c.id;
 }
 
-export type LinkResult = { ok: true; clientId: string } | { ok: false; reason: "missing" | "closed" };
+type LinkResult = { ok: true; clientId: string } | { ok: false; reason: "missing" | "closed" };
 
 /**
  * Links a new or reviewed application to the existing client with the same email (not archived), and marks it
  * converted. The client is left as it is.
  */
 export async function linkApplication(db: Db, id: string, clientId: string): Promise<LinkResult> {
-  if (!UUID.test(id) || !UUID.test(clientId)) return { ok: false, reason: "missing" };
+  if (!isUuid(id) || !isUuid(clientId)) return { ok: false, reason: "missing" };
   return db.transaction(async (tx): Promise<LinkResult> => {
     const [app] = await tx.select().from(applications).where(eq(applications.id, id)).for("update");
     if (!app) return { ok: false, reason: "missing" };

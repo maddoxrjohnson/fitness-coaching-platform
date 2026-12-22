@@ -13,7 +13,7 @@ import { ALERTS_CHECK_FAILED, type AlertSend, alertEmail, alertErrorText } from 
 import { type AlertsState, getAlertsState, patchAlertsState } from "./state";
 
 /**
- * Check-in, payment and sign-in keys are kept this long (their items are never looked at again by then; see
+ * Check-in, payment, term-ending and sign-in keys are kept this long (their items are never looked at again by then; see
  * AUDIT_LOOKBACK_MS). Intake keys are few and kept, so an intake left unread never alerts twice, and so are wrong-code
  * keys (one per episode). Inbox keys are pruned at the same age unless their problem is still going, so a long inbox
  * problem never alerts twice either. Retention keys are kept while their client's row exists, so a client still due is
@@ -21,11 +21,11 @@ import { type AlertsState, getAlertsState, patchAlertsState } from "./state";
  * their question exists, so one left unanswered never alerts twice; once it is deleted (by hand or by the 12-month
  * purge) its key goes. Waitlist keys likewise, while their checkout exists.
  */
-export const SENT_KEEP_MS = 180 * 86_400_000;
+const SENT_KEEP_MS = 180 * 86_400_000;
 
 export type AlertsOutcome = { outcome: "sent" | "baseline" | "nothing" | "off" | "failed"; items: number };
 
-export type AlertsDeps = {
+type AlertsDeps = {
   db: Db;
   now: Date;
   send: AlertSend;
@@ -90,7 +90,7 @@ export async function runAlerts(deps: AlertsDeps): Promise<AlertsOutcome> {
   const inboxOld = current.length > 0 ? and(like(coachAlertsSent.key, "inbox:%"), notInArray(coachAlertsSent.key, current)) : like(coachAlertsSent.key, "inbox:%");
   await db
     .delete(coachAlertsSent)
-    .where(and(lt(coachAlertsSent.sentAt, new Date(now.getTime() - SENT_KEEP_MS)), or(like(coachAlertsSent.key, "checkin:%"), like(coachAlertsSent.key, "audit:%"), inboxOld)));
+    .where(and(lt(coachAlertsSent.sentAt, new Date(now.getTime() - SENT_KEEP_MS)), or(like(coachAlertsSent.key, "checkin:%"), like(coachAlertsSent.key, "audit:%"), like(coachAlertsSent.key, "ending:%"), inboxOld)));
   await db
     .delete(coachAlertsSent)
     .where(and(like(coachAlertsSent.key, "retention:%"), sql`not exists (select 1 from ${clients} where ${clients.id}::text = split_part(${coachAlertsSent.key}, ':', 2))`));

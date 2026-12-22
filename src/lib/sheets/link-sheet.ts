@@ -1,10 +1,14 @@
 import { desc, eq } from "drizzle-orm";
 import { auditLog, clients, planVersions } from "../../db/schema";
 import type { Db } from "../../db/types";
-import { isUuid } from "../checkins/checkin-view";
+import { isUniqueViolation } from "../../db/unique-violation";
+import { isUuid } from "../../db/uuid";
+import { dayYearLabel, listed } from "../checkins/schedule-labels";
 import { withDefaults } from "../plan/types";
+import { plural } from "../plural";
 import type { GoogleApi } from "./google-api-type";
-import { GoogleTokenExpired, redact } from "./google-api";
+import { errorFields } from "../log/error-fields";
+import { GoogleTokenExpired, errorReason } from "./google-api";
 import { parseTrackerRows, type TrackerDay } from "./tracker";
 import { storeTrackerRows, trackerReadUrl, trackerValues } from "./tracker-read";
 
@@ -19,11 +23,6 @@ const SHEET_PATH = /^\/(?:a\/[^/]+\/)?spreadsheets\/(?:u\/\d+\/)?d\/([^/]+)(?:\/
 
 const GONE: LinkResult = { ok: false, message: "That client no longer exists." };
 const TAKEN: LinkResult = { ok: false, message: "That sheet is already linked to another client." };
-
-const reason = (e: unknown) => redact(e instanceof Error ? e.message : "unknown error");
-
-const fmtDate = (d: string) =>
-  new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(new Date(`${d}T00:00:00Z`));
 
 /**
  * The Drive id in a sheet's address-bar link (docs.google.com/spreadsheets/d/<id>/..., also with /u/<n>/ or under
@@ -45,14 +44,8 @@ export function parseSheetLink(input: unknown): string | null {
   return m && FILE_ID.test(m[1]) ? m[1] : null;
 }
 
-/** True for a unique violation of the sheet-file index (drizzle may wrap the driver error). */
-export function isSheetConflict(e: unknown): boolean {
-  type Err = { code?: string; constraint_name?: string; constraint?: string; message?: string; cause?: unknown };
-  for (let err = e as Err | undefined, i = 0; err && i < 3; err = err.cause as Err | undefined, i++) {
-    if (err.code === "23505" && `${err.constraint_name ?? err.constraint ?? err.message ?? ""}`.includes("clients_sheet_file_id_uq")) return true;
-  }
-  return false;
-}
+/** Two saves at once: the second broke the sheet-file index. */
+export const isSheetConflict = (e: unknown) => isUniqueViolation(e, "clients_sheet_file_id_uq");
 
 const linkedElsewhere = async (db: Db, fileId: string) => (await db.select({ id: clients.id }).from(clients).where(eq(clients.sheetFileId, fileId)).limit(1)).length > 0;
 
@@ -92,12 +85,11 @@ type ManagedPart = (typeof MANAGED_PARTS)[number];
 
 /** The refusal for a plan that has `parts` managed by the app, naming each and the editor section to switch it off in. */
 function managedRefusal(parts: readonly ManagedPart[]): LinkResult {
-  const and = (words: string[]) => (words.length === 1 ? words[0] : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`);
-  const what = and(parts.map((p) => p.what));
+  const what = listed(parts.map((p) => p.what));
   const one = parts.length === 1;
   return {
     ok: false,
-    message: `This client's plan has its ${what} managed by the app, so the next Update sheet would replace ${one ? `the ${parts[0].what}` : "them"} on this sheet. Turn ${one ? "that switch" : "those switches"} off in the plan editor's ${and(parts.map((p) => p.section))} section${one ? "" : "s"} and save, then link the sheet.`,
+    message: `This client's plan has its ${what} managed by the app, so the next Update sheet would replace ${one ? `the ${parts[0].what}` : "them"} on this sheet. Turn ${one ? "that switch" : "those switches"} off in the plan editor's ${listed(parts.map((p) => p.section))} section${one ? "" : "s"} and save, then link the sheet.`,
   };
 }
 
@@ -148,7 +140,7 @@ export async function linkExistingSheet(
     file = (await api("GET", `${DRIVE}/${fileId}?supportsAllDrives=true&fields=${encodeURIComponent("mimeType,trashed,owners(me)")}`)) as DriveFile;
   } catch (e) {
     if (e instanceof GoogleTokenExpired) throw e;
-    return { ok: false, message: `The coaching account cannot open that file (${reason(e)}). Check the link, and that the file is in the coaching Drive.` };
+    return { ok: false, message: `The coaching account cannot open that file (${errorReason(e)}). Check the link, and that the file is in the coaching Drive.` };
   }
   const problem = fileProblem(file);
   if (problem) return { ok: false, message: problem };
@@ -158,7 +150,7 @@ export async function linkExistingSheet(
     body = await api("GET", trackerReadUrl(fileId));
   } catch (e) {
     if (e instanceof GoogleTokenExpired) throw e;
-    return { ok: false, message: `The sheet's Daily Tracker could not be read, so it was not linked (${reason(e)}).` };
+    return { ok: false, message: `The sheet's Daily Tracker could not be read, so it was not linked (${errorReason(e)}).` };
   }
   let days: TrackerDay[];
   let ignored: number;
@@ -193,14 +185,16 @@ export async function linkExistingSheet(
       let stored = false;
       try {
         stored = (await tx.transaction((sp) => storeTrackerRows(sp, clientId, fileId, days, ignored, now))) === "saved";
-      } catch {
+      } catch (e) {
         // A failed insert's error quotes the row's values, so its text is left out.
+        console.error("tracker rows not saved", errorFields(e));
       }
       return { hadStart: locked.startDate, stored };
     });
   } catch (e) {
     // Two links of the same file at once: the unique index stops the second.
     if (isSheetConflict(e)) return TAKEN;
+    console.error("sheet link not saved", errorFields(e));
     return { ok: false, message: "The sheet could not be linked. Try again." };
   }
   if (outcome === "gone") return GONE;
@@ -208,15 +202,14 @@ export async function linkExistingSheet(
   if (outcome === "taken") return TAKEN;
   if ("managed" in outcome) return managedRefusal(outcome.managed);
 
-  const n = days.length;
-  const parts = [`Sheet linked. The tracker has ${n} dated day${n === 1 ? "" : "s"}.`];
+  const parts = [`Sheet linked. The tracker has ${plural(days.length, "dated day")}.`];
   if (!believable)
     parts.push(
-      `The sheet's earliest date, ${fmtDate(sheetStart)}, looks wrong (more than 2 years ago or 1 year ahead), so the start date was ${outcome.hadStart === null ? "left empty" : "not compared with it"}. Check the dates in the sheet.`,
+      `The sheet's earliest date, ${dayYearLabel(sheetStart)}, looks wrong (more than 2 years ago or 1 year ahead), so the start date was ${outcome.hadStart === null ? "left empty" : "not compared with it"}. Check the dates in the sheet.`,
     );
-  else if (outcome.hadStart === null) parts.push(`Start date set to ${fmtDate(sheetStart)} from the sheet.`);
+  else if (outcome.hadStart === null) parts.push(`Start date set to ${dayYearLabel(sheetStart)} from the sheet.`);
   else if (outcome.hadStart !== sheetStart)
-    parts.push(`The client's start date (${fmtDate(outcome.hadStart)}) differs from the sheet's first day (${fmtDate(sheetStart)}); neither was changed.`);
+    parts.push(`The client's start date (${dayYearLabel(outcome.hadStart)}) differs from the sheet's first day (${dayYearLabel(sheetStart)}); neither was changed.`);
   if (!outcome.stored) parts.push("The tracker rows could not be saved; press Refresh tracker on the client page.");
   parts.push("The app did not make this sheet, so Update sheet will refuse it until it is converted to the app's layout.");
   return { ok: true, message: parts.join(" ") };

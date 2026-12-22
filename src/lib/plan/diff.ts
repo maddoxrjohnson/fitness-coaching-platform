@@ -1,6 +1,6 @@
 import type { Plan } from "./types";
 
-export type FieldValue = string | number | boolean | null;
+type FieldValue = string | number | boolean | null;
 export type FieldChange = { fieldPath: string; oldValue: FieldValue; newValue: FieldValue };
 
 function flatten(value: unknown, prefix: string, out: Map<string, FieldValue>) {

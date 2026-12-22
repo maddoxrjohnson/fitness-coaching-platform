@@ -3,12 +3,12 @@ import type { FoodBank } from "../nutrition/calc";
 import { MAX_INTRA_AFTER, MAX_MEALS, type Plan } from "../plan/types";
 import { type FormulaCells, type FormulaClient, MANAGED_FORMULA_ADDRESSES, clientFormulaCells } from "./client-formulas";
 import type { CellValues } from "./coaching-cells";
-import { DASHBOARD_CELL_ADDRESSES, DASHBOARD_TAB, planToDashboardCells } from "./dashboard-cells";
-import { DAY_NOTES_CELL_ADDRESSES, planToDayNotesCells } from "./day-notes-cells";
+import { DASHBOARD_CELL_ADDRESSES, DASHBOARD_TAB, dashboardCellsLeftOut, planToDashboardCells } from "./dashboard-cells";
+import { DAY_NOTES_CELL_ADDRESSES, dayNotesCellsLeftOut, planToDayNotesCells } from "./day-notes-cells";
 import { BLOCK_ROWS, DAY_TAB, FIRST_MEAL_ROW, planToDayTabs } from "./day-tab-cells";
-import { STANDARD_TEXTS_CELL_ADDRESSES, planToStandardTextsCells } from "./standard-texts-cells";
-import { SUPPLEMENTS_TAB, SUPPLEMENT_CELL_ADDRESSES, planToSupplementsTab } from "./supplement-cells";
-import { TRAINING_CELL_ADDRESSES, TRAINING_TAB, planToTrainingTab } from "./training-cells";
+import { STANDARD_TEXTS_CELL_ADDRESSES, planToStandardTextsCells, standardTextsCellsLeftOut } from "./standard-texts-cells";
+import { SUPPLEMENTS_TAB, SUPPLEMENT_CELL_ADDRESSES, planToSupplementsTab, supplementCellsLeftOut } from "./supplement-cells";
+import { TRAINING_CELL_ADDRESSES, TRAINING_TAB, planToTrainingTab, trainingCellsLeftOut } from "./training-cells";
 
 /** The nine client tabs of the template, in the template's order; the day tabs are among them. */
 export const CLIENT_TABS = [
@@ -22,8 +22,25 @@ export const CLIENT_TABS = [
   "Refeed Day",
   "Food Swaps",
 ] as const;
+/** The template's coach panel tab and its food bank tab; neither may stay in a client file. */
+export const COACHING_TAB = "Coaching";
+export const FOOD_MENU_TAB = "Coach - Food Menu";
 /** Tabs that stay in the app (the coach's panel and food bank) and must never be in, or written to, a client file. */
-export const COACH_ONLY_TABS = ["Coaching", "Coach - Food Menu"] as const;
+export const COACH_ONLY_TABS = [COACHING_TAB, FOOD_MENU_TAB] as const;
+
+/** The client file's own time zone: the template's NOW() runs on it, and the time-zone shift (in `coachingExpressions`) is measured against it. */
+export const CLIENT_FILE_TIME_ZONE = "Etc/UTC";
+/** The client file's spreadsheet locale: the formula text the app writes assumes its decimal points and comma argument separators. */
+export const CLIENT_FILE_LOCALE = "en_US";
+
+/** The last row of the day tabs' last meal block. */
+const LAST_ROW = FIRST_MEAL_ROW + BLOCK_ROWS * MAX_MEALS - 1;
+/**
+ * Day-tab cells whose data validation the template preparation (`buildTemplatePrep`) and the conversion remove: the
+ * food cells (C) and salt boxes (P) of every meal block list from the Food Menu, which the client file does not have,
+ * and the plan changes only in the app.
+ */
+export const DAY_TAB_VALIDATION_CLEARS: readonly string[] = ["C", "P"].map((col) => `${col}${FIRST_MEAL_ROW}:${col}${LAST_ROW}`);
 
 /** One cell the app writes: a number or text as a plain value, or a formula (its text starts with "="). */
 export type CellWrite = string | number | { formula: string };
@@ -81,7 +98,6 @@ export function planToClientFile(plan: Plan, bank: FoodBank, seasoning: Seasonin
   return mergeClientFileWrites(values, clientFormulaCells(plan, client, at));
 }
 
-const LAST_ROW = FIRST_MEAL_ROW + BLOCK_ROWS * MAX_MEALS - 1;
 const RESOLVED_COLUMNS = new Set(["E", "G", "H", "I", "J", "K", "L"]);
 
 /** Whether the app may write a plain value to this cell on a day tab: only the food/amount inputs, the resolved lookups and the salt boxes. */
@@ -175,3 +191,16 @@ export function managedFormulasLeftOut(writes: ClientFileWrites): string[] {
   }
   return missing;
 }
+
+/** The parts of a plan the app writes whole or not at all: how a message names each, and which of its cells the writes leave out. */
+const WHOLE_PARTS: { part: string; whose: "its" | "their"; leftOut: (writes: ClientFileWrites) => string[] }[] = [
+  { part: "the training programme", whose: "its", leftOut: trainingCellsLeftOut },
+  { part: "the supplement list", whose: "its", leftOut: supplementCellsLeftOut },
+  { part: "the day-tab notes and water", whose: "their", leftOut: dayNotesCellsLeftOut },
+  { part: "the Dashboard details", whose: "their", leftOut: dashboardCellsLeftOut },
+  { part: "the standard texts", whose: "their", leftOut: standardTextsCellsLeftOut },
+];
+
+/** The parts of a plan a set of writes holds only in part, each with the cells left out ("Tab!A1"); empty means every part is written whole or not at all. */
+export const partsHalfWritten = (writes: ClientFileWrites): { part: string; whose: "its" | "their"; cells: string[] }[] =>
+  WHOLE_PARTS.map(({ part, whose, leftOut }) => ({ part, whose, cells: leftOut(writes) })).filter(({ cells }) => cells.length > 0);

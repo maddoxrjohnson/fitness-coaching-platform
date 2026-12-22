@@ -169,13 +169,6 @@ describe("in-memory rate limiter (checkout)", () => {
     expect(limiter.isLocked("a")).toBe(false); // the first four have aged out
   });
 
-  it("clears a key on reset", () => {
-    const limiter = createMemoryRateLimiter({ now: clock().now });
-    for (let i = 0; i < 5; i++) limiter.recordFailure("a");
-    limiter.reset("a");
-    expect(limiter.isLocked("a")).toBe(false);
-  });
-
   it("holds at most maxKeys, forgetting the key whose last attempt is oldest", () => {
     const c = clock();
     const limiter = createMemoryRateLimiter({ now: c.now, perKey: 1, maxKeys: 3 });

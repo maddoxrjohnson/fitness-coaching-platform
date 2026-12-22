@@ -9,10 +9,10 @@ import type { Db } from "../../db/types";
  * open when this shipped kept working until they expired.
  */
 
-export const SESSION_KEY = "session";
+const SESSION_KEY = "session";
 
 /** A stored value that is not a non-negative integer reads as 0. */
-export function parseSessionEpoch(value: unknown): number {
+function parseSessionEpoch(value: unknown): number {
   const epoch = typeof value === "object" && value !== null ? (value as Record<string, unknown>).epoch : undefined;
   return typeof epoch === "number" && Number.isSafeInteger(epoch) && epoch >= 0 ? epoch : 0;
 }

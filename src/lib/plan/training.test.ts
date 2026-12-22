@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { diffPlans } from "./diff";
 import { fieldLabel, valueLabel } from "./labels";
-import { loggedRowWarnings } from "./training";
+import { loggedRowWarnings, trainingWarnings } from "./training";
 import { emptyPlan, EXERCISE_FIELDS, MAX_EXERCISES, WEEKDAYS, withDefaults, type Plan } from "./types";
 import { validatePlan } from "./validate";
 
@@ -182,5 +182,21 @@ describe("loggedRowWarnings", () => {
   it("warns for both rows when two exercises swap places", () => {
     const after = withExercise(withExercise(before, "mon", 0, { name: "Test row" }), "mon", 1, { name: "Test press" });
     expect(loggedRowWarnings(before, after)).toHaveLength(2);
+  });
+});
+
+describe("trainingWarnings", () => {
+  it("warns once when the app starts writing the programme, then row by row, and not at all while it does not", () => {
+    const off = withExercise(base(), "mon", 0, { name: "Test press" });
+    const on = structuredClone(off);
+    on.training.managed = true;
+    const renamed = withExercise(on, "mon", 0, { name: "Test fly" });
+    expect(trainingWarnings(off, renamed)).toEqual([
+      "The programme on the sheet's Training Plan tab is replaced by this one at the next Update sheet. Sets the client already logged stay in their Logbook rows.",
+    ]);
+    expect(trainingWarnings(on, renamed)).toEqual(loggedRowWarnings(on, renamed));
+    expect(trainingWarnings(on, renamed)).toHaveLength(1);
+    expect(trainingWarnings(on, on)).toEqual([]);
+    expect(trainingWarnings(on, { ...renamed, training: { ...renamed.training, managed: false } })).toEqual([]);
   });
 });

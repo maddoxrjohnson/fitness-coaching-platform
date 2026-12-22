@@ -2,7 +2,7 @@ import type { FindState, PreviewState } from "@/app/app/billing-link-actions";
 
 export type Found = Extract<FindState, { status: "done" }>;
 export type Preview = Extract<PreviewState, { status: "done" }>;
-export type Step = "closed" | "find" | "preview" | "done";
+type Step = "closed" | "find" | "preview" | "done";
 
 /**
  * The Link to Stripe flow's state, kept apart from the component so each step's rules can be tested without a browser.
@@ -27,7 +27,7 @@ export type FlowState = {
   seq: number;
 };
 
-export type FlowAction =
+type FlowAction =
   | { type: "request"; clientId: string; seq: number; title?: string }
   | { type: "found"; clientId: string; seq: number; found: Found }
   | { type: "previewed"; clientId: string; seq: number; preview: Preview }

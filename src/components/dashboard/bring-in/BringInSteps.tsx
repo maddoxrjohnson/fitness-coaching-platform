@@ -1,9 +1,9 @@
 import Link from "next/link";
 import { importHistoryAction, readPartAction, readPlanAction } from "@/app/app/bring-in-actions";
 import type { BringInState, SheetPart, StepState } from "@/lib/bring-in/state";
-import { COACH_TIMEZONE } from "@/lib/demo";
 import LinkSheetForm from "../checkins/LinkSheetForm";
 import WhatsappNameForm from "../checkins/WhatsappNameForm";
+import { coachDate } from "../coach-time";
 import CheckSaveStep from "./CheckSaveStep";
 import ConvertStep from "./ConvertStep";
 import StepFrame, { type StepStatus } from "./StepFrame";
@@ -17,8 +17,7 @@ const PARTS: { part: SheetPart; title: string; what: string }[] = [
   { part: "standardTexts", title: "Standard texts", what: "the standard texts read" },
 ];
 
-const day = new Intl.DateTimeFormat("en-US", { timeZone: COACH_TIMEZONE, day: "numeric", month: "short", year: "numeric" });
-const done = (s: StepState): StepStatus => ({ kind: "done", at: s.at ? day.format(s.at) : null });
+const done = (s: StepState): StepStatus => ({ kind: "done", at: s.at ? coachDate(s.at) : null });
 const READY: StepStatus = { kind: "ready" };
 
 /**

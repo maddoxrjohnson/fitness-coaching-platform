@@ -1,12 +1,11 @@
 import { randomBytes } from "node:crypto";
-import { constants as fsc } from "node:fs";
-import { existsSync, readFileSync } from "node:fs";
+import { constants as fsc, existsSync, readFileSync, type Stats } from "node:fs";
 import { mkdir, open, readdir, readFile, realpath, rename, rm, stat, utimes } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { Readable } from "node:stream";
 import { fileURLToPath } from "node:url";
-import { parsePhotoFileName, PhotoError, photoFileNames, preparePhoto, sha, type PhotoExt, type PhotoStore } from "./store";
+import { parsePhotoFileName, PhotoError, photoFileNames, preparePhoto, verifyPhoto, type PhotoExt, type PhotoStore } from "./store";
 
 /**
  * The photo store on the local disk (a local app and scripts, and the tests): the layout in ./store.ts under one
@@ -14,7 +13,7 @@ import { parsePhotoFileName, PhotoError, photoFileNames, preparePhoto, sha, type
  * crash never leaves a half-written photo under its real name.
  */
 
-export const DEFAULT_PHOTO_DIR = path.join(homedir(), ".local", "share", "coach-platform", "photos");
+const DEFAULT_PHOTO_DIR = path.join(homedir(), ".local", "share", "coach-platform", "photos");
 
 /** The disk store also says where its folder is (tests and scripts that look at the files). */
 export type DiskPhotoStore = PhotoStore & { root: string };
@@ -61,6 +60,15 @@ async function listDir(dir: string): Promise<string[]> {
 async function readIfPresent(file: string): Promise<Buffer | null> {
   try {
     return await readFile(file);
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+    throw e;
+  }
+}
+
+async function statIfPresent(file: string): Promise<Stats | null> {
+  try {
+    return await stat(file);
   } catch (e) {
     if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw e;
@@ -130,6 +138,10 @@ export async function openDiskPhotoStore(
     const names = photoFileNames(sha256, ext);
     return { sub: path.join(root, names.sub), fullName: names.full, viewName: names.view };
   };
+  const fileOf = (ref: { sha256: string; ext: PhotoExt }, size: "full" | "view") => {
+    const p = paths(ref.sha256, ref.ext);
+    return path.join(p.sub, size === "full" ? p.fullName : p.viewName);
+  };
 
   return {
     root,
@@ -159,46 +171,24 @@ export async function openDiskPhotoStore(
       return { ...photo, alreadyStored: fullOk && viewOk };
     },
 
-    async verify(ref) {
-      let p: ReturnType<typeof paths>;
-      try {
-        p = paths(ref.sha256, ref.ext);
-      } catch (e) {
-        return { ok: false, problem: (e as Error).message };
-      }
-      for (const [name, want, label] of [
-        [p.fullName, ref.fileSha256, "full photo"],
-        [p.viewName, ref.viewSha256, "viewer copy"],
-      ] as const) {
-        const bytes = await readIfPresent(path.join(p.sub, name));
-        if (!bytes) return { ok: false, problem: `${label} is missing` };
-        if (sha(bytes) !== want) return { ok: false, problem: `${label} does not match its recorded hash` };
-      }
-      return { ok: true };
-    },
+    verify: (ref) => verifyPhoto(ref, (size) => readIfPresent(fileOf(ref, size))),
 
     async read(ref, size) {
-      const p = paths(ref.sha256, ref.ext);
-      return readFile(path.join(p.sub, size === "full" ? p.fullName : p.viewName));
+      return readFile(fileOf(ref, size));
     },
 
     async readStream(ref, size) {
-      const p = paths(ref.sha256, ref.ext);
       // Opened first, so a missing file throws ENOENT here rather than in the middle of a response.
-      const fh = await open(path.join(p.sub, size === "full" ? p.fullName : p.viewName), "r");
+      const fh = await open(fileOf(ref, size), "r");
       return Readable.toWeb(fh.createReadStream()) as ReadableStream<Uint8Array>;
     },
 
     async remove(ref, opts = {}) {
-      const p = paths(ref.sha256, ref.ext);
-      const files = [p.fullName, p.viewName].map((name) => path.join(p.sub, name));
+      const files = [fileOf(ref, "full"), fileOf(ref, "view")];
       if (opts.minAgeMs !== undefined) {
         const now = (opts.now ?? new Date()).getTime();
         for (const file of files) {
-          const st = await stat(file).catch((e: NodeJS.ErrnoException) => {
-            if (e.code === "ENOENT") return null;
-            throw e;
-          });
+          const st = await statIfPresent(file);
           if (st && now - st.mtimeMs < opts.minAgeMs) return false;
         }
       }
@@ -211,10 +201,7 @@ export async function openDiskPhotoStore(
         for (const name of await listDir(path.join(root, sub))) {
           const file = parsePhotoFileName(sub, name);
           if (!file) continue;
-          const st = await stat(path.join(root, sub, name)).catch((e: NodeJS.ErrnoException) => {
-            if (e.code === "ENOENT") return null; // removed since it was listed
-            throw e;
-          });
+          const st = await statIfPresent(path.join(root, sub, name)); // null: removed since it was listed
           if (st) yield { ...file, changedAt: st.mtime };
         }
       }

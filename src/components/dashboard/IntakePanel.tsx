@@ -1,11 +1,9 @@
-import { COACH_TIMEZONE } from "@/lib/demo";
+import { WEEKDAY_NAMES } from "@/lib/checkins/schedule-labels";
 import type { IntakePanel as Panel } from "@/lib/intake/panel";
+import CallBadge from "./CallBadge";
+import { coachDate } from "./coach-time";
 import IntakeActions from "./IntakeActions";
-import Under18Badge from "./Under18Badge";
-
-const WEEKDAYS = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
-
-const fmtDate = (d: Date) => new Intl.DateTimeFormat("en-US", { timeZone: COACH_TIMEZONE, month: "short", day: "numeric", year: "numeric" }).format(d);
+import IntakeAnswerRows from "./IntakeAnswerRows";
 
 /** The intake form a payer sent after paying, their signed waiver, and the coach's Mark read and New intake link. */
 export default function IntakePanel({ clientId, panel }: { clientId: string; panel: Panel }) {
@@ -17,30 +15,24 @@ export default function IntakePanel({ clientId, panel }: { clientId: string; pan
           Intake
         </h2>
         {intake?.unseen ? <span className="dash-badge">New</span> : null}
+        {/* A call to arrange before the plan starts: in the header, so it is seen without reading the answers. */}
+        {intake?.answers.some((a) => a.callAsked) ? <CallBadge className="" /> : null}
       </div>
       {intake ? (
         <>
-          <p className="dash-muted m-0 text-[13px]">Sent {fmtDate(intake.submittedAt)}.</p>
+          <p className="dash-muted m-0 text-[13px]">Sent {coachDate(intake.submittedAt)}.</p>
           <dl className="m-0 flex flex-col gap-2 text-[14px]">
-            {intake.answers.map((a) => (
-              <div key={a.id}>
-                <dt className="dash-muted text-[13px]">{a.label}</dt>
-                <dd className={a.answer === null ? "dash-muted m-0" : "m-0 whitespace-pre-wrap break-words"}>
-                {a.answer ?? "Not answered"}
-                {a.under18 ? <Under18Badge /> : null}
-              </dd>
-              </div>
-            ))}
+            <IntakeAnswerRows answers={intake.answers} />
           </dl>
           <p className="m-0 text-[14px]">
-            {currentWeekday === null ? "No check-in schedule set" : `Main check-in day ${WEEKDAYS[currentWeekday]}`}.{" "}
+            {currentWeekday === null ? "No check-in schedule set" : `Main check-in day ${WEEKDAY_NAMES[currentWeekday]}`}.{" "}
             <span className={currentWeekday !== null && currentWeekday !== intake.askedWeekday ? "font-semibold" : undefined}>
-              Asked for {WEEKDAYS[intake.askedWeekday]}.
+              Asked for {WEEKDAY_NAMES[intake.askedWeekday]}.
             </span>
           </p>
           <div className="flex flex-col gap-1">
             <p className="m-0 text-[14px]">
-              Waiver signed by {intake.waiver.signedName}, {fmtDate(intake.waiver.signedAt)}, version {intake.waiver.version}.
+              Waiver signed by {intake.waiver.signedName}, {coachDate(intake.waiver.signedAt)}, version {intake.waiver.version}.
             </p>
             {intake.waiver.text ? (
               <details className="text-[14px]">

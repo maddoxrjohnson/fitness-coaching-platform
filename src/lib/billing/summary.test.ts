@@ -4,7 +4,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vite
 import * as schema from "../../db/schema";
 import { applyMigrations } from "../../db/migrate-sql";
 import { testPg } from "../../db/test-pg";
-import { billingAlerts, getBillingPanel, planStillRuns } from "./summary";
+import { billingAlerts, getBillingPanel, planStillRuns, termsEnding } from "./summary";
 
 // 15 Nov 2026, 3:00 AM UTC: still 14 Nov in Chicago.
 const NOW = new Date("2026-11-15T03:00:00Z");
@@ -156,6 +156,41 @@ describe("planStillRuns", () => {
   });
 });
 
+describe("termsEnding", () => {
+  it("names those whose paid time ends within a week with nothing to renew it, however their plan stopped", async () => {
+    /** An active client on a plan that renews, paid through a date, with its subscription's row (none: Stripe has reported no change). */
+    const plan = async (name: string, paidThrough: string, status?: (typeof schema.subscriptions.$inferInsert)["status"], endsOn: string | null = null) => {
+      const c = await client(name, { paidThrough });
+      await pay(c.id, "monthly", new Date("2026-10-20T18:00:00Z"), { paidThrough });
+      if (status) await db.insert(schema.subscriptions).values({ stripeSubscriptionId: `sub_test_${c.id.slice(0, 8)}`, clientId: c.id, status, endsOn, eventAt: NOW });
+      return c.id;
+    };
+    /** An earlier payment, outside that plan, that the time left comes from. */
+    const before = (id: string, kind: "monthly" | "upfront", paidThrough: string) => pay(id, kind, new Date("2026-05-20T18:00:00Z"), { paidThrough, stripeSubscriptionId: kind === "monthly" ? `sub_before_${id}` : null });
+    const once = async (name: string, paidThrough: string) => pay((await client(name, { paidThrough })).id, "upfront", new Date("2026-08-20T18:00:00Z"), { paidThrough });
+    // It is 14 Nov in Chicago.
+    await once("Once In A Week", "2026-11-21");
+    await once("Once Later", "2026-11-22");
+    // Time paid for outside a plan that stopped, or will stop, before it: by another plan, also over, and by a term paid once.
+    const other = await plan("Ended Early", "2026-11-19", "ended", "2026-11-10");
+    await before(other, "monthly", "2026-11-19");
+    await db.insert(schema.subscriptions).values({ stripeSubscriptionId: `sub_before_${other}`, clientId: other, status: "ended", endsOn: "2026-11-12", eventAt: NOW });
+    await before(await plan("Stops Early", "2026-11-20", "cancelling", "2026-11-16"), "upfront", "2026-11-20");
+    // Stopped inside its own term, with nothing else paid for: cancelled at once and refunded, or for the end of a term
+    // Stripe dates a day before the one recorded (a term over the clock change).
+    await plan("Refunded", "2026-11-20", "ended", "2026-11-10");
+    await plan("Clock Change", "2026-11-15", "cancelling", "2026-11-14");
+    // Cancelled for the end of its own term: the coach was told when it was cancelled, and when it ended.
+    await plan("Stops On Time", "2026-11-20", "cancelling", "2026-11-20");
+    await plan("Ended On Time", "2026-11-14", "ended", "2026-11-14");
+    // Stripe still renews or retries these.
+    await plan("No Row", "2026-11-20");
+    await plan("Active", "2026-11-20", "active");
+    await plan("Past Due", "2026-11-20", "past_due");
+    expect((await termsEnding(db, NOW)).map((c) => c.name)).toEqual(["Ended Early", "Stops Early", "Once In A Week"]);
+  });
+});
+
 describe("getBillingPanel", () => {
   it("shows a client with no billing data as none, offering Link to Stripe; null only for no such client", async () => {
     const c = await client("Ivy None");
@@ -193,14 +228,17 @@ describe("getBillingPanel", () => {
       expect(await renewing(c.id)).toEqual([]);
     });
 
-    it("still warns when the newer plan was the one cancelled, as the panel then shows an ended plan", async () => {
+    it("warns while the newer plan is set to cancel, then shows the one they keep", async () => {
       const c = await client("Newer Cancelled", { paidThrough: "2026-12-14" });
       await pay(c.id, "monthly", new Date("2026-11-10T18:00:00Z"), { stripeSubscriptionId: "sub_kept" });
       await pay(c.id, "monthly", new Date("2026-11-12T18:00:00Z"), { stripeSubscriptionId: "sub_dropped" });
-      await status("sub_dropped", c.id, "ended");
+      await status("sub_dropped", c.id, "cancelling");
       expect(await renewing(c.id)).toMatchObject([{ id: "sub_kept", shown: false, failing: false }]);
+      await db.update(schema.subscriptions).set({ status: "ended", endsOn: "2026-11-13" }).where(eq(schema.subscriptions.stripeSubscriptionId, "sub_dropped"));
+      expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ plan: "monthly", state: { kind: "paid", through: "2026-12-14" }, renewing: [] });
+      expect(await billingAlerts(db, NOW)).toEqual({ problems: [], endedOrCancelling: [] });
       await status("sub_kept", c.id, "unpaid");
-      expect(await renewing(c.id)).toMatchObject([{ id: "sub_kept", shown: false, failing: true }]);
+      expect((await getBillingPanel(db, c.id, NOW))?.state).toEqual({ kind: "payment_problem", retrying: false });
     });
 
     it("warns about a monthly plan left running behind an upfront block, unless it is set to cancel", async () => {
@@ -232,7 +270,7 @@ describe("getBillingPanel", () => {
     // Newest first, dated in the client's zone (3:00 AM UTC on the 15th is the 14th in Chicago).
     expect(panel?.payments.map((p) => p.paidOn)).toEqual(["2026-11-14", "2026-10-14", "2026-09-14", "2026-08-14", "2026-07-14"]);
     expect(panel?.payments[0]).toMatchObject({ kind: "monthly", amountCents: 15000, currency: "USD" });
-    expect(panel?.price).toEqual({ amountCents: 15000, currency: "USD", per: "month" });
+    expect(panel?.price).toEqual({ amountCents: 15000, currency: "USD", everyMonths: 1 });
   });
 
   it("prices an upfront plan by its latest payment and the months it covers", async () => {
@@ -249,7 +287,7 @@ describe("getBillingPanel", () => {
     const c = await client("Pat Trial", { paidThrough: "2026-12-14" });
     await pay(c.id, "monthly", new Date("2026-10-01T00:00:00Z"), { amountCents: 16000 });
     await pay(c.id, "monthly", new Date("2026-11-01T00:00:00Z"), { amountCents: 0 });
-    expect((await getBillingPanel(db, c.id, NOW))?.price).toEqual({ amountCents: 16000, currency: "USD", per: "month" });
+    expect((await getBillingPanel(db, c.id, NOW))?.price).toEqual({ amountCents: 16000, currency: "USD", everyMonths: 1 });
   });
 
   it("links to live mode for a live key, and has no link without a customer", async () => {
@@ -282,7 +320,7 @@ describe("getBillingPanel", () => {
     await pay(c.id, "upfront", new Date("2026-11-13T00:00:00Z"), { amountCents: 40000, months: 2, paidThrough: "2027-02-13", source: "linked" });
     await db.insert(schema.subscriptions).values({ stripeSubscriptionId: sub, clientId: c.id, status: "active", eventAt: NOW });
     // Priced by the subscription's latest paid invoice, past its $0 one and the later one-off.
-    expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ plan: "monthly", state: { kind: "paid", through: "2027-02-13" }, price: { amountCents: 20000, currency: "USD", per: "month" } });
+    expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ plan: "monthly", state: { kind: "paid", through: "2027-02-13" }, price: { amountCents: 20000, currency: "USD", everyMonths: 1 } });
     await db.update(schema.subscriptions).set({ status: "past_due" }).where(eq(schema.subscriptions.stripeSubscriptionId, sub));
     expect((await getBillingPanel(db, c.id, NOW))?.state).toEqual({ kind: "payment_problem", retrying: true });
     expect((await billingAlerts(db, NOW)).problems.map((p) => p.name)).toEqual(["Rae Both"]);
@@ -329,7 +367,7 @@ describe("getBillingPanel", () => {
     expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ plan: "monthly", price: null });
     // A paid invoice of an older subscription is still a monthly price.
     await pay(c.id, "monthly", new Date("2026-06-01T00:00:00Z"), { amountCents: 18000, stripeSubscriptionId: "sub_test_older", source: "linked" });
-    expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ plan: "monthly", price: { amountCents: 18000, currency: "USD", per: "month" } });
+    expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ plan: "monthly", price: { amountCents: 18000, currency: "USD", everyMonths: 1 } });
   });
 
   it("never lets a linked one-off bring back a subscription a site upfront checkout replaced", async () => {
@@ -353,6 +391,40 @@ describe("getBillingPanel", () => {
     expect(await billingAlerts(db, NOW)).toEqual({ problems: [{ id: c.id, name: "Uma Unpaid" }], endedOrCancelling: [] });
     await db.update(schema.subscriptions).set({ status: "cancelling", endsOn: "2026-12-13" }).where(eq(schema.subscriptions.stripeSubscriptionId, sub));
     expect(await billingAlerts(db, NOW)).toEqual({ problems: [], endedOrCancelling: [{ id: c.id, name: "Uma Unpaid" }] });
+  });
+
+  it("goes back to a term paid once, when that is what they are paid up to by, once the subscription behind it no longer runs", async () => {
+    const c = await client("Sky Both", { paidThrough: "2027-05-01" });
+    const sub = `sub_test_${c.id.slice(0, 8)}`;
+    await pay(c.id, "upfront", new Date("2026-10-28T18:00:00Z"), { amountCents: 75000, months: 6, paidThrough: "2027-05-01" });
+    await pay(c.id, "monthly", new Date("2026-11-01T18:00:00Z"), { paidThrough: "2027-05-01" });
+    await db.insert(schema.subscriptions).values({ stripeSubscriptionId: sub, clientId: c.id, status: "cancelling", endsOn: "2026-11-14", eventAt: NOW });
+    // In Chicago it is 14 Nov, its last day.
+    expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ plan: "monthly", state: { kind: "cancelling", endsOn: "2026-11-14" } });
+    const paidOnce = { plan: "upfront", state: { kind: "paid", through: "2027-05-01" }, price: { amountCents: 75000, months: 6 } };
+    await db.update(schema.subscriptions).set({ endsOn: "2026-11-13" }).where(eq(schema.subscriptions.stripeSubscriptionId, sub));
+    expect(await getBillingPanel(db, c.id, NOW)).toMatchObject(paidOnce);
+    await db.update(schema.subscriptions).set({ status: "ended" }).where(eq(schema.subscriptions.stripeSubscriptionId, sub));
+    expect(await getBillingPanel(db, c.id, NOW)).toMatchObject(paidOnce);
+    expect(await billingAlerts(db, NOW)).toEqual({ problems: [], endedOrCancelling: [] });
+    expect(await planStillRuns(db, c.id, NOW)).toBe(true);
+  });
+
+  it("keeps an ended subscription as the plan when an older term paid once is not what they are paid up to by", async () => {
+    const c = await client("Tam Ended", { paidThrough: "2026-12-01" });
+    await pay(c.id, "upfront", new Date("2026-08-01T18:00:00Z"), { amountCents: 42000, months: 3, paidThrough: "2026-11-01" });
+    await pay(c.id, "monthly", new Date("2026-11-01T18:00:00Z"), { paidThrough: "2026-12-01" });
+    await db.insert(schema.subscriptions).values({ stripeSubscriptionId: `sub_test_${c.id.slice(0, 8)}`, clientId: c.id, status: "ended", endsOn: "2026-11-10", eventAt: NOW });
+    expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ plan: "monthly", state: { kind: "ended", on: "2026-11-10" } });
+  });
+
+  it("goes back to a subscription that still runs over a later linked one-off, once the newest one has ended", async () => {
+    const c = await client("Val Three", { paidThrough: "2027-01-13" });
+    await pay(c.id, "monthly", new Date("2026-10-13T18:00:00Z"), { amountCents: 20000, stripeSubscriptionId: "sub_runs", paidThrough: "2026-11-13" });
+    await pay(c.id, "upfront", new Date("2026-10-20T18:00:00Z"), { months: 2, paidThrough: "2027-01-13", source: "linked" });
+    await pay(c.id, "monthly", new Date("2026-11-01T18:00:00Z"), { stripeSubscriptionId: "sub_over", paidThrough: "2027-01-13" });
+    await db.insert(schema.subscriptions).values({ stripeSubscriptionId: "sub_over", clientId: c.id, status: "ended", endsOn: "2026-11-10", eventAt: NOW });
+    expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ plan: "monthly", state: { kind: "paid", through: "2027-01-13" }, price: { amountCents: 20000 }, renewing: [] });
   });
 
   it("lets an ended subscription beat a stale lapsed flag", async () => {

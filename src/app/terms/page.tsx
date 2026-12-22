@@ -12,7 +12,7 @@ export default function TermsPage() {
   // Read at build, like the contact email: the page is prerendered.
   const portal = portalLoginUrl();
   return (
-    <LegalPage title="Terms of Service" updated="19 December 2026">
+    <LegalPage title="Terms of Service" updated="21 December 2026">
       <h2>Who these terms are with</h2>
       <p>
         These terms are an agreement between you and me, Maddox Johnson, a sole proprietor in Virginia, USA, doing business as
@@ -33,12 +33,21 @@ export default function TermsPage() {
 
       <h2>Plans and payment</h2>
       <p>
-        Payments are made through Stripe. Current prices are shown on the site. There are two ways to pay:
+        Payments are made through Stripe. Current prices are shown on the site. You pay for coaching one term at a time: 1
+        month, 3 months or 6 months. The price of the whole term is charged at checkout, where you choose one of two ways to
+        pay:
       </p>
       <ul>
-        <li>Month to month: a subscription billed every month. It renews each month until you cancel.</li>
-        <li>Upfront: a block of several months paid in advance.</li>
+        <li>
+          Renew automatically: a subscription. At the end of each term it renews for another term of the same length and
+          charges the price of the whole term again, until you cancel.
+        </li>
+        <li>Pay once: one payment for one term. It does not renew, and you are not charged again.</li>
       </ul>
+      <p>
+        If you pay again while you still have time left, a plan that renews starts the day you pay, and the days you have
+        left are not added to it. A term paid once is added to the time you have left.
+      </p>
       <p>Promo codes may apply to some offers.</p>
       <p>
         If you pay and I decide not to take you on, I will refund your payment in full.
@@ -51,21 +60,22 @@ export default function TermsPage() {
       <h2>Cancelling and refunds</h2>
       {portal ? (
         <p>
-          You can cancel a monthly plan online at any time, through <a href={portal}>{PORTAL_LINK_TEXT}</a>. Your coaching
-          continues to the end of the month you have paid for, and you will not be charged again.
+          You can cancel a plan that renews online at any time, through <a href={portal}>{PORTAL_LINK_TEXT}</a>. Your coaching
+          continues to the end of the term you have paid for, and you will not be charged again.
         </p>
       ) : (
         <p>
-          You can cancel a monthly plan at any time. Your coaching continues to the end of the month you have paid for, and you
-          will not be charged again.
+          You can cancel a plan that renews at any time. Your coaching continues to the end of the term you have paid for, and
+          you will not be charged again.
         </p>
       )}
+      <p>If you paid once, there is nothing to cancel: coaching ends with the term unless you pay for another.</p>
       <p>Apart from the cases in these terms, refunds are at my discretion.</p>
 
       <h2>Price changes</h2>
       <p>
-        A price change never affects a period you have already paid for. If the monthly price changes, I will tell you before
-        your next renewal.
+        A price change never affects a period you have already paid for. If the price of your plan changes, I will tell you
+        before your next renewal.
       </p>
 
       <h2>Not medical advice</h2>
@@ -108,7 +118,7 @@ export default function TermsPage() {
       <h2>Ending coaching</h2>
       <p>
         I may end coaching at any time, for example if these terms are broken or if I believe coaching is no longer right or
-        safe for you. If you paid upfront, I may refund the unused months at my discretion.
+        safe for you. If you have paid for months you have not used, I may refund them at my discretion.
       </p>
 
       <h2>Limitation of liability</h2>

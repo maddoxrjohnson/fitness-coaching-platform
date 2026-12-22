@@ -6,8 +6,12 @@ import * as schema from "../../db/schema";
 import { applyMigrations } from "../../db/migrate-sql";
 import { testPg } from "../../db/test-pg";
 import { PRICING } from "../site/pricing";
-import { handleStripeEvent, type StripeCalls } from "./events";
-import { applyLink, type CoachStripe, findStripeMatches, guessMonths, isCustomerConflict, LinkError, monthlyGuessCents, planLink, previewLink, readStripeHistory } from "./link";
+import type { StripeCalls } from "./event-types";
+import { handleStripeEvent } from "./events";
+import { applyLink, isCustomerConflict, previewLink } from "./link";
+import { type CoachStripe, LinkError, readStripeHistory } from "./link-history";
+import { guessMonths, monthlyGuessCents, planLink } from "./link-plan";
+import { findStripeMatches } from "./link-search";
 
 // Fictional people only: example.com/example.net addresses and made-up names.
 const TZ = "America/Chicago";
@@ -377,10 +381,10 @@ describe("planLink and guessMonths", () => {
     const h = await readStripeHistory(fake, { customerId: "cus_A1", guestSessionIds: [] });
     const plan = planLink(h, RECORDED_NONE, { timezone: TZ, paidThrough: null }, [], {}, null);
     expect(plan.add.map((p) => [p.stripeObjectId, p.kind, p.paidThrough, p.subscriptionId, p.months])).toEqual([
-      ["in_A1", "monthly", "2026-10-03", "sub_A1", null],
-      ["in_A2", "monthly", "2026-11-03", "sub_A1", null],
-      ["in_A3", "monthly", "2026-12-03", "sub_A1", null],
-      ["in_A4", "monthly", "2027-01-03", "sub_A1", null],
+      ["in_A1", "monthly", "2026-10-03", "sub_A1", 1],
+      ["in_A2", "monthly", "2026-11-03", "sub_A1", 1],
+      ["in_A3", "monthly", "2026-12-03", "sub_A1", 1],
+      ["in_A4", "monthly", "2027-01-03", "sub_A1", 1],
     ]);
     expect(plan.paidThrough).toBe("2027-01-03");
     expect(plan.needsMonths).toEqual([]);
@@ -391,7 +395,7 @@ describe("planLink and guessMonths", () => {
     await shapeB();
     const h = await readStripeHistory(fake, { customerId: null, guestSessionIds: ["cs_B1"] });
     const guess = monthlyGuessCents(h, PRICING);
-    expect(guess).toBe(PRICING.upfront.perMonth * 100);
+    expect(guess).toBe(PRICING.perMonth[6] * 100);
     const asked = planLink(h, RECORDED_NONE, { timezone: TZ, paidThrough: null }, [], {}, guess);
     expect(asked.add).toEqual([]);
     expect(asked.needsMonths).toEqual([{ id: "pi_cs_B1", amountCents: 48000, currency: "USD", paidAt: new Date("2026-11-02T16:00:00Z"), guess: 4 }]);
@@ -411,6 +415,14 @@ describe("planLink and guessMonths", () => {
       ["in_C1", "monthly", "2027-01-19"],
     ]);
     expect(plan.paidThrough).toBe("2027-01-19");
+  });
+
+  it("records the months a 3 month subscription's invoice covers, and guesses a one-off by its price per month", () => {
+    const invoice = { id: "in_x", amountCents: 42000, currency: "USD", subscriptionId: "sub_x", lineEnds: [unix("2027-03-01T16:00:00Z")], months: 3, paidAt: new Date("2026-12-01T16:00:00Z") };
+    const h = { customerId: "cus_x", invoices: [invoice], subscriptions: [{ id: "sub_x" } as Stripe.Subscription], oneOffs: [] };
+    expect(monthlyGuessCents(h, PRICING)).toBe(14000);
+    const plan = planLink(h, RECORDED_NONE, { timezone: TZ, paidThrough: null }, [], {}, null);
+    expect(plan.add).toEqual([expect.objectContaining({ kind: "monthly", months: 3, paidThrough: "2027-03-01" })]);
   });
 
   it("chains a one-off bought while time is still paid onto the end of that time", () => {
@@ -492,10 +504,10 @@ describe("applyLink", () => {
     expect(await clientRow(c.id)).toMatchObject({ stripeCustomerId: "cus_A1", paidThrough: "2027-01-03", billingLapsed: false });
     const rows = await paymentRows();
     expect(rows.map((p) => [p.stripeObjectId, p.source, p.kind, p.months, p.stripeSubscriptionId, p.amountCents, p.currency])).toEqual([
-      ["in_A1", "linked", "monthly", null, "sub_A1", 16000, "USD"],
-      ["in_A2", "linked", "monthly", null, "sub_A1", 16000, "USD"],
-      ["in_A3", "linked", "monthly", null, "sub_A1", 16000, "USD"],
-      ["in_A4", "linked", "monthly", null, "sub_A1", 16000, "USD"],
+      ["in_A1", "linked", "monthly", 1, "sub_A1", 16000, "USD"],
+      ["in_A2", "linked", "monthly", 1, "sub_A1", 16000, "USD"],
+      ["in_A3", "linked", "monthly", 1, "sub_A1", 16000, "USD"],
+      ["in_A4", "linked", "monthly", 1, "sub_A1", 16000, "USD"],
     ]);
     expect(rows.every((p) => p.recordedAt.getTime() === NOW.getTime() && p.clientId === c.id)).toBe(true);
     expect(await db.select().from(schema.subscriptions)).toEqual([expect.objectContaining({ stripeSubscriptionId: "sub_A1", clientId: c.id, status: "active", eventAt: READ_AT })]);

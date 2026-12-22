@@ -10,9 +10,9 @@
 -- What uses it (checked against the code; scripts/site-role.test.ts runs each path as this role):
 --   - the home page's prices and the checkout page: getPricing (src/lib/site/pricing-store.ts), through site_pricing
 --     (drizzle/0026_site_pricing.sql), which returns the saved prices as the owner
---   - the checkout action: startCheckout, which first runs purgeUnpaidCheckouts (src/lib/billing/checkout.ts); both
---     delete checkouts only through site_delete_checkout and site_purge_checkouts (drizzle/0029_site_checkout_guard.sql),
---     which never delete a paid one
+--   - the checkout action: startCheckout (src/lib/billing/checkout.ts), which first runs purgeUnpaidCheckouts
+--     (src/lib/billing/unpaid-checkouts.ts); both delete checkouts only through site_delete_checkout and
+--     site_purge_checkouts (drizzle/0029_site_checkout_guard.sql), which never delete a paid one
 --   - the intake page and action: intakeLinkState and submitIntake (src/lib/intake/submit.ts)
 --   - the Stripe webhook: handleStripeEvent (src/lib/billing/events.ts), with lockEmail and makeClientFromApplication
 --     (src/lib/applications/convert.ts); an expired session or a failed payment deletes its checkout through
@@ -21,14 +21,14 @@
 --     the intake to its client and seeds the client's first check-in schedule as the owner
 --   - the question page's action: insertQuestion (src/lib/questions/store.ts)
 --   - the pricing section, the checkout page and its action: whether the spots are full, through site_capacity
---     (drizzle/0032_waitlist.sql), which returns that alone; while full, the action saves a waitlist entry
+--     (drizzle/0033_offer_spot.sql), which returns that alone; while full, the action saves a waitlist entry
 --     (joinWaitlist, src/lib/billing/waitlist.ts) unless the email is a current client's (isCountedClient)
 --   - a waitlist entry's pay link (/checkout/offer, its page and Pay action): readOffer and payOffer
 --     (src/lib/billing/offer.ts), through site_offer, site_lock_offer and site_start_offer (drizzle/0033_offer_spot.sql);
 --     the webhook then moves the entry through site_offer_pending, site_offer_paid and site_offer_session_ended
 --   - the daily cron: purgeUnpaidCheckouts (with site_release_stale_offers, drizzle/0033_offer_spot.sql), purgeOldApplications (src/lib/people/purge.ts), purgeOldQuestions
 --     (src/lib/questions/store.ts) through site_purge_questions (drizzle/0031_questions.sql), and purgeWaitlist
---     (src/lib/billing/waitlist.ts) through site_purge_waitlist (drizzle/0032_waitlist.sql)
+--     (src/lib/billing/waitlist.ts) through site_purge_waitlist (drizzle/0033_offer_spot.sql)
 --
 -- How to run it, as the owner role, on each Neon branch (main and trial), after the schema is there (restore or
 -- migrate) and after the role exists:
@@ -41,8 +41,8 @@
 -- site_release_stale_offers, which migrations 0024, 0026, 0029, 0031, 0032 and 0033 make.
 -- The role and its password are made outside git, never here (with scripts/psql-target.sh and `\getenv pw PW`). It
 -- must hold no other role: Neon gives roles made in its console `neon_superuser` (which reads and writes every
--- table), so the check below refuses such a role. A restore with --clean (copy-db-to-neon.sh --force) drops these
--- grants with the tables, so run this again after one.
+-- table), so the check below refuses such a role. A pg_restore --clean drops these grants with
+-- the tables, so run this again after one.
 -- The checkouts triggers in drizzle/0029_site_checkout_guard.sql, 0032_waitlist.sql and 0033_offer_spot.sql apply only to a role named
 -- site_public: renaming
 -- this role, or adding a second site role, needs that trigger changed too, or its guard silently stops applying.
@@ -108,9 +108,8 @@ GRANT USAGE ON SCHEMA public TO site_public;
 -- Prices for the home page, the checkout page and the checkout action (getPricing), only through this function
 -- (drizzle/0026_site_pricing.sql), which runs as the owner and returns the pricing row's value alone. No grant on
 -- site_settings at all: it also holds coach-only keys (the WhatsApp import settings, the inbox status and lock, when
--- the pipeline was last seen). Saving prices is coach-only. The REVOKE repeats the migration's: a restore with
--- --no-privileges (copy-db-to-neon.sh) brings the function back executable by PUBLIC, and rerunning this file must
--- close that.
+-- the pipeline was last seen). Saving prices is coach-only. The REVOKE repeats the migration's: a
+-- pg_restore --no-privileges brings the function back executable by PUBLIC, and rerunning this file must close that.
 REVOKE EXECUTE ON FUNCTION site_pricing() FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION site_pricing() TO site_public;
 
@@ -147,13 +146,13 @@ GRANT EXECUTE ON FUNCTION site_delete_checkout(uuid, text[]) TO site_public;
 REVOKE EXECUTE ON FUNCTION site_purge_checkouts(timestamptz, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION site_purge_checkouts(timestamptz, timestamptz) TO site_public;
 
--- Waitlist entries are deleted only through this function (drizzle/0032_waitlist.sql), which runs as the owner and
+-- Waitlist entries are deleted only through this function (drizzle/0033_offer_spot.sql), which runs as the owner and
 -- deletes only waitlist entries the privacy policy says are due (no intake after 24 hours, or 12 months on the
 -- waitlist), whatever cut-offs it is given. The REVOKE repeats the migration's, as for site_pricing above.
 REVOKE EXECUTE ON FUNCTION site_purge_waitlist(timestamptz, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION site_purge_waitlist(timestamptz, timestamptz) TO site_public;
 -- A second join under the same email drops the earlier unfinished entry (joinWaitlist), only through this function
--- (drizzle/0032_waitlist.sql), which deletes only waitlist entries under that email with no intake and no offer.
+-- (drizzle/0033_offer_spot.sql), which deletes only waitlist entries under that email with no intake and no offer.
 REVOKE EXECUTE ON FUNCTION site_drop_unstarted_waitlist(text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION site_drop_unstarted_waitlist(text) TO site_public;
 
@@ -181,7 +180,7 @@ GRANT EXECUTE ON FUNCTION site_offer_session_ended(uuid, text) TO site_public;
 REVOKE EXECUTE ON FUNCTION site_release_stale_offers(timestamptz, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION site_release_stale_offers(timestamptz, timestamptz) TO site_public;
 
--- Whether the coach's spots are full, only through this function (drizzle/0032_waitlist.sql), which runs as the owner
+-- Whether the coach's spots are full, only through this function (drizzle/0033_offer_spot.sql), which runs as the owner
 -- and returns {"full": true|false} alone: the max (in site_settings, no grant here) and the waitlist's offers stay
 -- unreadable. The REVOKE repeats the migration's, as for site_pricing above.
 REVOKE EXECUTE ON FUNCTION site_capacity() FROM PUBLIC;
@@ -222,7 +221,7 @@ GRANT SELECT (id, checkout_id, client_id) ON intakes TO site_public;
 -- the day the intake asked for, only through this function (drizzle/0024_site_link_intake.sql), which runs as the owner.
 -- It takes the checkout id and a time (the date the first rule takes effect from) and finds the client from the paid
 -- checkout, never re-points a linked intake and never changes a schedule a client already has. No grant on
--- checkin_schedules at all. The REVOKE repeats the migration's: a restore with --no-privileges (copy-db-to-neon.sh)
+-- checkin_schedules at all. The REVOKE repeats the migration's: a pg_restore --no-privileges
 -- brings the function back executable by PUBLIC, and rerunning this file must close that.
 REVOKE EXECUTE ON FUNCTION site_link_intake(uuid, timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION site_link_intake(uuid, timestamptz) TO site_public;
@@ -230,12 +229,13 @@ GRANT EXECUTE ON FUNCTION site_link_intake(uuid, timestamptz) TO site_public;
 -- Audit rows are written, never read, by the public side.
 GRANT INSERT ON audit_log TO site_public;
 
--- Questions from /ask are written, never read back: INSERT of what the visitor typed only (insertQuestion inserts with
--- plain SQL naming these columns, and without RETURNING, which would need SELECT), so not the answered mark. No SELECT,
+-- Questions from /ask are written, never read back: INSERT of what the visitor typed only, the question and, for a free
+-- call, when they are free (call_times, drizzle/0037_call_times.sql); insertQuestion inserts with plain SQL naming these
+-- columns, and without RETURNING, which would need SELECT. So not the answered mark or the arrival time. No SELECT,
 -- UPDATE or DELETE: only the coach reads and answers them. The 12-month purge deletes only through this function
 -- (drizzle/0031_questions.sql), which runs as the owner and deletes only questions over 12 months old, whatever cut-off
 -- it is given. The REVOKE repeats the migration's, as for site_pricing above.
-GRANT INSERT (name, email, body) ON questions TO site_public;
+GRANT INSERT (name, email, body, call_times) ON questions TO site_public;
 REVOKE EXECUTE ON FUNCTION site_purge_questions(timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION site_purge_questions(timestamptz) TO site_public;
 

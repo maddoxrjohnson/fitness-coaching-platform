@@ -1,12 +1,14 @@
 /**
  * The intake form. Version 1: the questions from the coach's "Coaching Inquiry" Google Form, in its order, plus the
- * weekly check-in day (first, so nobody misses it) and lagging muscle groups. Version 2 adds the date of birth. Name and
- * email come from checkout. A changed question set becomes a new version (a new order alone does not); each intake
+ * weekly check-in day (first, so nobody misses it) and lagging muscle groups. Version 2 adds the date of birth. Version 3
+ * asks the same in three steps (STEPS), plus whether they want a video call first and, if so, when they are free. Name
+ * and email come from checkout. A changed question set becomes a new version (a new order alone does not); each intake
  * keeps the version it was answered under, so old answers still read against their questions. A new version is a new
- * list placed in FORMS and INTAKE_FORM_VERSION moved to it; everything that asks the current form reads QUESTIONS.
+ * list placed in FORMS and INTAKE_FORM_VERSION moved to it; everything that asks the current form reads QUESTIONS (and
+ * STEPS for its pages).
  */
 
-export const INTAKE_FORM_VERSION = 2;
+export const INTAKE_FORM_VERSION = 3;
 
 /** Long answers are capped here, short ones at SHORT_MAX. */
 export const LONG_MAX = 2000;
@@ -14,7 +16,17 @@ export const SHORT_MAX = 40;
 
 export type Option = { value: string; label: string };
 
-type Base = { id: string; label: string; hint?: string; required: boolean };
+type Base = {
+  id: string;
+  label: string;
+  hint?: string;
+  required: boolean;
+  /**
+   * Asked only when the question `id` (an earlier one) was answered `value`: otherwise not shown, not checked and not
+   * stored. When asked, `required` applies.
+   */
+  showIf?: { id: string; value: string };
+};
 
 export type Question =
   | (Base & { kind: "long" | "short" })
@@ -29,7 +41,7 @@ export type Question =
   | (Base & { kind: "date" });
 
 /** Monday first, as people read a week; the values are 0 = Sunday ... 6 = Saturday, as in checkin_schedules. */
-export const WEEKDAYS: Option[] = [
+const WEEKDAYS: Option[] = [
   { value: "1", label: "Monday" },
   { value: "2", label: "Tuesday" },
   { value: "3", label: "Wednesday" },
@@ -107,7 +119,46 @@ export const QUESTIONS_V2: readonly Question[] = QUESTIONS_V1.flatMap((q) =>
   q.id === "height" ? [{ id: BIRTH_DATE, kind: "date", label: "Date of birth", required: true } as const, q] : [q],
 );
 
-const FORMS: Record<number, readonly Question[]> = { 1: QUESTIONS_V1, 2: QUESTIONS_V2 };
+/** The id of the video call question; "yes" asks for a call before the plan starts, with the times in CALL_TIMES. */
+export const CALL = "call";
+const CALL_TIMES = "callTimes";
+
+const v2 = (id: string): Question => QUESTIONS_V2.find((q) => q.id === id)!;
+
+/** A page of the form: its title and its questions' ids, in order. The waiver follows the last page's questions. */
+type Step = { title: string; ids: readonly string[] };
+
+const STEPS_V3: readonly Step[] = [
+  { title: "About you", ids: [CHECKIN_DAY, BIRTH_DATE, "height", "weight", "goal", "about"] },
+  { title: "Food and training", ids: ["meals", "protein", "carbs", "fats", "fruits", "liftDays", "restDays", "lagging", "health"] },
+  { title: "Wrapping up", ids: [CALL, CALL_TIMES, "questions"] },
+];
+
+const CALL_QUESTIONS: Record<string, Question> = {
+  [CALL]: {
+    id: CALL,
+    kind: "choice",
+    label: "Would you like a video call with me before your plan starts?",
+    options: [
+      { value: "yes", label: "Yes" },
+      { value: "no", label: "No" },
+    ],
+    required: true,
+  },
+  [CALL_TIMES]: {
+    id: CALL_TIMES,
+    kind: "long",
+    label: "When are you free for a call?",
+    hint: "Days and times that suit you, with your time zone.",
+    required: true,
+    showIf: { id: CALL, value: "yes" },
+  },
+};
+
+/** Version 3: version 2's questions in the order of its three steps, with the video call and when they are free. */
+export const QUESTIONS_V3: readonly Question[] = STEPS_V3.flatMap((s) => s.ids.map((id) => CALL_QUESTIONS[id] ?? v2(id)));
+
+const FORMS: Record<number, readonly Question[]> = { 1: QUESTIONS_V1, 2: QUESTIONS_V2, 3: QUESTIONS_V3 };
 
 /** The questions for a form version, or null for a version this code does not know. */
 export function questionsFor(version: number): readonly Question[] | null {
@@ -116,3 +167,22 @@ export function questionsFor(version: number): readonly Question[] | null {
 
 /** The form asked now, version INTAKE_FORM_VERSION. */
 export const QUESTIONS: readonly Question[] = FORMS[INTAKE_FORM_VERSION];
+
+/** The pages of the form asked now. */
+export const STEPS: readonly Step[] = STEPS_V3;
+
+/** Whether a question is asked, given the answers so far (by question id): always, unless its showIf answer differs. */
+export const isAsked = (q: Question, answers: Record<string, unknown>): boolean => !q.showIf || answers[q.showIf.id] === q.showIf.value;
+
+/** The waiver's fields, on the last step. */
+const WAIVER_FIELDS = ["agree", "signedName"] as const;
+
+/**
+ * The index in STEPS of the page a form field is on: a question's id, one of a date question's menus (datePartNames) or a
+ * waiver field (the last page). -1 for any other name.
+ */
+export function stepOfField(name: string): number {
+  if ((WAIVER_FIELDS as readonly string[]).includes(name)) return STEPS.length - 1;
+  const q = QUESTIONS.find((x) => x.id === name || fieldNames(x).includes(name));
+  return q ? STEPS.findIndex((s) => s.ids.includes(q.id)) : -1;
+}

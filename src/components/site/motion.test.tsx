@@ -28,6 +28,12 @@ import Words from "./Words";
 
 const text = (html: string) => html.replace(/<[^>]+>/g, "");
 
+/** globals.css with its own files (src/app/styles) in place of their imports, in order. */
+const stylesheet = () => {
+  const app = join(process.cwd(), "src/app");
+  return readFileSync(join(app, "globals.css"), "utf8").replace(/@import "\.\/(styles\/[\w-]+\.css)";/g, (_, file: string) => readFileSync(join(app, file), "utf8"));
+};
+
 describe("the head script", () => {
   const run = (reduced: boolean, win: object = {}, svh: number | null = null) => {
     const cls = new Set<string>();
@@ -72,7 +78,7 @@ describe("the head script", () => {
       g.load();
       expect(g.cls.has("ld")).toBe(false);
     }
-    const css = readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+    const css = stylesheet();
     expect(css).toContain("html.ld {\n  scroll-behavior: auto;\n}");
   });
 
@@ -175,7 +181,7 @@ describe("the tape", () => {
   });
 
   it("shows the stop button only with keyboard focus, and lets taps through to the strip", () => {
-    const css = readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+    const css = stylesheet();
     expect(/\n\.tape-btn \{[^}]*\}/.exec(css)?.[0]).toMatch(/opacity: 0;\s+pointer-events: none;/);
     expect(/\n\.tape-btn:focus-visible \{[^}]*\}/.exec(css)?.[0]).toContain("opacity: 1;");
   });
@@ -475,7 +481,7 @@ describe("the frozen small viewport (--sv)", () => {
   });
 
   it("sizes the first screen and the phone hold in --sv, falling back to svh, with no bare svh height", () => {
-    const css = readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+    const css = stylesheet();
     const rule = (sel: string, from = 0) => {
       const at = css.indexOf(`${sel} {`, from);
       expect(at).toBeGreaterThan(-1);
@@ -505,7 +511,7 @@ describe("the frozen small viewport (--sv)", () => {
 describe("the held method", () => {
   it("holds only on large screens with motion, on the same condition as the held CSS", () => {
     expect(HELD_MEDIA).toBe("screen and (prefers-reduced-motion: no-preference) and (min-width: 1000px) and (min-height: 700px)");
-    const css = readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+    const css = stylesheet();
     const at = css.indexOf("@media (min-width: 1000px) and (min-height: 700px) {\n    .m .story {");
     expect(at).toBeGreaterThan(css.lastIndexOf("@media screen and (prefers-reduced-motion: no-preference) {", at));
     expect(css.lastIndexOf("@media screen and (prefers-reduced-motion: no-preference) {", at)).toBeGreaterThan(-1);
@@ -517,7 +523,7 @@ describe("the held method", () => {
 
   it("holds on phones with motion and svh whose frozen height is tall (sv-tall), on the same condition as the CSS", () => {
     expect(PHONE_MEDIA).toBe("screen and (prefers-reduced-motion: no-preference) and (max-width: 999.98px)");
-    const css = readFileSync(join(process.cwd(), "src/app/globals.css"), "utf8");
+    const css = stylesheet();
     const at = css.indexOf("@supports (height: 100svh) {\n    @media (max-width: 999.98px) {\n      .m.sv-tall .story {");
     expect(at).toBeGreaterThan(-1);
     const block = css.slice(at, css.indexOf("\n    }\n  }\n", at));

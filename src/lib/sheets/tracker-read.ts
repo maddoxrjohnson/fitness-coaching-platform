@@ -1,21 +1,20 @@
 import { eq, isNotNull } from "drizzle-orm";
 import { auditLog, clients, trackerDays } from "../../db/schema";
 import type { Db } from "../../db/types";
-import { isUuid } from "../checkins/checkin-view";
+import { isUuid } from "../../db/uuid";
 import type { InboxStatus } from "../checkins/inbox-status";
 import type { GoogleApi } from "./google-api-type";
-import { GoogleTokenExpired, redact } from "./google-api";
+import { errorFields } from "../log/error-fields";
+import { GoogleTokenExpired, errorReason } from "./google-api";
 import { parseTrackerRows, TRACKER_RANGE, type TrackerDay } from "./tracker";
 
 /**
  * `saved` is false when a newer read was already saved: not a failure, the stored rows are simply newer than this read.
  * `notStarted`: the tracker has no dates because the sheet's start date is not set yet (a draft not yet started).
  */
-export type TrackerReadResult = { ok: true; saved: boolean; days: number; ignored: number; message: string } | { ok: false; message: string; notStarted?: true };
+type TrackerReadResult = { ok: true; saved: boolean; days: number; ignored: number; message: string } | { ok: false; message: string; notStarted?: true };
 
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
-
-const reason = (e: unknown) => redact(e instanceof Error ? e.message : "unknown error");
 
 const QUERY = new URLSearchParams({ ranges: TRACKER_RANGE, majorDimension: "ROWS", valueRenderOption: "UNFORMATTED_VALUE", dateTimeRenderOption: "SERIAL_NUMBER" });
 
@@ -25,7 +24,7 @@ export const trackerReadUrl = (fileId: string) => `${SHEETS}/${fileId}/values:ba
 /** The tab's rows from a `trackerReadUrl` response. */
 export const trackerValues = (body: unknown): unknown[][] => (body as { valueRanges?: { values?: unknown[][] }[] }).valueRanges?.[0]?.values ?? [];
 
-export type StoreOutcome = "saved" | "gone" | "moved" | "newer";
+type StoreOutcome = "saved" | "gone" | "moved" | "newer";
 
 /**
  * Replaces the client's stored tracker rows with `days`, inside the caller's transaction: locks the client row, and
@@ -47,9 +46,10 @@ export async function storeTrackerRows(tx: Db, clientId: string, fileId: string,
  * Reads the client sheet's Daily Tracker and replaces the stored copy. One GET; the app never writes to the sheet.
  * `connect` signs in to Google and is called only once the database says there is a sheet to read. A read that fails
  * in any way leaves the stored rows as they were. `now` is the read's start, so a slower read that started first can
- * never overwrite a newer one.
+ * never overwrite a newer one. `audited` records a saved read in the audit log, together with its rows (counts only,
+ * never an entry).
  */
-export async function readTracker(db: Db, connect: () => Promise<GoogleApi>, clientId: string, now: Date): Promise<TrackerReadResult> {
+export async function readTracker(db: Db, connect: () => Promise<GoogleApi>, clientId: string, now: Date, { audited = false } = {}): Promise<TrackerReadResult> {
   if (!isUuid(clientId)) return { ok: false, message: "That client no longer exists." };
   const [row] = await db.select({ sheetFileId: clients.sheetFileId }).from(clients).where(eq(clients.id, clientId)).limit(1);
   if (!row) return { ok: false, message: "That client no longer exists." };
@@ -65,15 +65,24 @@ export async function readTracker(db: Db, connect: () => Promise<GoogleApi>, cli
     ({ days, ignored } = parseTrackerRows(trackerValues(await api("GET", trackerReadUrl(fileId)))));
   } catch (e) {
     if (e instanceof GoogleTokenExpired) throw e;
-    return { ok: false, message: `The tracker could not be read, so the last numbers stay (${reason(e)}).` };
+    // The cron pass only counts a refusal, so its log line is the one place that says why. The status alone (see
+    // apiWithToken): Google's own text can name the file's owner.
+    const status = e instanceof Error ? / -> (\d{3})\b/.exec(e.message)?.[1] : undefined;
+    console.error("tracker not read from Google", { ...errorFields(e), ...(status && { status }) });
+    return { ok: false, message: `The tracker could not be read, so the last numbers stay (${errorReason(e)}).` };
   }
   if (days.length === 0) return { ok: false, notStarted: true, message: "The tracker has no dates: the start date is not set in the sheet. The last numbers stay." };
 
   let outcome: StoreOutcome;
   try {
-    outcome = await db.transaction((tx) => storeTrackerRows(tx, clientId, fileId, days, ignored, now));
-  } catch {
+    outcome = await db.transaction(async (tx) => {
+      const stored = await storeTrackerRows(tx, clientId, fileId, days, ignored, now);
+      if (audited && stored === "saved") await tx.insert(auditLog).values({ action: "tracker.read", entity: "client", entityId: clientId, meta: { days: days.length, ignored } });
+      return stored;
+    });
+  } catch (e) {
     // A failed insert's error quotes the row's values, so its text is left out.
+    console.error("tracker rows not saved", errorFields(e));
     return { ok: false, message: "The tracker was read but could not be saved, so the last numbers stay." };
   }
   if (outcome === "gone") return { ok: false, message: "That client no longer exists." };
@@ -82,12 +91,9 @@ export async function readTracker(db: Db, connect: () => Promise<GoogleApi>, cli
   return { ok: true, saved: true, days: days.length, ignored, message: "Tracker read." };
 }
 
-/** The coach's Refresh button: a read, audited when it saves (counts only, never an entry). */
-export async function refreshTracker(db: Db, connect: () => Promise<GoogleApi>, clientId: string, now: Date): Promise<TrackerReadResult> {
-  const result = await readTracker(db, connect, clientId, now);
-  if (result.ok && result.saved) await db.insert(auditLog).values({ action: "tracker.read", entity: "client", entityId: clientId, meta: { days: result.days, ignored: result.ignored } });
-  return result;
-}
+/** The coach's Refresh button: a read, audited when it saves. */
+export const refreshTracker = (db: Db, connect: () => Promise<GoogleApi>, clientId: string, now: Date): Promise<TrackerReadResult> =>
+  readTracker(db, connect, clientId, now, { audited: true });
 
 /** Whether the runner reads trackers after an inbox pass: not when no pass ran (another one is running), the sign-in has expired, or it is stopping. */
 export const shouldReadTrackers = (status: InboxStatus | null, stopping: boolean): boolean => status !== null && status.state !== "signin_expired" && !stopping;
@@ -116,6 +122,7 @@ export async function readAllTrackers(db: Db, connect: () => Promise<GoogleApi>,
       else pass.refused++;
     } catch (e) {
       if (e instanceof GoogleTokenExpired) pass.signInExpired = true;
+      else console.error("tracker read failed", errorFields(e));
       pass.failed++;
     }
   }

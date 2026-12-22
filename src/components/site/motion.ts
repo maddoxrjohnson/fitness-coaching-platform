@@ -16,14 +16,14 @@ export const SV_TALL = 600;
 
 /**
  * The head script: `m` on `<html>` unless reduced motion is asked for, taken off again if no motion code starts. Also
- * `ld` until the page's load event, which turns smooth scrolling off (`globals.css`): a fresh `/#pricing` then jumps
+ * `ld` until the page's load event, which turns smooth scrolling off (`base.css`): a fresh `/#pricing` then jumps
  * straight to its target, and the browser keeps it there while fonts and images land. A smooth landing aims once, so
  * on a slow phone the fonts arriving mid-scroll left the section ~50 px under the header.
  *
  * Where svh is supported it also measures 100svh before first paint (a probe on `<html>`; there is no body yet): `--sv`
  * is one svh of it in px, and `sv-tall` marks a height of at least `SV_TALL`, which decides whether the method holds on
- * phones (globals.css, HeldStory.tsx). The height and the width it was measured at go in `window.SV777`, where freezeSv
- * starts from. Any failure there leaves the CSS on its svh fallback.
+ * phones (home-motion.css, HeldStory.tsx). The height and the width it was measured at go in `window.SV777`, where
+ * freezeSv starts from. Any failure there leaves the CSS on its svh fallback.
  */
 export const MOTION_GATE = `(function(){var d=document.documentElement;d.classList.add("ld");addEventListener("load",function(){d.classList.remove("ld")});if(!matchMedia("(prefers-reduced-motion: reduce)").matches){d.classList.add("m");setTimeout(function(){if(!window.M777)d.classList.remove("m")},3000)}try{if(CSS.supports("height: 100svh")){var p=document.createElement("div"),h;p.style.cssText="${SV_PROBE}";d.appendChild(p);h=p.getBoundingClientRect().height;p.remove();if(h>0){window.SV777={width:d.clientWidth,height:h};d.style.setProperty("--sv",h/100+"px");if(h>=${SV_TALL})d.classList.add("sv-tall")}}}catch(e){}})()`;
 
@@ -43,8 +43,8 @@ export function svAdopt(last: { width: number; height: number } | null, width: n
 
 /**
  * Freezes `--sv` on `<html>` at one `svh` in px, so the heights sized from it (the first screen and the phone hold in
- * globals.css) keep still while the page scrolls. `svh` alone is not enough: an in-app browser such as Instagram's
- * resizes the whole page as its bars hide, `svh` changes with it, and with no scroll anchoring on iOS everything below
+ * home.css and home-motion.css) keep still while the page scrolls. `svh` alone is not enough: an in-app browser such as
+ * Instagram's resizes the whole page as its bars hide, `svh` changes with it, and with no scroll anchoring on iOS everything below
  * moves by several times the change, a snap back mid-flick. Starts from the value last set (`SV777`: the head script's,
  * MOTION_GATE, or this one's own), so a taller frame by the time this runs (bars hidden before the page's code loaded)
  * is taken only if svAdopt says so, and after a visit to another page its width tells whether the screen turned
@@ -132,13 +132,13 @@ export type Quad = readonly [number, number, number, number];
 
 /**
  * Where the method holds, with `html.m`: large screens with motion, checked live. The same condition as the held CSS
- * in globals.css; smaller or shorter screens stack the chapters.
+ * in home-motion.css; smaller or shorter screens stack the chapters.
  */
 export const HELD_MEDIA = "screen and (prefers-reduced-motion: no-preference) and (min-width: 1000px) and (min-height: 700px)";
 
 /**
  * Where the method holds on phones, with `html.m`, `svh` support and `html.sv-tall` (brand guide, "Held on phones").
- * The same condition as the phone hold's CSS in globals.css. The height is the frozen one (`sv-tall`, at least
+ * The same condition as the phone hold's CSS in home-motion.css. The height is the frozen one (`sv-tall`, at least
  * `SV_TALL`; see freezeSv), not the live viewport's, which an in-app browser's bars move across 600 px on a short phone;
  * phones shorter than that, and landscape phones, stack the chapters.
  */

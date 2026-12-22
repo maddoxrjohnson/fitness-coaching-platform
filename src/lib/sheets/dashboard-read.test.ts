@@ -2,11 +2,10 @@ import { describe, expect, it } from "vitest";
 import { diffPlans } from "../plan/diff";
 import { DIETS, MAX_KEY_DATES, type Plan, emptyPlan } from "../plan/types";
 import { validatePlan } from "../plan/validate";
+import { cellIndex } from "./a1";
 import { type ClientContact, DASHBOARD_CELL_ADDRESSES, FREE_MEAL_CELL, keyDateCell, keyEventCell, planToDashboardCells } from "./dashboard-cells";
 import {
   DASHBOARD_READ_RANGE,
-  type DashboardReadCell,
-  type DashboardTabRead,
   dashboardCellDiffs,
   dashboardFromSheet,
   dashboardLayoutProblems,
@@ -16,24 +15,24 @@ import {
   dobFromText,
 } from "./dashboard-read";
 import { dateSerial } from "./setup-cells";
-import { cellIndex } from "./sheet-write";
+import type { SheetReadCell, SheetTabRead } from "./sheet-read";
 
 // All data here is made up.
 
 const TODAY = "2026-11-13";
 const CONTACT: ClientContact = { name: "Test Client", email: "test@example.com", phone: "555-0100" };
 
-const text = (value: string): DashboardReadCell => ({ userEnteredValue: { stringValue: value }, effectiveValue: { stringValue: value } });
+const text = (value: string): SheetReadCell => ({ userEnteredValue: { stringValue: value }, effectiveValue: { stringValue: value } });
 /** A number in an unformatted (General) cell. */
-const plain = (value: number): DashboardReadCell => ({ userEnteredValue: { numberValue: value }, effectiveValue: { numberValue: value }, formattedValue: String(value) });
+const plain = (value: number): SheetReadCell => ({ userEnteredValue: { numberValue: value }, effectiveValue: { numberValue: value }, formattedValue: String(value) });
 /** A number as the template's weight box holds it: formatted `0.0`. */
-const weight = (value: number, shown = value.toFixed(1)): DashboardReadCell => ({ ...plain(value), formattedValue: shown, effectiveFormat: { numberFormat: { type: "NUMBER", pattern: "0.0" } } });
+const weight = (value: number, shown = value.toFixed(1)): SheetReadCell => ({ ...plain(value), formattedValue: shown, effectiveFormat: { numberFormat: { type: "NUMBER", pattern: "0.0" } } });
 /** A date serial in a date-formatted cell. */
-const date = (iso: string): DashboardReadCell => ({ ...plain(dateSerial(iso)), formattedValue: iso, effectiveFormat: { numberFormat: { type: "DATE", pattern: "ddd m/d/yyyy" } } });
-const formula = (source: string, shown: string): DashboardReadCell => ({ userEnteredValue: { formulaValue: source }, effectiveValue: { stringValue: shown } });
+const date = (iso: string): SheetReadCell => ({ ...plain(dateSerial(iso)), formattedValue: iso, effectiveFormat: { numberFormat: { type: "DATE", pattern: "ddd m/d/yyyy" } } });
+const formula = (source: string, shown: string): SheetReadCell => ({ userEnteredValue: { formulaValue: source }, effectiveValue: { stringValue: shown } });
 
 /** The template's labels, and the managed formulas in the read range the reader must ignore. */
-function templateCells(): Record<string, DashboardReadCell> {
+function templateCells(): Record<string, SheetReadCell> {
   return {
     A5: text("Name"),
     A6: text("Email"),
@@ -58,8 +57,8 @@ function templateCells(): Record<string, DashboardReadCell> {
 }
 
 /** The Dashboard as the reader takes it: the template's cells plus `over` (A1 address to cell). */
-function fakeTab(over: Record<string, DashboardReadCell> = {}): DashboardTabRead {
-  const rows: DashboardReadCell[][] = [];
+function fakeTab(over: Record<string, SheetReadCell> = {}): SheetTabRead {
+  const rows: SheetReadCell[][] = [];
   for (const [a1, cell] of Object.entries({ ...templateCells(), ...over })) {
     const { row, column } = cellIndex(a1);
     (rows[row] ??= [])[column] = cell;
@@ -89,11 +88,11 @@ function details(): Plan {
 const DATE_CELLS = new Set(["B16", ...Array.from({ length: MAX_KEY_DATES }, (_, i) => keyDateCell(i + 1))]);
 
 /** The tab holding exactly what the app would write for `plan` and `contact`. */
-const tabOf = (plan: Plan, over: Record<string, DashboardReadCell> = {}, contact = CONTACT) => {
+const tabOf = (plan: Plan, over: Record<string, SheetReadCell> = {}, contact = CONTACT) => {
   const app = planToDashboardCells(plan, contact).Dashboard ?? {};
   const cells = Object.entries(app)
     .filter(([, v]) => v !== "")
-    .map(([a1, v]): [string, DashboardReadCell] => {
+    .map(([a1, v]): [string, SheetReadCell] => {
       if (typeof v !== "number") return [a1, text(String(v))];
       if (DATE_CELLS.has(a1)) return [a1, { ...date("2000-01-01"), userEnteredValue: { numberValue: v }, effectiveValue: { numberValue: v } }];
       return [a1, a1 === "B11" ? weight(v) : plain(v)];
@@ -414,7 +413,7 @@ describe("dashboardFromSheet", () => {
 
 describe("dashboardCellDiffs", () => {
   /** The plan as the script builds it: the read details through validatePlan. */
-  const validated = (tab: DashboardTabRead) => {
+  const validated = (tab: SheetTabRead) => {
     const read = dashboardFromSheet(tab, TODAY);
     const checked = validatePlan({ ...emptyPlan(), dashboard: read.dashboard }, { today: TODAY });
     if (!checked.ok) throw new Error(JSON.stringify(checked.errors));

@@ -52,14 +52,14 @@ describe("validateQuestion", () => {
   it("trims and tidies the fields and lowercases the email", () => {
     expect(validateQuestion({ name: "  Riley   Test ", email: " Riley@Example.com ", body: " Line one\r\nLine two " })).toEqual({
       ok: true,
-      value: { name: "Riley Test", email: "riley@example.com", body: "Line one\nLine two" },
+      value: { name: "Riley Test", email: "riley@example.com", body: "Line one\nLine two", callTimes: null },
     });
   });
 
   it("drops control characters, which the database refuses, and keeps line breaks", () => {
     expect(validateQuestion({ name: "Riley\u0000 Test", email: "riley@example.com", body: "One\u0000\r\nTwo\u001b" })).toEqual({
       ok: true,
-      value: { name: "Riley Test", email: "riley@example.com", body: "One\nTwo" },
+      value: { name: "Riley Test", email: "riley@example.com", body: "One\nTwo", callTimes: null },
     });
   });
 
@@ -76,13 +76,42 @@ describe("validateQuestion", () => {
     // 2000 emoji are 4000 UTF-16 units but 2000 characters: allowed, and the table's check agrees.
     expect(validateQuestion({ ...ok, body: "\u{1F4AA}".repeat(QUESTION_MAX) })).toMatchObject({ ok: true });
   });
+
+  it("asks when the asker is free only when the call box is ticked, and drops the times when it is not", () => {
+    const ok = { name: "Riley", email: "riley@example.com", body: "Hi" };
+    expect(validateQuestion({ ...ok, call: "1" })).toEqual({ ok: false, errors: { callTimes: "Say when you are free." } });
+    expect(validateQuestion({ ...ok, call: "1", callTimes: "   " })).toEqual({ ok: false, errors: { callTimes: "Say when you are free." } });
+    expect(validateQuestion({ ...ok, call: "1", callTimes: " Weekday evenings\r\nEST " })).toEqual({ ok: true, value: { ...ok, callTimes: "Weekday evenings\nEST" } });
+    expect(validateQuestion({ ...ok, callTimes: "Weekday evenings" })).toEqual({ ok: true, value: { ...ok, callTimes: null } });
+    expect(validateQuestion({ ...ok, call: "on", callTimes: "Weekday evenings" })).toEqual({ ok: true, value: { ...ok, callTimes: null } });
+    expect(validateQuestion({ ...ok, call: "1", callTimes: "a".repeat(QUESTION_MAX + 1) })).toEqual({ ok: false, errors: { callTimes: expect.stringMatching(/2000/) } });
+    expect(validateQuestion({ ...ok, call: "1", callTimes: "\u{1F4AA}".repeat(QUESTION_MAX) })).toMatchObject({ ok: true });
+  });
+
+  it("asks for the goal, in its own words, when the call box is ticked", () => {
+    const who = { name: "Riley", email: "riley@example.com", callTimes: "Mornings" };
+    expect(validateQuestion({ ...who, call: "1" })).toEqual({ ok: false, errors: { body: "Tell me your goal." } });
+    expect(validateQuestion({ ...who, call: "1", body: "a".repeat(QUESTION_MAX + 1) })).toEqual({ ok: false, errors: { body: "Keep this under 2000 characters." } });
+    expect(validateQuestion({ ...who, body: "a".repeat(QUESTION_MAX + 1) })).toEqual({ ok: false, errors: { body: "Keep your question under 2000 characters." } });
+  });
 });
 
 describe("questions", () => {
   it("saves a question as new, and the table refuses one over 2000 characters", async () => {
-    await insertQuestion(db, { name: "Riley Test", email: "riley@example.com", body: "\u{1F4AA}".repeat(QUESTION_MAX) });
+    await insertQuestion(db, { name: "Riley Test", email: "riley@example.com", body: "\u{1F4AA}".repeat(QUESTION_MAX), callTimes: null });
     expect(await countNewQuestions(db)).toBe(1);
-    await expect(insertQuestion(db, { name: "Riley Test", email: "riley@example.com", body: "a".repeat(QUESTION_MAX + 1) })).rejects.toThrow();
+    await expect(insertQuestion(db, { name: "Riley Test", email: "riley@example.com", body: "a".repeat(QUESTION_MAX + 1), callTimes: null })).rejects.toThrow();
+  });
+
+  it("saves and lists the times of a call asked for, and the table refuses times over 2000 characters", async () => {
+    await insertQuestion(db, { name: "Riley Test", email: "riley@example.com", body: "Hi", callTimes: "\u{1F4AA}".repeat(QUESTION_MAX) });
+    await insertQuestion(db, { name: "Sam Test", email: "sam@example.com", body: "Hi", callTimes: null });
+    const { fresh } = await listQuestions(db);
+    expect(fresh.rows.map((q) => [q.name, q.callTimes]).sort()).toEqual([
+      ["Riley Test", "\u{1F4AA}".repeat(QUESTION_MAX)],
+      ["Sam Test", null],
+    ]);
+    await expect(insertQuestion(db, { name: "Riley Test", email: "riley@example.com", body: "Hi", callTimes: "a".repeat(QUESTION_MAX + 1) })).rejects.toThrow();
   });
 
   it("lists new ones oldest first, then answered ones, the latest answered first", async () => {

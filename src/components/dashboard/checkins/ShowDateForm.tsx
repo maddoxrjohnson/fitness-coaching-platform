@@ -1,13 +1,15 @@
 "use client";
 
-import { useActionState, useState } from "react";
-import { type SettingsFormState, saveShowDateAction } from "@/app/app/checkin-actions";
+import { useActionState } from "react";
+import { saveShowDateAction } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
+import { useSavedValue } from "../use-saved-value";
 import { FieldError, FormMessage, fieldProps, submitWithoutReset } from "./form-bits";
 
 export default function ShowDateForm({ clientId, current }: { clientId: string; current: string | null }) {
   const [state, formAction, pending] = useActionState(saveShowDateAction, { status: "idle" } as SettingsFormState);
   // Controlled and submitted without a form reset (see submitWithoutReset), so the picked date stays.
-  const [date, setDate] = useState(current ?? "");
+  const [date, setDate] = useSavedValue(current ?? "", pending);
 
   return (
     <form onSubmit={submitWithoutReset(formAction)} className="flex flex-col gap-3">

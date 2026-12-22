@@ -1,10 +1,10 @@
 /**
- * The Drive "Check-in inbox" poller. One `pollInbox` call
- * is one pass: sign in, check both folders are private, import each export zip in the inbox (oldest first), move each
- * one that imported to "Done", and put Done zips older than 7 days in Drive's trash. A zip that did not import stays
- * in the inbox and is tried again later, less often each time (15 minutes doubling to 6 hours), or at once with
- * `retryNow`. The outcome of every pass is saved as the inbox status, which the dashboard shows ("Google sign-in
- * expired" included). Nothing here reads or changes a client's chat beyond the zips in these two folders.
+ * The Drive "Check-in inbox" poller. One `pollInbox` call is one pass: sign in, check both folders are private, import
+ * each export zip in the inbox (oldest first), move each one that imported to "Done", and put Done zips older than 7
+ * days in Drive's trash. A zip that did not import stays in the inbox and is tried again later, less often each time
+ * (15 minutes doubling to 6 hours), or at once with `retryNow`. The outcome of every pass is saved as the inbox status,
+ * which the dashboard shows ("Google sign-in expired" included). Nothing here reads or changes a client's chat beyond
+ * the zips in these two folders.
  *
  * A pass killed at the function's limit saves nothing, so each import is recorded as cut off before it starts and the
  * record removed once it ends. A zip cut off before goes after the others; one cut off MAX_CUT_OFFS times is not tried
@@ -12,16 +12,16 @@
  * alerts for ever.
  */
 import { createHash, randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, sql } from "drizzle-orm";
+import { and, eq } from "drizzle-orm";
 import { checkinImports, siteSettings } from "../../db/schema";
 import type { Db } from "../../db/types";
 import type { PhotoStore } from "../photos/store";
-import { type GoogleSource, GoogleTokenExpired, googleFiles, redact } from "../sheets/google-api";
+import { type GoogleSource, GoogleTokenExpired, googleFiles, printableError } from "../sheets/google-api";
 import type { DriveClient, DriveFile, DrivePermission } from "./drive-client";
 import { importExport } from "./import";
+import { CUT_OFF, GIVEN_UP, MAX_CUT_OFFS, cutOffZips, failuresInARow, reasonOf, retryWaitMs } from "./inbox-attempts";
+import { LEASE_MS, releaseLease, takeLease } from "./inbox-lease";
 import { type InboxState, type InboxStatus, STATUS_KEY, getInboxStatus } from "./inbox-status";
-
-export { getInboxStatus, type InboxState, type InboxStatus } from "./inbox-status";
 
 export type InboxFolders = { inbox: string; done: string };
 
@@ -64,16 +64,6 @@ export type PollDeps = {
   timeLeftMs?: () => number;
 };
 
-const LOCK_KEY = "checkin_inbox_lock";
-/** The local runner's lease: long, as a pass there has no time limit. */
-export const LEASE_MS = 30 * 60_000;
-/**
- * The server's lease: just over the longest function (800 s), so every renewal covers the rest of the pass and no
- * second pass can start under it. Renewed between zips and before the tracker reads, so a pass killed at its limit
- * after a late renewal leaves the lease up to about 13 minutes past its end: the next 15-minute run may answer busy
- * (one run skipped, nothing lost), and "Check inbox now" says "already running" until it expires.
- */
-export const SERVER_LEASE_MS = 14 * 60_000;
 /**
  * The time a zip needs on the server before it is started: download, unzip, photo processing and saving. Assumed
  * conservatively at 1 MB a second (Drive in the same region downloads far faster; sharp is the slow part, a second or
@@ -83,21 +73,12 @@ export const SERVER_LEASE_MS = 14 * 60_000;
 const ZIP_FIXED_MS = 30_000;
 const ZIP_MS_PER_MB = 1_000;
 export const zipTimeNeededMs = (bytes: number): number => ZIP_FIXED_MS + Math.ceil(bytes / (1024 * 1024)) * ZIP_MS_PER_MB;
-export const MAX_ZIP_BYTES = 1024 * 1024 * 1024;
+const MAX_ZIP_BYTES = 1024 * 1024 * 1024;
 /** What the server downloads into a function's memory; today's largest export is about 32 MB. */
 export const SERVER_MAX_ZIP_BYTES = 200 * 1024 * 1024;
-export const DONE_KEEP_MS = 7 * 86_400_000;
-const FIRST_RETRY_MS = 15 * 60_000;
-const MAX_RETRY_MS = 6 * 3_600_000;
+const DONE_KEEP_MS = 7 * 86_400_000;
 /** Set on a zip when it is moved to Done; only zips with it are ever purged. */
 export const DONE_STAMP = "coachPlatformDoneAt";
-/** Import attempts in a row cut off before they finished (the pass was killed) after which a zip is left alone. */
-export const MAX_CUT_OFFS = 3;
-/** The error of an attempt's record while it runs; left behind only when the pass is killed mid-import. */
-export const CUT_OFF = "The import of this export was cut off before it finished.";
-const GIVEN_UP = `This export stopped the import ${MAX_CUT_OFFS} times before it finished, so it is no longer tried. Take it out of the inbox, or export the chat again.`;
-const INBOX_FILE = "checkin-inbox-folder-id";
-const DONE_FILE = "checkin-done-folder-id";
 
 const ZIP_TYPES = new Set(["application/zip", "application/x-zip-compressed", "application/x-zip"]);
 const isZip = (f: DriveFile) => ZIP_TYPES.has(f.mimeType) || (/\.zip$/i.test(f.name) && !f.mimeType.startsWith("application/vnd.google-apps."));
@@ -112,13 +93,8 @@ export async function loadInboxFolders(src: GoogleSource = {}): Promise<InboxFol
   return inbox && done && inbox !== done ? { inbox, done } : null;
 }
 
-export const inboxFolderFiles = { inbox: INBOX_FILE, done: DONE_FILE };
-
-/** The retry wait after `failures` imports in a row did not succeed (0 = no wait). */
-export function retryWaitMs(failures: number): number {
-  if (failures <= 0) return 0;
-  return Math.min(FIRST_RETRY_MS * 2 ** (failures - 1), MAX_RETRY_MS);
-}
+/** The files in the Google config directory that set-up saves the ids in, and `googleFiles` reads them from. */
+export const inboxFolderFiles = { inbox: "checkin-inbox-folder-id", done: "checkin-done-folder-id" };
 
 /** Who besides the owner can open the folder; empty when it is private. */
 function extraAccess(perms: readonly DrivePermission[], allowed: readonly string[]): DrivePermission[] {
@@ -126,104 +102,14 @@ function extraAccess(perms: readonly DrivePermission[], allowed: readonly string
   return perms.filter((p) => p.role !== "owner" && !(p.type === "user" && p.emailAddress && ok.has(p.emailAddress.toLowerCase())));
 }
 
-const message = (e: unknown) => redact(e instanceof Error ? e.message : String(e)).slice(0, 300);
+/** An error's text for the saved status, which the dashboard shows: no ids, and nothing of a failed query's values. */
+const message = (e: unknown) => printableError(e).slice(0, 300);
 
 async function saveStatus(db: Db, status: InboxStatus): Promise<void> {
   await db
     .insert(siteSettings)
     .values({ key: STATUS_KEY, value: status })
     .onConflictDoUpdate({ target: siteSettings.key, set: { value: status, updatedAt: new Date() } });
-}
-
-/** Takes (or renews) the one-pass-at-a-time lease; false when another pass holds an unexpired one. */
-export async function takeLease(db: Db, holder: string, now: Date, leaseMs: number = LEASE_MS): Promise<boolean> {
-  const value = { holder, until: new Date(now.getTime() + leaseMs).toISOString() };
-  const rows = await db
-    .insert(siteSettings)
-    .values({ key: LOCK_KEY, value })
-    .onConflictDoUpdate({
-      target: siteSettings.key,
-      set: { value, updatedAt: new Date() },
-      setWhere: sql`coalesce((${siteSettings.value}->>'until')::timestamptz, '-infinity'::timestamptz) < ${now.toISOString()}::timestamptz or ${siteSettings.value}->>'holder' = ${holder}`,
-    })
-    .returning({ key: siteSettings.key });
-  return rows.length === 1;
-}
-
-export async function releaseLease(db: Db, holder: string): Promise<void> {
-  // A failed release (database gone) must not hide the pass's own error; the lease then just expires.
-  await db.delete(siteSettings).where(and(eq(siteSettings.key, LOCK_KEY), sql`${siteSettings.value}->>'holder' = ${holder}`)).catch(() => undefined);
-}
-
-/** Starts of the import's failure texts that carry no names (src/lib/checkins/import.ts, zip.ts, export-parse.ts). */
-const SAFE_REASONS = [
-  "Set the phone time zone",
-  "Nothing in this export matches",
-  "The chat text file is too large",
-  "The zip has no chat text file",
-  "The zip has several text files",
-  "Bad date or time",
-  "Not a WhatsApp chat export",
-  "A stored photo failed its check",
-  "Writing photos to the photo store failed",
-  "Saving the import failed",
-  CUT_OFF,
-  GIVEN_UP,
-  "The export has more than ",
-  "That client no longer exists",
-  "The export is larger than 1 GB",
-  // The rest of this one is a number of megabytes only (tooBigReason).
-  "This export is over ",
-  "Not a zip file",
-  "ZIP64 archives are not supported",
-  "Split zip archives are not supported",
-  "The zip file is truncated or damaged",
-];
-
-/** Why an import did not succeed, fit for the status: anything after ": " (a zip entry name can carry a name) is cut. */
-function reasonOf(status: string, error: string | null): string {
-  if (status === "needs_client") return "No client's WhatsApp name matches a sender in the export; set it on the client.";
-  // Only the importer's own fixed texts are shown; zip errors can end with an entry name, which can carry a name.
-  const text = error ?? "";
-  if (!SAFE_REASONS.some((prefix) => text.startsWith(prefix))) return "The export could not be read; it may be damaged or not a WhatsApp chat export.";
-  return redact(text.split(": ")[0]).slice(0, 200);
-}
-
-/**
- * How many imports of this file in a row, newest first, did not succeed, how many of those were cut off, when the last
- * one started, and why.
- */
-async function failuresInARow(db: Db, file: DriveFile): Promise<{ count: number; cutOffs: number; lastAt: Date | null; reason: string | null }> {
-  const rows = await db
-    .select({ status: checkinImports.status, zipSha256: checkinImports.zipSha256, startedAt: checkinImports.startedAt, error: checkinImports.error })
-    .from(checkinImports)
-    .where(eq(checkinImports.source, file.id))
-    .orderBy(desc(checkinImports.startedAt))
-    .limit(12);
-  let count = 0;
-  let cutOffs = 0;
-  for (const r of rows) {
-    // A changed file (new content under the same id) starts over.
-    if (r.status === "imported" || (file.sha256 !== null && r.zipSha256 !== file.sha256)) break;
-    count++;
-    if (r.error === CUT_OFF) cutOffs++;
-  }
-  return count > 0
-    ? { count, cutOffs, lastAt: rows[0].startedAt, reason: reasonOf(rows[0].status, rows[0].error) }
-    : { count, cutOffs, lastAt: null, reason: null };
-}
-
-/** Of these zips, the ones whose last import was cut off (same content), to be tried after the others. */
-async function cutOffZips(db: Db, zips: readonly DriveFile[]): Promise<Set<string>> {
-  if (zips.length === 0) return new Set();
-  const last = await db
-    .selectDistinctOn([checkinImports.source], { source: checkinImports.source, zipSha256: checkinImports.zipSha256, error: checkinImports.error })
-    .from(checkinImports)
-    .where(inArray(checkinImports.source, zips.map((z) => z.id)))
-    .orderBy(checkinImports.source, desc(checkinImports.startedAt));
-  const sha = new Map(zips.map((z) => [z.id, z.sha256]));
-  // A zip Drive gives no sha256 for is taken as unchanged, as in failuresInARow.
-  return new Set(last.filter((r) => r.error === CUT_OFF && (sha.get(r.source) ?? r.zipSha256) === r.zipSha256).map((r) => r.source));
 }
 
 /** Why a zip over `maxBytes` was not downloaded: the local 1 GB text, or the server's smaller limit. */

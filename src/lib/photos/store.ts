@@ -159,7 +159,7 @@ async function makeView(full: Buffer) {
 }
 
 /** A stored photo ready to write: the full file and viewer copy, and what `put` returns apart from `alreadyStored`. */
-export type PreparedPhoto = { full: Buffer; view: Buffer; photo: Omit<StoredPhoto, "alreadyStored"> };
+type PreparedPhoto = { full: Buffer; view: Buffer; photo: Omit<StoredPhoto, "alreadyStored"> };
 
 /** The part of `put` both stores share: checks the input, strips the metadata and makes the viewer copy. */
 export async function preparePhoto(input: Uint8Array): Promise<PreparedPhoto> {
@@ -168,7 +168,6 @@ export async function preparePhoto(input: Uint8Array): Promise<PreparedPhoto> {
   const source = Buffer.from(input.buffer, input.byteOffset, input.byteLength);
   const sha256 = sha(source);
   const prepared = await prepareFull(source);
-  photoFileNames(sha256, prepared.ext);
   const view = await makeView(prepared.bytes);
   return {
     full: prepared.bytes,
@@ -193,6 +192,27 @@ export function photoFileNames(sha256: string, ext: PhotoExt) {
   if (!SHA256.test(sha256)) throw new PhotoError("bad photo id");
   if (ext !== "jpg" && ext !== "png") throw new PhotoError("bad photo type");
   return { sub: sha256.slice(0, 2), full: `${sha256}.${ext}`, view: `${sha256}.view.jpg` };
+}
+
+/**
+ * The part of `verify` both stores share. `read` gives the current bytes of one of the photo's two files, or null when it
+ * is missing; it is only called for an id `photoFileNames` accepts.
+ */
+export async function verifyPhoto(ref: PhotoRef, read: (size: "full" | "view") => Promise<Buffer | null>): Promise<VerifyResult> {
+  try {
+    photoFileNames(ref.sha256, ref.ext);
+  } catch (e) {
+    return { ok: false, problem: (e as Error).message };
+  }
+  for (const [size, want, label] of [
+    ["full", ref.fileSha256, "full photo"],
+    ["view", ref.viewSha256, "viewer copy"],
+  ] as const) {
+    const bytes = await read(size);
+    if (!bytes) return { ok: false, problem: `${label} is missing` };
+    if (sha(bytes) !== want) return { ok: false, problem: `${label} does not match its recorded hash` };
+  }
+  return { ok: true };
 }
 
 const FILE_NAME = /^([0-9a-f]{64})\.(jpg|png|view\.jpg)$/;

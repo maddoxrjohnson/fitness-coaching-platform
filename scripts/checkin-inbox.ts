@@ -12,16 +12,13 @@
  * only, never file names. Quitting mid-import (the second Ctrl+C) counts as a cut-off for that zip (MAX_CUT_OFFS).
  */
 import { randomUUID } from "node:crypto";
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
-import { postgresUrl } from "../src/db/url";
-import * as schema from "../src/db/schema";
-import type { Db } from "../src/db/types";
 import { driveWithToken } from "../src/lib/checkins/drive-client";
-import { type InboxStatus, loadInboxFolders, pollInbox } from "../src/lib/checkins/drive-inbox";
+import { loadInboxFolders, pollInbox } from "../src/lib/checkins/drive-inbox";
+import type { InboxStatus } from "../src/lib/checkins/inbox-status";
 import { openDiskPhotoStore } from "../src/lib/photos/disk-store";
 import { accessToken, googleConfigDir, loadGoogleApi, printableError, serviceAccountEmails } from "../src/lib/sheets/google-api";
 import { readAllTrackers, shouldReadTrackers } from "../src/lib/sheets/tracker-read";
+import { run, withDb } from "./cli";
 
 function args() {
   const argv = process.argv.slice(2);
@@ -51,8 +48,6 @@ async function main() {
   }
   const dir = googleConfigDir();
   const photoStore = await openDiskPhotoStore();
-  const sql = postgres(postgresUrl(url), { max: 2 });
-  const db = drizzle(sql, { schema }) as unknown as Db;
 
   let stopping = false;
   let wake: (() => void) | null = null;
@@ -66,7 +61,7 @@ async function main() {
   process.on("SIGINT", stop);
   process.on("SIGTERM", stop);
 
-  try {
+  await withDb(url, async (db) => {
     let retryPending = retryNow;
     const holder = randomUUID();
     while (!stopping) {
@@ -113,12 +108,7 @@ async function main() {
       });
       wake = null;
     }
-  } finally {
-    await sql.end();
-  }
+  }, 2);
 }
 
-main().catch((e) => {
-  console.error(printableError(e));
-  process.exit(1);
-});
+run(main);

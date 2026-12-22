@@ -1,3 +1,5 @@
+import { DEFAULT_DAY_NAMES, DIETS, type DietKey, MAX_MEALS, emptyPlan } from "./types";
+
 const BLOCKED = new Set(["__proto__", "constructor", "prototype"]);
 const NON_PLAN_FIELDS = new Set(["clientId", "reason"]);
 
@@ -22,9 +24,10 @@ export function formToObject(entries: Iterable<[string, FormDataEntryValue]>): R
   return root;
 }
 
-type Values = Record<string, unknown>;
+/** The plan as the editor holds it: nested by path, every value a string. */
+export type Values = Record<string, unknown>;
 
-/** The plan as the editor holds it: every value a string. An unset optional number (water) is null in the plan and an empty field in the form. */
+/** A plan as the editor's values. An unset optional number (water) is null in the plan and an empty field in the form. */
 export const toStrings = (v: unknown): unknown =>
   v !== null && typeof v === "object"
     ? Object.fromEntries(Object.entries(v as Values).map(([k, x]) => [k, toStrings(x)]))
@@ -48,9 +51,43 @@ export function getAt(values: Values, path: string): string {
   return typeof n === "string" ? n : "";
 }
 
-/** Compares as saving would: 180.0 equals 180 and surrounding spaces do not count. */
-export function sameValue(a: string, b: string): boolean {
-  const x = a.trim();
-  const y = b.trim();
-  return x === y || (x !== "" && y !== "" && Number(x) === Number(y));
+/** The values with every pair set, at paths they already have. */
+export function setAt(values: Values, ...pairs: [string, string][]): Values {
+  const next = structuredClone(values);
+  for (const [path, value] of pairs) {
+    const parts = path.split(".");
+    let n = next;
+    for (let i = 0; i < parts.length - 1; i++) n = n[parts[i]] as Values;
+    n[parts[parts.length - 1]] = value;
+  }
+  return next;
 }
+
+const BLANK = emptyPlan();
+const isText = (path: string): boolean => typeof path.split(".").reduce<unknown>((n, p) => (n as Values | undefined)?.[p], BLANK) === "string";
+
+/**
+ * Whether a field differs from the saved plan, as saving would find: surrounding spaces do not count, and in a number
+ * box 180.0 is 180. In a text box those are two texts.
+ */
+export function isEdited(saved: Values, values: Values, path: string): boolean {
+  const a = getAt(saved, path).trim();
+  const b = getAt(values, path).trim();
+  return a !== b && (isText(path) || a === "" || b === "" || Number(a) !== Number(b));
+}
+
+type Get = (path: string) => string;
+
+/** The coach's name for a day type as the form holds it, or the default while its box is empty. */
+export const dayNameIn = (get: Get, day: DietKey): string => get(`days.${day}.name`).trim() || DEFAULT_DAY_NAMES[day];
+
+/** Whether the third day type is shown; the first two always are. */
+export const thirdDayOn = (get: Get): boolean => get("days.refeed.enabled") !== "false";
+
+/** The day types with a tab. A hidden third day keeps its tab while it needs a fix, or the save would be blocked unseen. */
+export const shownDays = (get: Get, hasError: (day: DietKey) => boolean): DietKey[] =>
+  DIETS.filter((d) => d !== "refeed" || thirdDayOn(get) || hasError(d));
+
+/** How many meals a day has, from the form's text: none while its box does not hold a number. */
+export const mealCountIn = (get: Get, day: DietKey): number =>
+  Math.min(Math.max(Math.trunc(Number(get(`targets.${day}.meals`))) || 0, 0), MAX_MEALS);

@@ -2,10 +2,9 @@ import { describe, expect, it } from "vitest";
 import { diffPlans } from "../plan/diff";
 import { type Plan, WEEKDAYS, emptyPlan } from "../plan/types";
 import { validatePlan } from "../plan/validate";
-import { cellIndex } from "./sheet-write";
+import { cellIndex } from "./a1";
 import { TRAINING_CELL_ADDRESSES, TRAINING_TAB, exerciseCell, planToTrainingTab, sessionCell } from "./training-cells";
 import {
-  type TrainingReadCell,
   type TrainingTabRead,
   hiddenBlocksToShow,
   trainingCellDiffs,
@@ -15,24 +14,25 @@ import {
   trainingSaveRefusals,
   trainingTabFromResponse,
 } from "./training-read";
+import type { SheetReadCell } from "./sheet-read";
 
 // All data here is made up.
 
 const DAY_NAMES = ["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY", "SUNDAY"];
 const HEADINGS = ["Exercise", "Warmup Sets", "Working Sets", "Rep Range", "RIR", "Notes"];
 
-const text = (value: string): TrainingReadCell => ({ userEnteredValue: { stringValue: value }, effectiveValue: { stringValue: value } });
-const number = (value: number, format?: string, shown = String(value)): TrainingReadCell => ({
+const text = (value: string): SheetReadCell => ({ userEnteredValue: { stringValue: value }, effectiveValue: { stringValue: value } });
+const number = (value: number, format?: string, shown = String(value)): SheetReadCell => ({
   userEnteredValue: { numberValue: value },
   effectiveValue: { numberValue: value },
   formattedValue: shown,
   ...(format ? { effectiveFormat: { numberFormat: { type: format } } } : {}),
 });
-const formula = (source: string, shown: string): TrainingReadCell => ({ userEnteredValue: { formulaValue: source }, effectiveValue: { stringValue: shown } });
+const formula = (source: string, shown: string): SheetReadCell => ({ userEnteredValue: { formulaValue: source }, effectiveValue: { stringValue: shown } });
 
 /** A Training Plan tab as Google returns it: the template's labels, plus `cells` (A1 address to cell). Saturday's and Sunday's exercise rows are hidden, as in the template. */
-function fakeTab(cells: Record<string, TrainingReadCell> = {}): TrainingTabRead {
-  const all: Record<string, TrainingReadCell> = { A1: text("TRAINING PLAN"), A10: text("Program:"), A11: text("Phase / Block:"), D11: text("Span") };
+function fakeTab(cells: Record<string, SheetReadCell> = {}): TrainingTabRead {
+  const all: Record<string, SheetReadCell> = { A1: text("TRAINING PLAN"), A10: text("Program:"), A11: text("Phase / Block:"), D11: text("Span") };
   DAY_NAMES.forEach((name, d) => {
     const banner = 13 + 13 * d;
     all[`A${banner}`] = formula(`="DAY ${d + 1}"`, `DAY ${d + 1}  —  ${name}  —  ${d % 2 ? "REST DAY" : "TRAINING DAY"}`);
@@ -40,7 +40,7 @@ function fakeTab(cells: Record<string, TrainingReadCell> = {}): TrainingTabRead 
     HEADINGS.forEach((label, c) => (all[`${"ABCDEF"[c]}${banner + 2}`] = text(label)));
   });
   Object.assign(all, cells);
-  const rows: TrainingReadCell[][] = [];
+  const rows: SheetReadCell[][] = [];
   for (const [a1, cell] of Object.entries(all)) {
     const { row, column } = cellIndex(a1);
     (rows[row] ??= [])[column] = cell;
@@ -67,7 +67,7 @@ function programme(): Plan {
 }
 
 /** The tab holding exactly what the app would write for `plan`. */
-const tabOf = (plan: Plan, over: Record<string, TrainingReadCell> = {}) =>
+const tabOf = (plan: Plan, over: Record<string, SheetReadCell> = {}) =>
   fakeTab({
     ...Object.fromEntries(
       Object.entries(planToTrainingTab(plan)[TRAINING_TAB])

@@ -5,7 +5,8 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as schema from "../../db/schema";
 import { applyMigrations } from "../../db/migrate-sql";
 import { testPg } from "../../db/test-pg";
-import { handleStripeEvent, type StripeCalls } from "../billing/events";
+import type { StripeCalls } from "../billing/event-types";
+import { handleStripeEvent } from "../billing/events";
 import { getIntakePanel } from "./panel";
 import { INTAKE_LINK_TTL_MS, intakeLink, intakeLinkState, submitIntake } from "./submit";
 import { mintIntakeToken, newIntakeToken } from "./token";
@@ -15,7 +16,7 @@ import { WAIVER, WAIVER_V1, waiverSha256, waiverTextFor } from "./waiver";
 const PAYER = { name: "Avery Test", email: "avery@example.com", phone: "(555) 555-0100", timezone: "America/Chicago" };
 // 15 Nov 2026, 3:00 AM UTC: still Saturday 14 Nov in Chicago.
 const NOW = new Date("2026-11-15T03:00:00Z");
-const ANSWERS = { goal: "Build muscle", "birthDate-month": "3", "birthDate-day": "14", "birthDate-year": "2001", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "4", agree: "on", signedName: "Avery Test", waiverVersion: "1", waiverSha256: WAIVER.sha256 };
+const ANSWERS = { goal: "Build muscle", "birthDate-month": "3", "birthDate-day": "14", "birthDate-year": "2001", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "4", call: "no", agree: "on", signedName: "Avery Test", waiverVersion: "1", waiverSha256: WAIVER.sha256 };
 
 let db: ReturnType<typeof drizzle<typeof schema>>;
 let n = 0;
@@ -177,7 +178,7 @@ describe("submitIntake", () => {
     expect(await intakeLinkState(db, token)).toBe("submitted");
     const rows = await intakeRows();
     expect(rows).toHaveLength(1);
-    expect(rows[0]).toMatchObject({ checkoutId: row.id, clientId: null, formVersion: 2, checkinWeekday: 4, waiverVersion: 1, signedName: "Avery Test", signedAt: NOW, seenAt: null });
+    expect(rows[0]).toMatchObject({ checkoutId: row.id, clientId: null, formVersion: 3, checkinWeekday: 4, waiverVersion: 1, signedName: "Avery Test", signedAt: NOW, seenAt: null });
     expect(rows[0].answers).toMatchObject({ goal: "Build muscle", birthDate: "2001-03-14" });
     expect(rows[0].waiverSha256).toBe(waiverSha256(WAIVER_V1));
     expect(WAIVER.sha256).toMatch(/^[0-9a-f]{64}$/);

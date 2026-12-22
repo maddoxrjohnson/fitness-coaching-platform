@@ -2,17 +2,17 @@
 
 import Link from "next/link";
 import { useActionState } from "react";
-import { type SettingsFormState, dismissReviewItemAction } from "@/app/app/checkin-actions";
+import { dismissReviewItemAction } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import type { CheckinIssue, ClientReview, ExportIssue } from "@/lib/checkins/needs-review";
+import { plural } from "@/lib/plural";
 import NeedsReviewBadge from "./NeedsReviewBadge";
-
-const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 function summary(c: CheckinIssue): string {
   return [
-    c.flaggedAnswers > 0 ? count(c.flaggedAnswers, "flagged answer") : "",
-    c.photosNotStored > 0 ? count(c.photosNotStored, "photo not stored", "photos not stored") : "",
-    c.uncertainTimes > 0 ? count(c.uncertainTimes, "uncertain time") : "",
+    c.flaggedAnswers > 0 ? plural(c.flaggedAnswers, "flagged answer") : "",
+    c.photosNotStored > 0 ? plural(c.photosNotStored, "photo not stored", "photos not stored") : "",
+    c.uncertainTimes > 0 ? plural(c.uncertainTimes, "uncertain time") : "",
   ]
     .filter(Boolean)
     .join(", ");
@@ -49,7 +49,7 @@ export default function NeedsReview({ clientId, review }: { clientId: string; re
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {review.held > 0 ? (
           <li>
-            <a href="#holding-tray">{count(review.held, "message")} in the holding tray</a>
+            <a href="#holding-tray">{plural(review.held, "message")} in the holding tray</a>
           </li>
         ) : null}
         {review.checkins.map((c) => (

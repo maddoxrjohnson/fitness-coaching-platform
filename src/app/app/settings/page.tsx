@@ -8,17 +8,19 @@ import ImporterCommands from "@/components/dashboard/ImporterCommands";
 import { SignOutEverywhereForm } from "@/components/dashboard/SessionsForms";
 import ImportSettingsForm from "@/components/dashboard/checkins/ImportSettingsForm";
 import StandardTextsDefaultsForm from "@/components/dashboard/StandardTextsDefaultsForm";
+import { coachDate, coachTime } from "@/components/dashboard/coach-time";
 import { getDb } from "@/db/client";
 import { type AlertsState, getAlertsState } from "@/lib/alerts/state";
 import { requireCoach } from "@/lib/auth";
 import { getImportSettings } from "@/lib/checkins/import-settings";
 import { INBOX_RETRY_NOW_COMMAND, INBOX_RUN_COMMAND } from "@/lib/checkins/inbox-notice";
 import { getInboxStatus } from "@/lib/checkins/inbox-status";
-import { COACH_TIMEZONE, isDemo } from "@/lib/demo";
+import { isDemo } from "@/lib/demo";
 import { googleStore } from "@/lib/google/env";
 import { connectResultText } from "@/lib/google/result-text";
 import { type GoogleConnection, getGoogleConnection } from "@/lib/google/store";
 import { getStandardTextDefaults } from "@/lib/plan/standard-texts-defaults";
+import { plural } from "@/lib/plural";
 import { RENEW_TOKEN_COMMAND } from "@/lib/sheets/google-api";
 
 const STATE_LABEL = { ok: "Working", signin_expired: "Google sign-in expired", not_set_up: "Folders not set up", error: "Problem" } as const;
@@ -30,20 +32,18 @@ const COMMANDS = [
 ];
 const RENEW = { what: "Renew the Google sign-in (in a normal terminal, as the coaching account)", command: RENEW_TOKEN_COMMAND };
 
-const when = (iso: string | null) =>
-  iso
-    ? new Intl.DateTimeFormat("en-US", { timeZone: COACH_TIMEZONE, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(
-        new Date(iso),
-      )
-    : "never";
-
-const day = (iso: string) =>
-  iso ? new Intl.DateTimeFormat("en-US", { timeZone: COACH_TIMEZONE, month: "short", day: "numeric", year: "numeric" }).format(new Date(iso)) : "an unknown date";
+const when = (iso: string | null) => (iso ? coachTime(new Date(iso)) : "never");
+const day = (iso: string) => (iso ? coachDate(new Date(iso)) : "an unknown date");
 
 type SearchParams = Promise<Record<string, string | string[] | undefined>>;
 
+/** Where this copy keeps the Google sign-in; "invalid" for an unknown GOOGLE_STORE. */
+type GoogleMode = "db" | "disk" | "demo" | "invalid";
+/** The stored connection, null when there is none; "malformed" when what is stored cannot be used, "unreadable" when the read failed. */
+type GoogleAccount = GoogleConnection | "malformed" | "unreadable" | null;
+
 // Where this copy keeps the Google sign-in: connected from here on the server (db), or locally saved files (disk).
-function GooglePanel({ mode, account, result }: { mode: "db" | "disk" | "demo" | "invalid"; account: GoogleConnection | "malformed" | "unreadable" | null; result: ReturnType<typeof connectResultText> }) {
+function GooglePanel({ mode, account, result }: { mode: GoogleMode; account: GoogleAccount; result: ReturnType<typeof connectResultText> }) {
   return (
     <div id="google" className="dash-panel flex flex-col gap-3 p-5">
       <h2 className="m-0 text-[14px] font-semibold">Google</h2>
@@ -96,7 +96,7 @@ function GooglePanel({ mode, account, result }: { mode: "db" | "disk" | "demo" |
 }
 
 // The plan sheets' look: a link to the page that restyles them, once Google can be used.
-function SheetLookPanel({ mode, account }: { mode: "db" | "disk" | "demo" | "invalid"; account: GoogleConnection | "malformed" | "unreadable" | null }) {
+function SheetLookPanel({ mode, account }: { mode: GoogleMode; account: GoogleAccount }) {
   const ready = mode === "disk" || (mode === "db" && account !== null && typeof account === "object");
   return (
     <div id="sheet-look" className="dash-panel flex flex-col gap-3 p-5">
@@ -118,7 +118,7 @@ function SheetLookPanel({ mode, account }: { mode: "db" | "disk" | "demo" | "inv
 }
 
 // The coach alerts email (the server's copy only): on or off, a test send, and how the last send went.
-function AlertsPanel({ mode, state }: { mode: "db" | "disk" | "demo" | "invalid"; state: AlertsState | "unreadable" | null }) {
+function AlertsPanel({ mode, state }: { mode: GoogleMode; state: AlertsState | "unreadable" | null }) {
   return (
     <div id="alerts" className="dash-panel flex flex-col gap-3 p-5">
       <h2 className="m-0 text-[14px] font-semibold">Alerts</h2>
@@ -133,8 +133,8 @@ function AlertsPanel({ mode, state }: { mode: "db" | "disk" | "demo" | "invalid"
       ) : (
         <>
           <p className="dash-muted m-0 max-w-[60ch]">
-            After each check, one email lists anything new: missed, overdue or incomplete check-ins, payments, new intakes, inbox
-            problems, failed checkouts, offers, questions, intakes or Stripe updates on the website (each kind about 4 times a day at most), each sign-in, repeated sign-in attempts with the right password but a wrong code, and clients due for deletion under the privacy policy (each once, linked to Delete this person). It goes from the connected Google account to itself, never to a client. While alerts are off, new items are
+            After each check, one email lists anything new: missed, overdue or incomplete check-ins, payments, paid-once terms ending within a week, new intakes, inbox
+            problems, failed checkouts, offers, questions, intakes, Stripe updates or daily clean-ups on the website (each kind about 4 times a day at most), each sign-in, repeated sign-in attempts with the right password but a wrong code, and clients due for deletion under the privacy policy (each once, linked to Delete this person). It goes from the connected Google account to itself, never to a client. While alerts are off, new items are
             recorded but not sent.
           </p>
           <p className="dash-muted m-0 max-w-[60ch]">
@@ -144,7 +144,7 @@ function AlertsPanel({ mode, state }: { mode: "db" | "disk" | "demo" | "invalid"
           <ul className="m-0 flex list-none flex-col gap-1 p-0 text-[14px]">
             <li>
               <span className="dash-muted">Last sent:</span>{" "}
-              {state.lastSentAt ? `${when(state.lastSentAt)} (${state.lastSentCount} item${state.lastSentCount === 1 ? "" : "s"})` : "never"}
+              {state.lastSentAt ? `${when(state.lastSentAt)} (${plural(state.lastSentCount, "item")})` : "never"}
             </li>
             {state.lastError ? (
               <li className="break-words">
@@ -184,7 +184,7 @@ async function Settings({ searchParams }: { searchParams: SearchParams }) {
   await requireCoach();
   const db = await getDb();
   const params = await searchParams;
-  let mode: "db" | "disk" | "demo" | "invalid";
+  let mode: GoogleMode;
   try {
     mode = isDemo() ? "demo" : googleStore();
   } catch {

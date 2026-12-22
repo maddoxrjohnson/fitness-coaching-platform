@@ -1,7 +1,8 @@
 "use client";
 
 import { type FormEvent, startTransition, useActionState, useRef, useState } from "react";
-import { type SettingsFormState, saveTemplateAction } from "@/app/app/checkin-actions";
+import { saveTemplateAction } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import type { QuestionField } from "@/lib/checkins/questionnaire";
 import { FieldError, fieldProps, FormMessage } from "./form-bits";
 

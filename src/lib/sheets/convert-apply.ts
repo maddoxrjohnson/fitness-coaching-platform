@@ -3,15 +3,18 @@ import { and, eq } from "drizzle-orm";
 import { PgTransaction } from "drizzle-orm/pg-core";
 import type { Db } from "../../db/types";
 import { auditLog, clients, sheetBackups } from "../../db/schema";
-import { getClientDetail } from "../dashboard/queries";
-import { CLIENT_TABS, type ClientFileWrites } from "./client-file";
+import { plural } from "../plural";
+import { forEachCell, quoted } from "./a1";
+import { CLIENT_TABS, COACHING_TAB, type ClientFileWrites, FOOD_MENU_TAB } from "./client-file";
 import { COACHING_LOG_FIRST_ROW, COACHING_LOG_WEEKS } from "./client-formulas";
-import { type ConversionInput, type SheetFormulasMeta, a1, conversionFindings, conversionInputFrom, validationReplaced } from "./convert-in-place";
-import { batchGet, checkClientFile, copyFile, errorCells, lostReferenceFormulas, referenceCheck, sharingProblems } from "./draft";
+import { clientFileWritesFor, clientForSheet } from "./client-writes";
+import { type ConversionInput, type SheetFormulasMeta, conversionFindings, conversionInputFrom, validationReplaced } from "./convert-in-place";
+import { copyFile } from "./draft";
 import type { GoogleApi } from "./google-api-type";
 import { printableError } from "./google-api";
-import { clientFileWritesFor, folderOf } from "./make-draft";
-import { COACHING_TAB, FOOD_MENU_TAB, type SheetsRequest, buildClientShapeRequests, cellIndex, quoted } from "./sheet-write";
+import { folderOf } from "./make-draft";
+import { batchGet, cellIn, checkClientFile, errorCells, lostReferenceFormulas, problemList, referenceCheck, sharingProblems, spanOf, spanRange } from "./sheet-check";
+import { type SheetsRequest, buildClientShapeRequests } from "./sheet-write";
 import { type RowSpan, trainingRowsToShow } from "./training-cells";
 import { oneSheetWritePerClient } from "./update-sheet";
 
@@ -88,12 +91,9 @@ function replacedValidations(meta: SheetFormulasMeta): ConversionBackup["validat
   const out: ConversionBackup["validations"] = {};
   for (const s of meta.sheets ?? []) {
     const tab = s.properties?.title ?? "";
-    for (const block of s.data ?? []) {
-      (block.rowData ?? []).forEach((row, r) => (row.values ?? []).forEach((cell, c) => {
-        const at = a1((block.startColumn ?? 0) + c, (block.startRow ?? 0) + r);
-        if (cell.dataValidation && validationReplaced(tab, at)) (out[tab] ??= {})[at] = cell.dataValidation;
-      }));
-    }
+    forEachCell(s.data, (cell, at) => {
+      if (cell.dataValidation && validationReplaced(tab, at)) (out[tab] ??= {})[at] = cell.dataValidation;
+    });
   }
   return out;
 }
@@ -103,22 +103,14 @@ async function takeBackup(api: GoogleApi, fileId: string, clientId: string, now:
   const { input } = read;
   const spans = Object.entries(writes)
     .filter(([, cells]) => Object.keys(cells).length > 0)
-    .map(([tab, cells]) => {
-      const at = Object.keys(cells).map(cellIndex);
-      const from = { column: Math.min(...at.map((c) => c.column)), row: Math.min(...at.map((c) => c.row)) };
-      const to = { column: Math.max(...at.map((c) => c.column)), row: Math.max(...at.map((c) => c.row)) };
-      return { tab, cells, from, to };
-    });
-  const ranges = [quoted(COACHING_TAB), ...spans.map((p) => `${quoted(p.tab)}!${a1(p.from.column, p.from.row)}:${a1(p.to.column, p.to.row)}`)];
+    .map(([tab, cells]) => ({ tab, addresses: Object.keys(cells), span: spanOf(Object.keys(cells)) }));
+  const ranges = [quoted(COACHING_TAB), ...spans.map(({ tab, span }) => spanRange(tab, span))];
   const entered = await batchGet(api, fileId, ranges, "FORMULA");
   const shown = await batchGet(api, fileId, ranges, "UNFORMATTED_VALUE");
   const cells: ConversionBackup["cells"] = {};
-  spans.forEach((p, i) => {
-    for (const address of Object.keys(p.cells)) {
-      const { row, column } = cellIndex(address);
-      // Sheets leaves out trailing empty rows and cells, so a missing one is empty.
-      (cells[p.tab] ??= {})[address] = { entered: entered[i + 1]?.[row - p.from.row]?.[column - p.from.column] ?? "", value: shown[i + 1]?.[row - p.from.row]?.[column - p.from.column] ?? "" };
-    }
+  spans.forEach(({ tab, addresses, span }, i) => {
+    // Sheets leaves out trailing empty rows and cells, so a missing one is empty.
+    for (const address of addresses) (cells[tab] ??= {})[address] = { entered: cellIn(entered[i + 1], span, address) ?? "", value: cellIn(shown[i + 1], span, address) ?? "" };
   });
   return {
     backup: {
@@ -155,7 +147,7 @@ export const dbBackupWriter = (db: Db): BackupWriter => {
   };
 };
 
-export type ConvertResult =
+type ConvertResult =
   /** `coachingCells`: how many cells of the deleted Coaching tab held content (all of them are in the backup). */
   | { ok: true; fileId: string; planVersion: number; cellsWritten: number; coachingCells: number; backupId: string; message: string }
   /** `sheetChanged`: whether the sheet may have been converted (the batch was sent). */
@@ -172,7 +164,7 @@ export function printableProblem(problem: string): string {
     .replace(/^the file locale is [\s\S]*$/, "the file locale is not en_US");
 }
 
-const listed = (problems: string[]) => `${problems.length} problem${problems.length === 1 ? "" : "s"}: ${problems.slice(0, 3).join("; ")}`;
+const listed = (problems: string[]) => problemList(problems, 3);
 /** An error's text for a message: a failed query's parameters (a backup, a plan) are left out, and long ids replaced. */
 const reason = (e: unknown) => printableError(e);
 
@@ -230,6 +222,29 @@ async function readBackProblems(api: GoogleApi, fileId: string, writes: ClientFi
 }
 
 /**
+ * What a conversion works from, read before any Google sign-in: the client's linked file and, as the dry run and Update
+ * sheet do, the cells their latest saved plan writes with their schedule, start date, show date and contact details; or
+ * why there is none, worded for what is being converted (the sheet itself, or a trial copy of it).
+ */
+async function conversionSource(
+  db: Db,
+  clientId: string,
+  now: Date,
+  converting: "sheet" | "copy",
+): Promise<{ ok: true; fileId: string; planVersion: number; writes: ClientFileWrites; shownRows: readonly RowSpan[] } | { ok: false; message: string }> {
+  const client = await clientForSheet(db, clientId, now);
+  if (!client) return { ok: false, message: "That client no longer exists." };
+  const { detail, fileId, setup } = client;
+  if (!fileId) return { ok: false, message: `This client has no linked sheet to ${converting === "copy" ? "copy" : "convert"}.` };
+  if (!detail.plan || detail.planVersion === null) return { ok: false, message: `Save a plan first; the converted ${converting} is written from it.` };
+  const writes = await clientFileWritesFor(db, detail.plan, setup, now);
+  // Rows a programme managed by the app needs shown; none for a hand-built programme, which the conversion leaves alone.
+  return { ok: true, fileId, planVersion: detail.planVersion, writes, shownRows: trainingRowsToShow(detail.plan) };
+}
+
+const cellCount = (writes: ClientFileWrites) => Object.values(writes).reduce((n, cells) => n + Object.keys(cells).length, 0);
+
+/**
  * Converts the client's linked, hand-built sheet in place into an app-made client file (the latest saved plan
  * written as values on the day tabs and inside the formulas the app manages, the Food Menu dropdowns removed, the
  * Coaching and Food Menu tabs deleted) so Update sheet can write to it from then on. Never copies or shares the
@@ -248,18 +263,9 @@ export async function convertClientSheet(db: Db, connect: () => Promise<GoogleAp
 async function convert(db: Db, connect: () => Promise<GoogleApi>, clientId: string, now: Date, opts: { saveBackup: BackupWriter }): Promise<ConvertResult> {
   const refuse = (message: string, problems: string[] = []): ConvertResult => ({ ok: false, sheetChanged: false, message, problems });
 
-  const detail = await getClientDetail(db, clientId, now);
-  if (!detail) return refuse("That client no longer exists.");
-  const [row] = await db.select({ sheetFileId: clients.sheetFileId, startDate: clients.startDate, showDate: clients.showDate, displayName: clients.displayName, email: clients.email, phone: clients.phone }).from(clients).where(eq(clients.id, clientId)).limit(1);
-  const fileId = row?.sheetFileId;
-  if (!fileId) return refuse("This client has no linked sheet to convert.");
-  if (!detail.plan || detail.planVersion === null) return refuse("Save a plan first; the converted sheet is written from it.");
-  const planVersion = detail.planVersion;
-
-  // As the dry run and Update sheet do: the latest saved plan, the client's schedule, start date and show date.
-  const writes = await clientFileWritesFor(db, detail.plan, { ...detail.schedule, startDate: row.startDate ?? null, showDate: row.showDate ?? null, contact: { name: row.displayName, email: row.email ?? null, phone: row.phone ?? null } }, now);
-  // Rows a programme managed by the app needs shown; none for a hand-built programme, which the conversion leaves alone.
-  const shownRows = trainingRowsToShow(detail.plan);
+  const source = await conversionSource(db, clientId, now, "sheet");
+  if (!source.ok) return refuse(source.message);
+  const { fileId, planVersion, writes, shownRows } = source;
 
   // Outside the try below, so an expired sign-in reaches the caller as itself.
   const api = await connect();
@@ -289,37 +295,24 @@ async function convert(db: Db, connect: () => Promise<GoogleApi>, clientId: stri
     return refuse(`The backup could not be saved, so nothing was written to the sheet (${reason(e)}).`);
   }
 
-  const cellsWritten = Object.values(writes).reduce((n, cells) => n + Object.keys(cells).length, 0);
+  const cellsWritten = cellCount(writes);
   const restore = `The backup is saved in the app as sheet backup ${backupId} (Version history in the sheet is the full restore).`;
   // Past this point the sheet may be converted, so every message says so and names the backup.
+  const failed = (message: string, problems: string[] = []): ConvertResult => ({ ok: false, sheetChanged: true, backupId, problems, message });
   try {
     await api("POST", `${SHEETS}/${fileId}:batchUpdate`, { requests });
   } catch (e) {
     // Our own time limit ends only our wait (`callSignal`): Google may still apply the batch after it.
     if (isTimeout(e)) {
-      return {
-        ok: false,
-        sheetChanged: true,
-        backupId,
-        problems: [],
-        message: `The conversion request timed out, so Google may still have applied it. Press Check: if it says the sheet is already converted, press Update sheet to record it; otherwise nothing changed and you can try again. ${restore} Nothing was recorded.`,
-      };
+      return failed(`The conversion request timed out, so Google may still have applied it. Press Check: if it says the sheet is already converted, press Update sheet to record it; otherwise nothing changed and you can try again. ${restore} Nothing was recorded.`);
     }
-    return {
-      ok: false,
-      sheetChanged: true,
-      backupId,
-      problems: [],
-      message: `The conversion request failed (${reason(e)}). Google applies it all or not at all, so the sheet is most likely unchanged, but open it to check. ${restore} Nothing was recorded.`,
-    };
+    return failed(`The conversion request failed (${reason(e)}). Google applies it all or not at all, so the sheet is most likely unchanged, but open it to check. ${restore} Nothing was recorded.`);
   }
   try {
     const problems = await readBackProblems(api, fileId, writes, baseline, shownRows);
-    if (problems.length > 0) {
-      return { ok: false, sheetChanged: true, backupId, problems, message: `The sheet was converted but did not pass its read-back check (${listed(problems)}). ${restore} Nothing was recorded.` };
-    }
+    if (problems.length > 0) return failed(`The sheet was converted but did not pass its read-back check (${listed(problems)}). ${restore} Nothing was recorded.`, problems);
   } catch (e) {
-    return { ok: false, sheetChanged: true, backupId, problems: [], message: `The sheet was converted but could not be read back (${reason(e)}). ${restore} Nothing was recorded.` };
+    return failed(`The sheet was converted but could not be read back (${reason(e)}). ${restore} Nothing was recorded.`);
   }
 
   // Record only if the client still points at the file just converted.
@@ -337,17 +330,9 @@ async function convert(db: Db, connect: () => Promise<GoogleApi>, clientId: stri
       return rows.length > 0;
     });
   } catch (e) {
-    return {
-      ok: false,
-      sheetChanged: true,
-      backupId,
-      problems: [],
-      message: `The sheet is converted and shows plan v${planVersion}, but the app could not record that (${reason(e)}). ${restore} Press Update sheet in the app to record the version.`,
-    };
+    return failed(`The sheet is converted and shows plan v${planVersion}, but the app could not record that (${reason(e)}). ${restore} Press Update sheet in the app to record the version.`);
   }
-  if (!recorded) {
-    return { ok: false, sheetChanged: true, backupId, problems: [], message: `The sheet was converted, but the client's linked sheet changed while this ran, so nothing was recorded. ${restore}` };
-  }
+  if (!recorded) return failed(`The sheet was converted, but the client's linked sheet changed while this ran, so nothing was recorded. ${restore}`);
   return {
     ok: true,
     fileId,
@@ -359,7 +344,7 @@ async function convert(db: Db, connect: () => Promise<GoogleApi>, clientId: stri
   };
 }
 
-export type CopyResult =
+type CopyResult =
   /** The copy is converted and passed its read-back; it is kept for the coach to look at, then trash. */
   | { ok: true; copyId: string; name: string; cellsWritten: number; message: string }
   /**
@@ -383,15 +368,9 @@ export type CopyResult =
 export async function convertSheetCopy(db: Db, connect: () => Promise<GoogleApi>, clientId: string, now: Date, opts: { folderId: string; allowedEmails?: readonly string[] }): Promise<CopyResult> {
   const refuse = (message: string, problems: string[] = []): CopyResult => ({ ok: false, kept: false, batchSent: false, foundPrivate: false, message, problems });
 
-  const detail = await getClientDetail(db, clientId, now);
-  if (!detail) return refuse("That client no longer exists.");
-  const [row] = await db.select({ sheetFileId: clients.sheetFileId, startDate: clients.startDate, showDate: clients.showDate, displayName: clients.displayName, email: clients.email, phone: clients.phone }).from(clients).where(eq(clients.id, clientId)).limit(1);
-  const fileId = row?.sheetFileId;
-  if (!fileId) return refuse("This client has no linked sheet to copy.");
-  if (!detail.plan || detail.planVersion === null) return refuse("Save a plan first; the converted copy is written from it.");
-  const writes = await clientFileWritesFor(db, detail.plan, { ...detail.schedule, startDate: row.startDate ?? null, showDate: row.showDate ?? null, contact: { name: row.displayName, email: row.email ?? null, phone: row.phone ?? null } }, now);
-  // Rows a programme managed by the app needs shown; none for a hand-built programme, which the conversion leaves alone.
-  const shownRows = trainingRowsToShow(detail.plan);
+  const source = await conversionSource(db, clientId, now, "copy");
+  if (!source.ok) return refuse(source.message);
+  const { fileId, planVersion, writes, shownRows } = source;
 
   // Outside the try below, so an expired sign-in reaches the caller as itself.
   const api = await connect();
@@ -418,7 +397,7 @@ export async function convertSheetCopy(db: Db, connect: () => Promise<GoogleApi>
   let ready: { ok: true } & Ready;
   try {
     const shared = await sharingProblems(api, copyId, opts.allowedEmails ?? []);
-    if (shared.length > 0) return await discard(`The copy is shared with ${shared.length} account${shared.length === 1 ? "" : "s"} beyond its owner (the folder it sits in is shared), so it was not converted.`);
+    if (shared.length > 0) return await discard(`The copy is shared with ${plural(shared.length, "account")} beyond its owner (the folder it sits in is shared), so it was not converted.`);
     foundPrivate = true;
     const prepared = await prepareConversion(api, copyId, writes, shownRows);
     if (!prepared.ok) return await discard(`The copy was not converted: ${prepared.message}`, prepared.problems);
@@ -427,20 +406,22 @@ export async function convertSheetCopy(db: Db, connect: () => Promise<GoogleApi>
     return discard(`The copy could not be read, so it was not converted (${reason(e)}).`);
   }
 
+  // Past this point the copy is kept, converted or not, for the coach to look at.
   const kept = `The copy is kept in the private Drive folder as "${name}"; trash it when you have looked.`;
+  const failed = (why: string, problems: string[] = []): CopyResult => ({ ok: false, kept: true, batchSent: true, foundPrivate: true, copyId, name, problems, message: `${why} ${kept}` });
   try {
     await api("POST", `${SHEETS}/${copyId}:batchUpdate`, { requests: ready.requests });
   } catch (e) {
-    return { ok: false, kept: true, batchSent: true, foundPrivate: true, copyId, name, problems: [], message: `The conversion request for the copy failed (${reason(e)}). Google applies it all or not at all, so the copy is most likely unchanged. ${kept}` };
+    return failed(`The conversion request for the copy failed (${reason(e)}). Google applies it all or not at all, so the copy is most likely unchanged.`);
   }
   try {
     const problems = await readBackProblems(api, copyId, writes, ready.baseline, shownRows);
-    if (problems.length > 0) return { ok: false, kept: true, batchSent: true, foundPrivate: true, copyId, name, problems, message: `The copy was converted but did not pass its read-back check (${listed(problems)}). ${kept}` };
+    if (problems.length > 0) return failed(`The copy was converted but did not pass its read-back check (${listed(problems)}).`, problems);
   } catch (e) {
-    return { ok: false, kept: true, batchSent: true, foundPrivate: true, copyId, name, problems: [], message: `The copy was converted but could not be read back (${reason(e)}). ${kept}` };
+    return failed(`The copy was converted but could not be read back (${reason(e)}).`);
   }
-  const cellsWritten = Object.values(writes).reduce((n, cells) => n + Object.keys(cells).length, 0);
-  return { ok: true, copyId, name, cellsWritten, message: `The copy was converted with plan v${detail.planVersion} and passed its read-back: ${cellsWritten} cells written. The client's own sheet was not touched and nothing was recorded. ${kept}` };
+  const cellsWritten = cellCount(writes);
+  return { ok: true, copyId, name, cellsWritten, message: `The copy was converted with plan v${planVersion} and passed its read-back: ${cellsWritten} cells written. The client's own sheet was not touched and nothing was recorded. ${kept}` };
 }
 
 /** The private coaching folder a trial copy goes into: wherever the prepared template sits, as drafts do. */

@@ -2,6 +2,7 @@ import { DIETS, EXPECTATION_COUNT, NOTE_LINE_COUNT, type Plan } from "../plan/ty
 import type { CellValues } from "./coaching-cells";
 import { DASHBOARD_TAB } from "./dashboard-cells";
 import { DAY_TAB } from "./day-tab-cells";
+import { cellsLeftOut } from "./left-out";
 
 export const DAILY_TRACKER_TAB = "Daily Tracker";
 
@@ -57,18 +58,5 @@ export function planToStandardTextsCells(plan: Plan): Record<string, CellValues>
   };
 }
 
-/**
- * The standard texts cells a set of writes leaves out, as "Dashboard!B32": empty when the writes hold every one of
- * the 33 as a plain value, or none of them (a plan whose standard texts are not managed; the tabs' other cells do not
- * count). The read-back only looks at written cells, so texts written in part would leave the rest as they were,
- * unseen.
- */
-export function standardTextsCellsLeftOut(writes: Record<string, Record<string, unknown>>): string[] {
-  const all = [...STANDARD_TEXTS_CELL_ADDRESSES].flatMap(([tab, addresses]) => [...addresses].map((address) => [tab, address] as const));
-  const plain = (tab: string, address: string) => {
-    const value = writes[tab]?.[address];
-    return typeof value === "string" || typeof value === "number";
-  };
-  const missing = all.filter(([tab, address]) => !plain(tab, address));
-  return missing.length === all.length ? [] : missing.map(([tab, address]) => `${tab}!${address}`);
-}
+/** The standard texts cells a set of writes leaves out when it holds them only in part (see `cellsLeftOut`). */
+export const standardTextsCellsLeftOut = (writes: Record<string, Record<string, unknown>>): string[] => cellsLeftOut(writes, STANDARD_TEXTS_CELL_ADDRESSES);

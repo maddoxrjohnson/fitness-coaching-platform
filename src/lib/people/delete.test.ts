@@ -1,9 +1,10 @@
 import { existsSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { drizzle } from "drizzle-orm/pglite";
-import { count, eq } from "drizzle-orm";
+import { count, eq, getTableName, is } from "drizzle-orm";
+import { getTableConfig, PgTable } from "drizzle-orm/pg-core";
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../../db/schema";
 import { applyMigrations } from "../../db/migrate-sql";
@@ -11,7 +12,7 @@ import { testPg } from "../../db/test-pg";
 import { blobPaths, blobPhotoStore } from "../photos/blob-store";
 import { memoryBlobClient } from "../photos/blob-test-helpers";
 import { openDiskPhotoStore, type DiskPhotoStore } from "../photos/disk-store";
-import { appBackupDir, DEFAULT_BACKUP_DIR, deleteApplication, deleteClient, deletionPreview } from "./delete";
+import { deleteApplication, deleteClient, deletionPreview } from "./delete";
 import { sweepOrphanFiles } from "./sweep";
 
 // Fictional people only: example.com addresses and 555 numbers.
@@ -22,11 +23,10 @@ const EXPIRED = new Date("2026-11-12T15:00:00Z");
 let db: ReturnType<typeof drizzle<typeof schema>>;
 let tmp: string;
 let photoDir: string;
-let backupDir: string;
 let store: DiskPhotoStore;
 let n = 0;
 
-const opts = () => ({ photoStore: async () => store, backupDir });
+const opts = () => ({ photoStore: async () => store });
 
 beforeAll(async () => {
   const pg = testPg();
@@ -42,10 +42,9 @@ afterAll(async () => {
 beforeEach(async () => {
   vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db"); // not the demo
   photoDir = path.join(tmp, `photos-${++n}`);
-  backupDir = path.join(tmp, `backups-${n}`);
   await mkdir(path.join(tmp, "repo"), { recursive: true });
   store = await openDiskPhotoStore(photoDir, { repoDir: path.join(tmp, "repo") });
-  for (const t of [schema.checkinMessages, schema.photos, schema.subscriptions, schema.payments, schema.checkouts, schema.applications, schema.checkinImports, schema.auditLog])
+  for (const t of [schema.checkinMessages, schema.photos, schema.subscriptions, schema.payments, schema.checkouts, schema.applications, schema.questions, schema.checkinImports, schema.auditLog])
     await db.delete(t);
   await db.delete(schema.clients);
 });
@@ -131,6 +130,8 @@ async function fullClient(name = "Avery Test", email = "avery@example.com") {
     signedName: name,
     signedAt: NOW,
   });
+  // Asked on the site before signing up; nothing links a question to a client but the email.
+  await db.insert(schema.questions).values({ name, email: email.toUpperCase(), body: "Can you help me?", callTimes: "Weekday evenings" });
   const run = { zipSha256: `zip-${n}`, startedAt: NOW, finishedAt: NOW };
   await db.insert(schema.checkinImports).values([
     { ...run, source: `drive-imported-${n}`, clientId: c.id, status: "imported", counts: { messagesNew: 3 }, review: [{ kind: "photo_problem" }] },
@@ -141,32 +142,32 @@ async function fullClient(name = "Avery Test", email = "avery@example.com") {
   await photo(hash);
   await message(c.id, hash, ck.id);
   await message(c.id, null);
-  await mkdir(backupDir, { recursive: true });
-  await writeFile(path.join(backupDir, `convert-${c.id}-2026-11-01T00-00-00-000Z.json`), "{}");
   return { client: c, photo: hash };
 }
 
+/** The tables that name their client, all emptied of a deleted one. */
+const CLIENT_TABLES = [
+  schema.checkins,
+  schema.planVersions,
+  schema.planChanges,
+  schema.trackerDays,
+  schema.clientWeeks,
+  schema.importedPlanLog,
+  schema.scheduleExceptions,
+  schema.checkinSchedules,
+  schema.checkinMessages,
+  schema.subscriptions,
+  schema.applications,
+  schema.checkouts,
+  schema.checkinImports,
+  schema.payments,
+  schema.intakes,
+  schema.sheetBackups,
+] as const;
+
 const rowsFor = async (clientId: string) => {
-  const tables = [
-    schema.checkins,
-    schema.planVersions,
-    schema.planChanges,
-    schema.trackerDays,
-    schema.clientWeeks,
-    schema.importedPlanLog,
-    schema.scheduleExceptions,
-    schema.checkinSchedules,
-    schema.checkinMessages,
-    schema.subscriptions,
-    schema.applications,
-    schema.checkouts,
-    schema.checkinImports,
-    schema.payments,
-    schema.intakes,
-    schema.sheetBackups,
-  ] as const;
   const out: number[] = [];
-  for (const t of tables) out.push((await db.select({ n: count() }).from(t).where(eq(t.clientId, clientId)))[0].n);
+  for (const t of CLIENT_TABLES) out.push((await db.select({ n: count() }).from(t).where(eq(t.clientId, clientId)))[0].n);
   return out;
 };
 
@@ -174,19 +175,23 @@ describe("deleteClient", () => {
   it("empties every table for the person and keeps their payments unlinked", async () => {
     const { client, photo: hash } = await fullClient();
     await db.insert(schema.checkinImports).values({ source: "drive-stranger", zipSha256: "s", status: "needs_client", startedAt: NOW, finishedAt: NOW, review: [{ kind: "client_not_matched", senders: ["Nobody Known"], clientIds: [] }] });
+    const filled = await rowsFor(client.id);
     const preview = await deletionPreview(db, client.id, NOW);
     expect(preview).toEqual({
       ok: true,
       name: "Avery Test",
-      counts: { checkins: 1, messages: 2, photos: 1, planVersions: 1, applications: 2, checkouts: 2, intakes: 1, paymentsKept: 1 },
+      counts: { checkins: 1, messages: 2, photos: 1, planVersions: 1, applications: 2, checkouts: 2, intakes: 1, questions: 1, paymentsKept: 1 },
       sheetFileId: client.sheetFileId,
       refusals: [],
     });
 
+    // Every one of these tables starts with a row about them, or an empty one after would prove nothing.
+    expect(CLIENT_TABLES.map((t) => getTableName(t)).filter((_, i) => filled[i] === 0)).toEqual([]);
+
     const result = await deleteClient(db, client.id, "  avery   TEST ", opts(), NOW);
-    expect(result).toMatchObject({ ok: true, sheetFileId: client.sheetFileId, leftovers: { photoFilesRemoved: 1, backupsRemoved: 1, notRemoved: 0 } });
+    expect(result).toMatchObject({ ok: true, sheetFileId: client.sheetFileId, leftovers: { photoFilesRemoved: 1, notRemoved: 0 } });
     expect(await db.select().from(schema.clients)).toEqual([]);
-    expect(await rowsFor(client.id)).toEqual(Array(16).fill(0));
+    expect(await rowsFor(client.id)).toEqual(Array(CLIENT_TABLES.length).fill(0));
     // The successful import run stays, emptied and unlinked, so the inbox still trashes its zip from Done; the failed
     // run and the one waiting for a client that names them go. Someone else's waiting run stays.
     expect(await db.select().from(schema.checkinImports).orderBy(schema.checkinImports.source)).toEqual([
@@ -195,15 +200,38 @@ describe("deleteClient", () => {
     ]);
     expect(await db.select().from(schema.applications)).toEqual([]);
     expect(await db.select().from(schema.checkouts)).toEqual([]);
+    expect(await db.select().from(schema.questions)).toEqual([]);
     expect(await db.select().from(schema.photos)).toEqual([]);
     const [kept] = await db.select().from(schema.payments);
     expect(kept).toMatchObject({ clientId: null, amountCents: 15000, currency: "USD", kind: "monthly", source: "checkout" });
     expect(hasFiles(hash)).toBe(false);
-    expect(await readdir(backupDir)).toEqual([]);
 
     const audit = await db.select().from(schema.auditLog);
     expect(audit).toEqual([expect.objectContaining({ action: "person.delete", entityId: client.id, meta: expect.objectContaining({ checkins: 1, paymentsKept: 1 }) })]);
     expect(JSON.stringify(audit)).not.toMatch(/Avery|avery@|555-010/i);
+  });
+
+  it("knows every table: a new one is emptied for the person above, or listed here as holding nothing about anyone", () => {
+    const aboutPeople = [...CLIENT_TABLES, schema.clients, schema.questions, schema.photos];
+    const aboutNobody = [
+      schema.auditLog, // ids and counts only
+      schema.coachAlertsSent, // ids and dates only
+      schema.stripeEvents,
+      schema.foods,
+      schema.seasonings,
+      schema.tspOptions,
+      schema.questionnaireTemplates,
+      schema.questionnaireTemplateVersions,
+      schema.siteSettings,
+      schema.coachSettings,
+      schema.authThrottle,
+      schema.authTotp,
+    ];
+    // Deleting the client only unlinks these; the test above checks each by all its rows, not by client.
+    const unlinked = CLIENT_TABLES.filter((t) => getTableConfig(t).foreignKeys.some((k) => k.reference().foreignTable === schema.clients && k.onDelete !== "cascade"));
+    expect(unlinked.map((t) => getTableName(t)).sort()).toEqual(["applications", "checkin_imports", "checkouts", "payments"]);
+    const all = Object.values(schema).filter((t) => is(t, PgTable));
+    expect(all.map((t) => getTableName(t)).sort()).toEqual([...aboutPeople, ...aboutNobody].map((t) => getTableName(t)).sort());
   });
 
   it("keeps a photo another client's message shares, and leaves other people alone", async () => {
@@ -218,14 +246,14 @@ describe("deleteClient", () => {
     expect(hasFiles(other.photo)).toBe(true);
     expect((await db.select().from(schema.photos)).map((p) => p.sha256).sort()).toEqual([hash, other.photo].sort());
     expect(await rowsFor(other.client.id)).toEqual(before);
+    expect((await db.select().from(schema.questions)).map((q) => q.name)).toEqual(["Blake Test"]);
     expect((await db.select().from(schema.applications)).every((a) => a.email === "BLAKE@EXAMPLE.COM")).toBe(true);
-    expect(await readdir(backupDir)).toEqual([`convert-${other.client.id}-2026-11-01T00-00-00-000Z.json`]);
   });
 
   it("refuses while a monthly plan is live, including one with no subscription row", async () => {
     const { client } = await fullClient();
     await db.update(schema.subscriptions).set({ status: "active", endsOn: null });
-    const live = "This person has a monthly plan that has not ended. Cancel it in Stripe first, then delete them.";
+    const live = "This person has a plan that still renews. Cancel it in Stripe first, then delete them.";
     expect(await deletionPreview(db, client.id, NOW)).toMatchObject({ refusals: [live] });
     expect(await deleteClient(db, client.id, "Avery Test", opts(), NOW)).toEqual({ ok: false, message: live });
 
@@ -288,76 +316,34 @@ describe("deleteClient", () => {
   it("counts files it could not remove, and the sweep removes them later", async () => {
     await fullClient("Blake Test", "blake@example.com"); // the photo folder holds someone else's photo too
     const { client, photo: hash } = await fullClient();
-    const broken = { photoStore: async () => Promise.reject(new Error("no photo folder")), backupDir };
-    expect(await deleteClient(db, client.id, "Avery Test", broken, NOW)).toMatchObject({ ok: true, leftovers: { photoFilesRemoved: 0, backupsRemoved: 1, notRemoved: 1 } });
+    const broken = { photoStore: async () => Promise.reject(new Error("no photo folder")) };
+    expect(await deleteClient(db, client.id, "Avery Test", broken, NOW)).toMatchObject({ ok: true, leftovers: { photoFilesRemoved: 0, notRemoved: 1 } });
     expect(hasFiles(hash)).toBe(true);
     expect(await deleteClient(db, client.id, "Avery Test", opts(), NOW)).toEqual({ ok: false, message: "That client no longer exists." });
     const [audit] = await db.select().from(schema.auditLog);
-    expect(Object.keys(audit.meta as object).sort()).toEqual(["applications", "checkins", "checkouts", "intakes", "messages", "paymentsKept", "photos", "planVersions"]);
+    expect(Object.keys(audit.meta as object).sort()).toEqual(["applications", "checkins", "checkouts", "intakes", "messages", "paymentsKept", "photos", "planVersions", "questions"]);
 
     const later = new Date(Date.now() + 2 * 3_600_000);
-    expect(await sweepOrphanFiles(db, { photoStore: store, backupDir, now: later, apply: false })).toEqual({ photoFiles: 2, backups: 0, removed: 0, notRemoved: 0, skippedRecent: 0, refused: null });
+    expect(await sweepOrphanFiles(db, { photoStore: store, now: later, apply: false })).toEqual({ photoFiles: 2, removed: 0, notRemoved: 0, skippedRecent: 0, refused: null });
     expect(hasFiles(hash)).toBe(true);
-    expect(await sweepOrphanFiles(db, { photoStore: store, backupDir, now: later, apply: true })).toMatchObject({ photoFiles: 2, removed: 2 });
+    expect(await sweepOrphanFiles(db, { photoStore: store, now: later, apply: true })).toMatchObject({ photoFiles: 2, removed: 2 });
     expect(hasFiles(hash)).toBe(false);
-  });
-
-  it("skips backups entirely without a backups folder (the server), still removing the photos", async () => {
-    const { client, photo: hash } = await fullClient();
-    const result = await deleteClient(db, client.id, "Avery Test", { photoStore: async () => store, backupDir: null }, NOW);
-    expect(result).toMatchObject({ ok: true, leftovers: { photoFilesRemoved: 1, backupsRemoved: 0, notRemoved: 0 } });
-    expect(hasFiles(hash)).toBe(false);
-    expect(await readdir(backupDir)).toEqual([`convert-${client.id}-2026-11-01T00-00-00-000Z.json`]);
-  });
-});
-
-describe("appBackupDir", () => {
-  it("is the disk folder, except on the coach-only copy, which has none", () => {
-    vi.stubEnv("COACH_ONLY", "");
-    expect(appBackupDir()).toBe(DEFAULT_BACKUP_DIR);
-    vi.stubEnv("COACH_ONLY", "1");
-    try {
-      expect(appBackupDir()).toBeNull();
-    } finally {
-      vi.stubEnv("COACH_ONLY", "");
-    }
   });
 });
 
 describe("sweepOrphanFiles", () => {
-  it("removes orphan photo files and deleted clients' backups, keeping referenced photos and recent files", async () => {
+  it("removes orphan photo files, keeping referenced photos and recent files", async () => {
     const kept = await fullClient("Blake Test", "blake@example.com");
     const orphan = sha(++n);
     await photoFiles(orphan);
     const fresh = sha(++n);
     await photoFiles(fresh, true);
-    const goneBackup = path.join(backupDir, "convert-00000000-0000-4000-8000-0000000000aa-2026-11-01T00-00-00-000Z.json");
-    await writeFile(goneBackup, "{}");
-    await writeFile(path.join(backupDir, "notes.json"), "{}");
-    // Everything an hour and a half old, except one photo written just now (an import may not have committed its row).
-    const old = new Date(Date.now() - 90 * 60_000);
-    for (const f of [goneBackup, path.join(backupDir, `convert-${kept.client.id}-2026-11-01T00-00-00-000Z.json`)]) await utimes(f, old, old);
 
-    const result = await sweepOrphanFiles(db, { photoStore: store, backupDir, apply: true });
-    expect(result).toEqual({ photoFiles: 2, backups: 1, removed: 3, notRemoved: 0, skippedRecent: 2, refused: null });
+    const result = await sweepOrphanFiles(db, { photoStore: store, apply: true });
+    expect(result).toEqual({ photoFiles: 2, removed: 2, notRemoved: 0, skippedRecent: 2, refused: null });
     expect(hasFiles(orphan)).toBe(false);
     expect(hasFiles(fresh)).toBe(true);
     expect(hasFiles(kept.photo)).toBe(true);
-    expect((await readdir(backupDir)).sort()).toEqual([`convert-${kept.client.id}-2026-11-01T00-00-00-000Z.json`, "notes.json"].sort());
-  });
-
-  it("skips backups without a backups folder (the server), still sweeping photo files", async () => {
-    await fullClient("Blake Test", "blake@example.com");
-    const orphan = sha(++n);
-    await photoFiles(orphan);
-    const goneBackup = path.join(backupDir, "convert-00000000-0000-4000-8000-0000000000aa-2026-11-01T00-00-00-000Z.json");
-    await writeFile(goneBackup, "{}");
-    const old = new Date(Date.now() - 90 * 60_000);
-    await utimes(goneBackup, old, old);
-    const later = new Date(Date.now() + 2 * 3_600_000);
-    expect(await sweepOrphanFiles(db, { photoStore: store, backupDir: null, now: later, apply: true })).toEqual({ photoFiles: 2, backups: 0, removed: 2, notRemoved: 0, skippedRecent: 0, refused: null });
-    expect(hasFiles(orphan)).toBe(false);
-    expect(existsSync(goneBackup)).toBe(true);
   });
 
   it("sweeps a Blob store the same way, by upload time, through the store", async () => {
@@ -371,9 +357,9 @@ describe("sweepOrphanFiles", () => {
     const now = new Date();
     for (const key of Object.values(blobPaths(fresh, "jpg"))) objects.set(key, { bytes: Buffer.from("x"), uploadedAt: now });
 
-    expect(await sweepOrphanFiles(db, { photoStore: blob, backupDir: null, apply: false })).toEqual({ photoFiles: 2, backups: 0, removed: 0, notRemoved: 0, skippedRecent: 2, refused: null });
+    expect(await sweepOrphanFiles(db, { photoStore: blob, apply: false })).toEqual({ photoFiles: 2, removed: 0, notRemoved: 0, skippedRecent: 2, refused: null });
     expect(objects.size).toBe(6);
-    expect(await sweepOrphanFiles(db, { photoStore: blob, backupDir: null, apply: true })).toEqual({ photoFiles: 2, backups: 0, removed: 2, notRemoved: 0, skippedRecent: 2, refused: null });
+    expect(await sweepOrphanFiles(db, { photoStore: blob, apply: true })).toEqual({ photoFiles: 2, removed: 2, notRemoved: 0, skippedRecent: 2, refused: null });
     expect([...objects.keys()].sort()).toEqual([...Object.values(blobPaths(kept, "jpg")), ...Object.values(blobPaths(fresh, "jpg"))].sort());
   });
 
@@ -383,7 +369,7 @@ describe("sweepOrphanFiles", () => {
     await photoFiles(half);
     const now = new Date();
     await utimes(path.join(store.root, half.slice(0, 2), `${half}.view.jpg`), now, now);
-    expect(await sweepOrphanFiles(db, { photoStore: store, backupDir: null, apply: true })).toEqual({ photoFiles: 0, backups: 0, removed: 0, notRemoved: 0, skippedRecent: 2, refused: null });
+    expect(await sweepOrphanFiles(db, { photoStore: store, apply: true })).toEqual({ photoFiles: 0, removed: 0, notRemoved: 0, skippedRecent: 2, refused: null });
     expect(hasFiles(half)).toBe(true);
 
     // An import keeps the photo between the listing and the removal: the store refuses, and both files count as recent.
@@ -396,13 +382,13 @@ describe("sweepOrphanFiles", () => {
         return store.remove(ref, o);
       },
     };
-    expect(await sweepOrphanFiles(db, { photoStore: racing, backupDir: null, apply: true })).toEqual({ photoFiles: 0, backups: 0, removed: 0, notRemoved: 0, skippedRecent: 4, refused: null });
+    expect(await sweepOrphanFiles(db, { photoStore: racing, apply: true })).toEqual({ photoFiles: 0, removed: 0, notRemoved: 0, skippedRecent: 4, refused: null });
     expect(hasFiles(raced)).toBe(true);
   });
 
   it("refuses to remove anything when the database and the photo folder look unrelated", async () => {
     for (let k = 0; k < 3; k++) await photoFiles(sha(++n));
-    const empty = await sweepOrphanFiles(db, { photoStore: store, backupDir, apply: true });
+    const empty = await sweepOrphanFiles(db, { photoStore: store, apply: true });
     expect(empty).toMatchObject({ photoFiles: 6, removed: 0, refused: expect.stringMatching(/may not belong together/) });
 
     // With rows, still refused while most files (over 10 of them) have none; fine once they are a small share.
@@ -410,9 +396,9 @@ describe("sweepOrphanFiles", () => {
     for (const h of hashes) await photo(h);
     for (const h of hashes) await utimes(path.join(store.root, h.slice(0, 2), `${h}.jpg`), new Date(0), new Date(0));
     for (const h of hashes) await utimes(path.join(store.root, h.slice(0, 2), `${h}.view.jpg`), new Date(0), new Date(0));
-    expect(await sweepOrphanFiles(db, { photoStore: store, backupDir, apply: true })).toMatchObject({ photoFiles: 6, removed: 6, refused: null });
+    expect(await sweepOrphanFiles(db, { photoStore: store, apply: true })).toMatchObject({ photoFiles: 6, removed: 6, refused: null });
     for (let k = 0; k < 7; k++) await photoFiles(sha(++n));
-    expect(await sweepOrphanFiles(db, { photoStore: store, backupDir, apply: true })).toMatchObject({ photoFiles: 14, removed: 0, refused: expect.any(String) });
+    expect(await sweepOrphanFiles(db, { photoStore: store, apply: true })).toMatchObject({ photoFiles: 14, removed: 0, refused: expect.any(String) });
   });
 });
 

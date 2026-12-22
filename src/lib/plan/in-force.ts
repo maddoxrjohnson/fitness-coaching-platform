@@ -26,7 +26,7 @@ export type PlanInForce = {
   fromWeek: number;
   /** Calories and days per week for each day type. */
   days: Record<DietKey, { cals: number | null; days: number | null }>;
-  /** The week's average daily calories over the days counted. */
+  /** The week's average daily calories over the days whose day type has calories set; null when none has. */
   avgCals: number | null;
   stepGoal: number | null;
   cardioSessions: number | null;
@@ -41,7 +41,8 @@ function averageCals(days: PlanInForce["days"]): number | null {
   let cals = 0;
   let count = 0;
   for (const d of DIETS) {
-    const { cals: c, days: n } = days[d];
+    const { days: n } = days[d];
+    const c = set(days[d].cals);
     if (c === null || n === null || n <= 0) continue;
     cals += c * n;
     count += n;
@@ -93,20 +94,14 @@ function fromImported(r: ImportedLogSource): PlanInForce {
  * only when there are no sources.
  */
 export function planInForce(week: number, sources: PlanSources): PlanInForce | null {
-  type Pick = { start: number; rank: number; make: () => PlanInForce };
-  let best: Pick | null = null;
-  const consider = (p: Pick) => {
-    if (p.start > week) return;
-    if (!best || p.start > best.start || (p.start === best.start && p.rank >= best.rank)) best = p;
-  };
   // Imported rows rank below every version (rank by position, all negative); versions rank by number.
-  sources.imported.forEach((r, i) => consider({ start: r.fromWeek, rank: i - sources.imported.length, make: () => fromImported(r) }));
-  for (const v of sources.versions) consider({ start: v.effectiveFromWeek ?? 1, rank: v.version, make: () => fromVersion(v) });
-  if (best) return (best as Pick).make();
-  // Weeks before the first source (a first plan saved partway in) are judged against that first source.
-  const firsts = [
+  const candidates = [
     ...sources.imported.map((r, i) => ({ start: r.fromWeek, rank: i - sources.imported.length, make: () => fromImported(r) })),
     ...sources.versions.map((v) => ({ start: v.effectiveFromWeek ?? 1, rank: v.version, make: () => fromVersion(v) })),
-  ].sort((a, b) => a.start - b.start || b.rank - a.rank);
-  return firsts[0]?.make() ?? null;
+  ];
+  const started = candidates.filter((c) => c.start <= week).sort((a, b) => b.start - a.start || b.rank - a.rank);
+  if (started.length > 0) return started[0].make();
+  // Weeks before the first source (a first plan saved partway in) are judged against that first source.
+  candidates.sort((a, b) => a.start - b.start || b.rank - a.rank);
+  return candidates[0]?.make() ?? null;
 }

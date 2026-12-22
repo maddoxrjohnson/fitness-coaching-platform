@@ -1,17 +1,23 @@
 import { describe, expect, it } from "vitest";
 import {
   type ClientSchedule,
+  type ScheduleException,
   type ScheduleRule,
-  classifyCheckin,
+  addMonths,
   cycleStatus,
   dayStatus,
+  daysBetween,
   deadlineFor,
   isDueDate,
+  isRealDate,
+  isTimeZone,
   localDate,
   mainWeekdayOn,
   ruleOn,
   sheetWeeksDiffer,
   startOfDay,
+  weekNumber,
+  weekOneStart,
   zonedInstant,
 } from "./schedule";
 
@@ -29,6 +35,12 @@ const sched = (timezone: string, ...rules: ScheduleRule[]): ClientSchedule => ({
 const ny = sched("America/New_York", rule("2026-01-05", [1])); // Mondays
 const sydney = sched("Australia/Sydney", rule("2026-01-05", [1]));
 const z = (iso: string) => new Date(iso);
+/** How one check-in is judged on the day it was sent. */
+const judged = (schedule: ClientSchedule, at: Date, exceptions: readonly ScheduleException[] = []) => {
+  const date = localDate(at, schedule.timezone);
+  if (!isDueDate(schedule, date, exceptions)) return "off_schedule";
+  return dayStatus(schedule, date, at, [at], null, exceptions).late ? "late" : "on_time";
+};
 
 describe("zonedInstant / deadline (noon local, DST-correct)", () => {
   it("is 17:00Z in New York winter and 16:00Z in summer", () => {
@@ -42,9 +54,55 @@ describe("zonedInstant / deadline (noon local, DST-correct)", () => {
   it("handles a zone ahead of UTC (Sydney AEDT is +11)", () => {
     expect(deadlineFor(sydney, "2026-03-09", []).toISOString()).toBe("2026-03-09T01:00:00.000Z");
   });
+  it("is the clock jump when the hour is skipped, on either side of Greenwich", () => {
+    // 8 Mar 2026: New York goes from 1:59 to 3:00. A 2 AM deadline is that moment, not 1 AM.
+    expect(zonedInstant("2026-03-08", 2, ny.timezone).toISOString()).toBe("2026-03-08T07:00:00.000Z");
+    expect(zonedInstant("2026-03-29", 2, "Europe/Berlin").toISOString()).toBe("2026-03-29T01:00:00.000Z");
+    const nightly = sched("America/New_York", rule("2026-01-04", [0], { deadlineHour: 2 }));
+    expect(judged(nightly, z("2026-03-08T06:30:00Z"))).toBe("on_time"); // 1:30 AM
+    expect(judged(nightly, z("2026-03-08T07:01:00Z"))).toBe("late"); // 3:01 AM
+  });
   it("uses the rule's own deadline hour", () => {
     const evening = sched("America/New_York", rule("2026-01-05", [1], { deadlineHour: 18 }));
     expect(deadlineFor(evening, "2026-03-09", []).toISOString()).toBe("2026-03-09T22:00:00.000Z");
+  });
+});
+
+describe("addMonths", () => {
+  it("adds calendar months, keeping to the month's last day", () => {
+    expect(addMonths("2026-11-14", 3)).toBe("2027-02-14");
+    expect(addMonths("2027-01-31", 1)).toBe("2027-02-28");
+    expect(addMonths("2026-12-15", 1)).toBe("2027-01-15");
+  });
+});
+
+describe("calendar dates and zones", () => {
+  it("takes only a real date written as YYYY-MM-DD, with a four-digit year", () => {
+    for (const d of ["2026-10-26", "2028-02-29"]) expect(isRealDate(d), d).toBe(true);
+    for (const d of ["", "2026-02-31", "2027-02-29", "2026-13-01", "2026-1-1", "2026-10-26T00:00", "0026-10-26"]) expect(isRealDate(d), d).toBe(false);
+  });
+
+  it("counts days across a clock change, and weeks from the day week 1 began", () => {
+    expect(daysBetween("2026-10-26", "2026-11-09")).toBe(14);
+    expect(daysBetween("2026-11-09", "2026-10-26")).toBe(-14);
+    expect(["2026-10-25", "2026-10-26", "2026-11-01", "2026-11-02"].map((d) => weekNumber("2026-10-26", d))).toEqual([1, 1, 1, 2]);
+  });
+
+  it("knows a time zone's name from other text", () => {
+    expect(["America/New_York", "UTC"].map(isTimeZone)).toEqual([true, true]);
+    expect(["", "Mars/Olympus"].map(isTimeZone)).toEqual([false, false]);
+  });
+});
+
+describe("weekOneStart", () => {
+  const stored = [{ date: "2026-10-19", week: 3 }, { date: "2026-10-12", week: 2 }];
+  it("is the start date when there is one", () => {
+    expect(weekOneStart("2026-09-07", stored, ["2026-08-31"])).toBe("2026-09-07");
+  });
+  it("without one, is the earliest of the new dates and the week 1 the stored weeks count from, which may have been removed", () => {
+    expect(weekOneStart(null, stored, ["2026-10-26"])).toBe("2026-10-05");
+    expect(weekOneStart(null, stored, ["2026-10-26", "2026-09-28"])).toBe("2026-09-28");
+    expect(weekOneStart(null, [], ["2026-10-26"])).toBe("2026-10-26");
   });
 });
 
@@ -57,7 +115,7 @@ describe("ruleOn", () => {
   });
   it("uses the first rule for dates before it", () => {
     expect(ruleOn(changed, "2025-06-01")?.days).toEqual([1]);
-    expect(classifyCheckin(changed, z("2025-12-29T15:00:00Z")).kind).toBe("on_time"); // a Monday before any rule
+    expect(judged(changed, z("2025-12-29T15:00:00Z"))).toBe("on_time"); // a Monday before any rule
   });
   it("is null with no rules, and nothing is ever due", () => {
     const none = sched("America/New_York");
@@ -67,38 +125,38 @@ describe("ruleOn", () => {
     expect(cycleStatus(none, z("2026-03-09T20:00:00Z"), []).state).toBe("none");
   });
   it("judges a check-in by the rule in force on its date", () => {
-    expect(classifyCheckin(changed, z("2026-03-09T15:00:00Z")).kind).toBe("on_time"); // Monday, before the change
-    expect(classifyCheckin(changed, z("2026-03-16T15:00:00Z")).kind).toBe("off_schedule"); // Monday, after
-    expect(classifyCheckin(changed, z("2026-03-12T15:00:00Z")).kind).toBe("on_time"); // Thursday, after
-    expect(classifyCheckin(changed, z("2026-03-05T15:00:00Z")).kind).toBe("off_schedule"); // Thursday, before
+    expect(judged(changed, z("2026-03-09T15:00:00Z"))).toBe("on_time"); // Monday, before the change
+    expect(judged(changed, z("2026-03-16T15:00:00Z"))).toBe("off_schedule"); // Monday, after
+    expect(judged(changed, z("2026-03-12T15:00:00Z"))).toBe("on_time"); // Thursday, after
+    expect(judged(changed, z("2026-03-05T15:00:00Z"))).toBe("off_schedule"); // Thursday, before
     expect(mainWeekdayOn(changed, "2026-03-10")).toBe(1);
     expect(mainWeekdayOn(changed, "2026-03-11")).toBe(4);
   });
 });
 
-describe("classifyCheckin", () => {
+describe("one check-in: on time, late or off-schedule", () => {
   it("on time before local noon on the due weekday", () => {
-    expect(classifyCheckin(ny, z("2026-03-09T15:59:00Z")).kind).toBe("on_time");
+    expect(judged(ny, z("2026-03-09T15:59:00Z"))).toBe("on_time");
   });
   it("late after local noon on the due weekday", () => {
-    expect(classifyCheckin(ny, z("2026-03-09T16:01:00Z")).kind).toBe("late");
+    expect(judged(ny, z("2026-03-09T16:01:00Z"))).toBe("late");
   });
   it("uses the client's local date, not UTC (Sydney Monday 01:00 is still Sunday UTC)", () => {
     const t = z("2026-03-08T14:00:00Z");
     expect(localDate(t, sydney.timezone)).toBe("2026-03-09");
-    expect(classifyCheckin(sydney, t).kind).toBe("on_time");
+    expect(judged(sydney, t)).toBe("on_time");
   });
   it("is off-schedule on any other day", () => {
-    expect(classifyCheckin(ny, z("2026-03-10T14:00:00Z")).kind).toBe("off_schedule");
+    expect(judged(ny, z("2026-03-10T14:00:00Z"))).toBe("off_schedule");
   });
   it("honours an exception that moves the day, and stops treating the old day as due", () => {
     const ex = [{ originalDate: "2026-03-09", newDate: "2026-03-10" }];
-    expect(classifyCheckin(ny, z("2026-03-10T14:00:00Z"), ex).kind).toBe("on_time");
-    expect(classifyCheckin(ny, z("2026-03-09T14:00:00Z"), ex).kind).toBe("off_schedule");
+    expect(judged(ny, z("2026-03-10T14:00:00Z"), ex)).toBe("on_time");
+    expect(judged(ny, z("2026-03-09T14:00:00Z"), ex)).toBe("off_schedule");
   });
   it("honours a custom deadline hour on an exception", () => {
     const ex = [{ originalDate: "2026-03-09", newDate: "2026-03-09", deadlineHour: 18 }];
-    expect(classifyCheckin(ny, z("2026-03-09T20:00:00Z"), ex).kind).toBe("on_time"); // 16:00 local
+    expect(judged(ny, z("2026-03-09T20:00:00Z"), ex)).toBe("on_time"); // 16:00 local
   });
 });
 

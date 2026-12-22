@@ -1,6 +1,3 @@
-import { readdir, rm } from "node:fs/promises";
-import { homedir } from "node:os";
-import { join } from "node:path";
 import { and, count, countDistinct, eq, inArray, isNull, ne, or, type SQL, sql } from "drizzle-orm";
 import {
   applications,
@@ -14,33 +11,20 @@ import {
   payments,
   photos,
   planVersions,
+  questions,
   subscriptions,
 } from "../../db/schema";
 import type { Db } from "../../db/types";
+import { isUuid } from "../../db/uuid";
 import { lockEmail } from "../applications/convert";
-import { OPEN_CHECKOUT_TTL_MS } from "../billing/checkout";
+import { OPEN_CHECKOUT_TTL_MS } from "../billing/unpaid-checkouts";
 import { billingState } from "../billing/state";
 import { sameName } from "../checkins/export-sort";
 import { localDate } from "../checkins/schedule";
-import { isCoachOnly, isDemo } from "../demo";
+import { isDemo } from "../demo";
 import { normalName } from "./confirm-name";
 import { SWEEP_MIN_AGE_MS } from "./sweep";
 import type { PhotoStore } from "../photos/store";
-
-/**
- * Where convertClientSheet saved its `convert-<clientId>-*.json` backups (scripts/convert-dry-run.ts, since removed)
- * before they moved into the database (the `sheet_backups` table, which deleting the client empties through its
- * cascade); kept so old local files are still removed with their client.
- */
-export const DEFAULT_BACKUP_DIR = join(homedir(), ".local", "share", "coach-platform", "backups");
-
-/**
- * The backups folder the app's delete and sweep look in: none on the coach-only copy, which has no local disk and where
- * no conversion ever writes one, so they skip backups entirely.
- */
-export const appBackupDir = (): string | null => (isCoachOnly() ? null : DEFAULT_BACKUP_DIR);
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export type DeletionCounts = {
   checkins: number;
@@ -52,22 +36,24 @@ export type DeletionCounts = {
   checkouts: number;
   /** Intake forms with their signed waivers: linked to the client, or sent for one of their checkouts. */
   intakes: number;
+  /** Questions sent from the site's question page under the client's email. */
+  questions: number;
   /** Payments kept for tax records, with nothing about the person. */
   paymentsKept: number;
 };
 
-export type DeletionPreview =
+type DeletionPreview =
   | { ok: true; name: string; counts: DeletionCounts; sheetFileId: string | null; refusals: string[] }
   | { ok: false; message: string };
 
 const GONE = "That client no longer exists.";
 const DEMO = "Nobody can be deleted in the shared demo.";
-const LIVE_PLAN = "This person has a monthly plan that has not ended. Cancel it in Stripe first, then delete them.";
+const LIVE_PLAN = "This person has a plan that still renews. Cancel it in Stripe first, then delete them.";
 const PENDING = "A bank payment from this person is still settling. Wait for Stripe to say it was paid or failed.";
 const STARTED = "This person started a checkout in the last 2 days and may still be paying. Try again in an hour. If this still shows then, try again once 2 days have passed.";
 
 /** Unlinked rows with this email, or none when there is no email. */
-const sameEmail = (column: typeof applications.email | typeof checkouts.email, email: string | null) =>
+const sameEmail = (column: typeof applications.email | typeof checkouts.email | typeof questions.email, email: string | null) =>
   email ? sql`lower(${column}) = lower(${email})` : sql`false`;
 
 /** The client's checkouts: linked to them, or not linked to anyone and under their email. */
@@ -90,7 +76,7 @@ type ClientRow = {
 };
 
 /**
- * Whether any of the client's monthly subscriptions may still charge them: one named by a payment or a subscription
+ * Whether any of the client's subscriptions may still charge them: one named by a payment or a subscription
  * row that billingState would not call ended. A subscription with no row counts as active, as it does for billing.
  * Every subscription is checked, not only the current one, so an older plan left running is caught too.
  */
@@ -171,6 +157,7 @@ async function countsFor(tx: Db, c: ClientRow): Promise<DeletionCounts> {
         .from(intakes)
         .where(or(eq(intakes.clientId, c.id), inArray(intakes.checkoutId, tx.select({ id: checkouts.id }).from(checkouts).where(clientCheckouts(c.id, c.email))))),
     ),
+    questions: await n(tx.select({ n: count() }).from(questions).where(sameEmail(questions.email, c.email))),
     paymentsKept: await n(tx.select({ n: count() }).from(payments).where(eq(payments.clientId, c.id))),
   };
 }
@@ -188,22 +175,20 @@ const clientColumns = {
 
 /** What deleting the client would remove, for the confirm screen, and why it cannot be done now (if it cannot). */
 export async function deletionPreview(db: Db, clientId: string, now: Date = new Date()): Promise<DeletionPreview> {
-  if (!UUID.test(clientId)) return { ok: false, message: GONE };
+  if (!isUuid(clientId)) return { ok: false, message: GONE };
   const [c] = await db.select(clientColumns).from(clients).where(eq(clients.id, clientId));
   if (!c) return { ok: false, message: GONE };
   return { ok: true, name: c.displayName, counts: await countsFor(db, c), sheetFileId: c.sheetFileId, refusals: await refusalsFor(db, c, now) };
 }
 
-/** Files on this computer left after the database part: removed now, or still there because removing them failed. */
-export type Leftovers = { photoFilesRemoved: number; backupsRemoved: number; notRemoved: number };
+/** Photo files left after the database part: removed now, or still there because removing them failed. */
+type Leftovers = { photoFilesRemoved: number; notRemoved: number };
 
-export type DeleteResult = { ok: true; counts: DeletionCounts; sheetFileId: string | null; leftovers: Leftovers } | { ok: false; message: string };
+type DeleteResult = { ok: true; counts: DeletionCounts; sheetFileId: string | null; leftovers: Leftovers } | { ok: false; message: string };
 
-export type FileOptions = {
+type FileOptions = {
   /** Opened only when there are photo files to remove; a failure to open counts every one of them as not removed. */
   photoStore: () => Promise<PhotoStore>;
-  /** DEFAULT_BACKUP_DIR when left out; null skips backups (the server has no backups folder). */
-  backupDir?: string | null;
 };
 
 /**
@@ -223,27 +208,27 @@ function namesClient(review: unknown, clientId: string, names: (string | null)[]
 
 /**
  * Deletes a client and everything about them, in one transaction: their applications (linked, or unlinked under their
- * email), checkouts (the same: paid ones and open ones whose session has expired), the client row, which cascades to
- * plan versions and changes, check-ins, tracker days, client weeks, the imported plan log, schedules and exceptions,
- * messages, subscriptions and sheet backups, and the import runs that name them. A successful import run is kept but unlinked and
- * emptied (its Drive id and zip hash stay, so the inbox still trashes that zip from Done after 7 days); a failed one,
- * and one that waited for a client and names them, is deleted. Payments are kept with `client_id` set to null. Photos
- * no other message refers to are deleted. The audit row holds the client id and the counts only.
+ * email), checkouts (the same: paid ones and open ones whose session has expired), the questions sent under their email,
+ * the client row, which cascades to plan versions and changes, check-ins, tracker days, client weeks, the imported plan
+ * log, schedules and exceptions, messages, subscriptions and sheet backups, and the import runs that name them. A
+ * successful import run is kept but unlinked and emptied (its Drive id and zip hash stay, so the inbox still trashes that
+ * zip from Done after 7 days); a failed one, and one that waited for a client and names them, is deleted. Payments are
+ * kept with `client_id` set to null. Photos no other message refers to are deleted. The audit row holds the client id and
+ * the counts only.
  *
- * Refused in the demo, while a monthly plan may still charge them, while a bank payment is settling, while a checkout
- * they started may still be paid (an open one under 48 hours old: normally Stripe's
- * expiry event deletes it within the hour, and this covers a lost one), or when `confirmName` is not their
- * name. Locks in the order the webhook and convert use (checkout and application rows, the email lock, the client row),
- * so a payment or conversion at the same moment either lands first and is refused or found here, or waits and then
- * finds nobody. Only the rows locked here are deleted.
+ * Refused in the demo, while a plan that renews may still charge them, while a bank payment is settling, while a checkout
+ * they started may still be paid (an open one under 48 hours old: normally Stripe's expiry event deletes it within the
+ * hour, and this covers a lost one), or when `confirmName` is not their name. Locks in the order the webhook and convert
+ * use (checkout and application rows, the email lock, the client row), so a payment or conversion at the same moment
+ * either lands first and is refused or found here, or waits and then finds nobody. Of the checkouts and applications, only
+ * the rows locked here are deleted.
  *
- * After the commit it removes the files: those photos' (full and view) and any conversion backups left on disk. A file that cannot
- * be removed, or a photo file changed within the last hour, is counted, not an error; sweepOrphanFiles (./sweep.ts)
- * removes it later.
+ * After the commit it removes those photos' files (full and view). One that cannot be removed, or was changed within the
+ * last hour, is counted, not an error; sweepOrphanFiles (./sweep.ts) removes it later.
  */
 export async function deleteClient(db: Db, clientId: string, confirmName: string, opts: FileOptions, now: Date = new Date()): Promise<DeleteResult> {
   if (isDemo()) return { ok: false, message: DEMO };
-  if (!UUID.test(clientId)) return { ok: false, message: GONE };
+  if (!isUuid(clientId)) return { ok: false, message: GONE };
   const [first] = await db.select({ email: clients.email }).from(clients).where(eq(clients.id, clientId));
   if (!first) return { ok: false, message: GONE };
 
@@ -267,6 +252,7 @@ export async function deleteClient(db: Db, clientId: string, confirmName: string
     if (lockedApps.length > 0) await tx.delete(applications).where(inArray(applications.id, lockedApps.map((a) => a.id)));
     // The refusals above saw no pending and no young open checkout, and the rows are locked, so these are paid or expired.
     if (lockedCheckouts.length > 0) await tx.delete(checkouts).where(inArray(checkouts.id, lockedCheckouts.map((r) => r.id)));
+    await tx.delete(questions).where(sameEmail(questions.email, c.email));
     await tx
       .update(checkinImports)
       .set({ clientId: null, review: [], counts: {}, error: null })
@@ -291,15 +277,15 @@ export async function deleteClient(db: Db, clientId: string, confirmName: string
     return { ok: true as const, counts, sheetFileId: c.sheetFileId, gone };
   });
   if (!outcome.ok) return outcome;
-  return { ok: true, counts: outcome.counts, sheetFileId: outcome.sheetFileId, leftovers: await removeFiles(db, clientId, outcome.gone, opts) };
+  return { ok: true, counts: outcome.counts, sheetFileId: outcome.sheetFileId, leftovers: await removeFiles(db, outcome.gone, opts) };
 }
 
 /**
- * Removes the deleted photos' files and the client's conversion backups. A photo that has a row again (the same photo
- * imported since for someone else) is left alone. Each file that cannot be removed is counted in `notRemoved`.
+ * Removes the deleted photos' files. A photo that has a row again (the same photo imported since for someone else) is
+ * left alone. Each file that cannot be removed is counted in `notRemoved`.
  */
-async function removeFiles(db: Db, clientId: string, refs: { sha256: string; ext: "jpg" | "png" }[], opts: FileOptions): Promise<Leftovers> {
-  const out: Leftovers = { photoFilesRemoved: 0, backupsRemoved: 0, notRemoved: 0 };
+async function removeFiles(db: Db, refs: { sha256: string; ext: "jpg" | "png" }[], opts: FileOptions): Promise<Leftovers> {
+  const out: Leftovers = { photoFilesRemoved: 0, notRemoved: 0 };
   const back = refs.length === 0 ? [] : await db.select({ sha: photos.sha256 }).from(photos).where(inArray(photos.sha256, refs.map((r) => r.sha256)));
   const toRemove = refs.filter((r) => !back.some((b) => b.sha === r.sha256));
   if (toRemove.length > 0) {
@@ -322,28 +308,10 @@ async function removeFiles(db: Db, clientId: string, refs: { sha256: string; ext
       }
     }
   }
-
-  const dir = opts.backupDir === undefined ? DEFAULT_BACKUP_DIR : opts.backupDir;
-  if (dir === null) return out;
-  let names: string[] = [];
-  try {
-    names = await readdir(/* turbopackIgnore: true */ dir);
-  } catch (e) {
-    // No backups folder means no backups; any other failure leaves an unknown number, counted as one.
-    if ((e as NodeJS.ErrnoException).code !== "ENOENT") out.notRemoved += 1;
-  }
-  for (const name of names.filter((f) => f.startsWith(`convert-${clientId}-`) && f.endsWith(".json"))) {
-    try {
-      await rm(join(/* turbopackIgnore: true */ dir, name));
-      out.backupsRemoved += 1;
-    } catch {
-      out.notRemoved += 1;
-    }
-  }
   return out;
 }
 
-export type DeleteApplicationResult = { ok: true; applications: number; checkouts: number } | { ok: false; message: string };
+type DeleteApplicationResult = { ok: true; applications: number; checkouts: number } | { ok: false; message: string };
 
 /**
  * Deletes an applicant who never became a client: this application, any other unlinked one with the same email, and
@@ -354,7 +322,7 @@ export type DeleteApplicationResult = { ok: true; applications: number; checkout
 export async function deleteApplication(db: Db, applicationId: string, confirmName: string, now: Date = new Date()): Promise<DeleteApplicationResult> {
   if (isDemo()) return { ok: false, message: DEMO };
   const missing = { ok: false as const, message: "That application no longer exists." };
-  if (!UUID.test(applicationId)) return missing;
+  if (!isUuid(applicationId)) return missing;
   const [first] = await db.select({ email: applications.email }).from(applications).where(eq(applications.id, applicationId));
   if (!first) return missing;
   return db.transaction(async (tx): Promise<DeleteApplicationResult> => {

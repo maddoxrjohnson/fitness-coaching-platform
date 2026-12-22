@@ -1,0 +1,334 @@
+/* The coach dashboard. */
+
+.status-badge {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px 5px 8px;
+  border-radius: var(--radius-pill);
+  font-family: var(--font-text);
+  font-size: var(--text-caption);
+  font-weight: var(--font-weight-semibold);
+  line-height: 1;
+  white-space: nowrap;
+}
+.status-badge svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+}
+.logo-on-light {
+  display: none;
+}
+:root[data-theme="light"] .logo-on-light {
+  display: block;
+}
+:root[data-theme="light"] .logo-on-dark {
+  display: none;
+}
+
+.dash {
+  min-height: 100svh;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-size: var(--text-body-sm);
+  line-height: var(--leading-table);
+}
+.dash-display {
+  font-family: var(--font-text);
+  font-weight: var(--font-weight-bold);
+}
+.dash-muted {
+  color: var(--color-text-muted);
+}
+.dash-top {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3) var(--space-4);
+  flex-wrap: wrap;
+  padding: var(--space-4) clamp(16px, 3vw, 28px);
+}
+.dash-panel {
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+}
+.dash-badge {
+  border: 1px solid var(--color-border-control);
+  color: var(--color-text-muted);
+  border-radius: var(--radius-pill);
+  padding: 3px 12px;
+  font-size: var(--text-caption);
+}
+.dash-shell {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 28px;
+  padding: 8px clamp(16px, 3vw, 28px) 40px;
+  align-items: flex-start;
+}
+.dash-side {
+  flex: 1 1 340px;
+  max-width: 400px;
+  min-width: 0;
+}
+.dash-main {
+  flex: 999 1 580px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 22px;
+  background: var(--color-surface);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-panel);
+  padding: clamp(16px, 3vw, 28px);
+}
+.dash-group {
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-muted);
+  font-size: var(--text-caption);
+  margin: 0 0 8px 4px;
+}
+.dash-list {
+  list-style: none;
+  margin: 0 0 20px;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.dash-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 60px;
+  box-sizing: border-box;
+  padding: 10px 14px;
+  border-radius: var(--radius-control);
+  border: 1px solid transparent;
+  color: var(--color-text);
+  text-decoration: none;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+.dash-row:hover {
+  background: var(--color-surface-hover);
+}
+.dash-row.is-active {
+  border-color: var(--color-border-control);
+  background: var(--color-surface-hover);
+}
+.dash-avatar {
+  flex: none;
+  width: 36px;
+  height: 36px;
+  border-radius: 50%;
+  background: var(--color-surface-hover);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+}
+.is-active .dash-avatar {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+.dash-btn {
+  height: 44px;
+  padding: 0 20px;
+  border-radius: var(--radius-pill);
+  font-size: var(--text-body-sm);
+  font-weight: var(--font-weight-semibold);
+  display: inline-flex;
+  align-items: center;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background var(--duration-fast) var(--ease-out);
+}
+.dash-btn:disabled,
+.dash-btn[aria-disabled="true"] {
+  opacity: 0.6;
+  cursor: default;
+}
+.dash-btn-primary {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  border: 0;
+}
+.dash-btn-primary:hover:not(:disabled) {
+  background: var(--color-primary-hover);
+}
+.dash-btn-ghost {
+  background: transparent;
+  color: var(--color-text);
+  border: 1px solid var(--color-border-control);
+  font-weight: var(--font-weight-medium);
+}
+.dash-btn-ghost:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+/* deletes for good; the error colour, outlined so it reads in both themes */
+.dash-btn-danger {
+  background: transparent;
+  color: var(--color-error);
+  border: 1px solid var(--color-error);
+}
+.dash-btn-danger:hover:not(:disabled) {
+  background: var(--color-surface-hover);
+}
+.dash-hr {
+  height: 1px;
+  background: var(--color-border);
+  border: 0;
+  margin: 0;
+}
+.dash-photos {
+  position: relative;
+  border-radius: var(--radius-control);
+  overflow: hidden;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 2px;
+  background: var(--color-bg);
+}
+.dash-photo {
+  aspect-ratio: 4 / 3;
+  display: flex;
+  align-items: flex-end;
+  padding: 14px;
+  font-size: var(--text-caption);
+  font-weight: var(--font-weight-semibold);
+}
+.dash-timeline {
+  position: relative;
+  padding-left: 22px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+.dash-timeline::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 1px;
+  background: var(--color-border-control);
+}
+.dash-dot {
+  position: absolute;
+  left: -22px;
+  top: 7px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--color-border-control);
+}
+.dash-dot.is-new {
+  background: var(--color-primary);
+}
+.dash-input {
+  width: 100%;
+  box-sizing: border-box;
+  height: 38px;
+  background: var(--color-bg);
+  border: 1px solid var(--color-border-control);
+  border-radius: var(--radius-control);
+  color: var(--color-text);
+  padding: 0 10px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+/* A textarea's height comes from its rows (or a min-height class), not the one-line inputs' 38px. */
+textarea.dash-input {
+  height: auto;
+  padding: 8px 10px;
+}
+/* Edited since the last save: the tint and a 3px left edge (the edge carries the meaning, brand guide "Plan editor marks"). */
+.dash-input[data-changed="true"] {
+  background-color: var(--color-changed);
+  box-shadow: inset 3px 0 0 var(--color-changed-edge);
+}
+/* 2px error border, drawn as border plus inset ring so the field keeps its size (as .apply-input) */
+.dash-input[aria-invalid="true"] {
+  border-color: var(--color-error);
+  box-shadow: inset 0 0 0 1px var(--color-error);
+}
+/* Both marks: the 2px error border on top, the edge just inside it. */
+.dash-input[data-changed="true"][aria-invalid="true"] {
+  box-shadow: inset 0 0 0 1px var(--color-error), inset 4px 0 0 var(--color-changed-edge);
+}
+/* Forced colours (Windows high contrast) drop the shadows and the tint and repaint borders in one system colour, so
+   both marks are redrawn there: edited as a 4px left border in Highlight (its 3px of padding given back, so the field
+   keeps its size), invalid as a dashed outline in CanvasText, which gives way to the focus ring while focused. */
+@media (forced-colors: active) {
+  .dash-input[data-changed="true"] {
+    border-left: 4px solid Highlight;
+    padding-left: 7px;
+  }
+  /* Gradients are dropped too, the menu's chevron among them: the browser's own arrow comes back. */
+  select.apply-input {
+    appearance: auto;
+  }
+  :is(.dash-input, .apply-input)[aria-invalid="true"]:not(:focus-visible) {
+    outline: 2px dashed CanvasText;
+    outline-offset: 2px;
+  }
+}
+.dash-table {
+  width: 100%;
+  border-collapse: collapse;
+}
+.dash-table th,
+.dash-table td {
+  padding: 6px 6px;
+  text-align: left;
+  font-weight: 400;
+}
+.dash-table thead th {
+  color: var(--color-text-muted);
+  font-size: var(--text-caption);
+}
+.dash-err {
+  color: var(--color-error);
+  font-size: var(--text-caption);
+}
+@media (prefers-reduced-motion: reduce) {
+  .dash-btn,
+  .dash-row {
+    transition: none;
+  }
+}
+
+/* plan editor tabs and meal rows */
+.dash-tab {
+  height: 38px;
+  padding: 0 16px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--color-border-control);
+  background: transparent;
+  color: var(--color-text);
+  font: inherit;
+  cursor: pointer;
+}
+.dash-tab[aria-selected="true"] {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  border-color: var(--color-primary);
+  font-weight: var(--font-weight-semibold);
+}
+.dash-meal {
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-control);
+  padding: 12px 14px 8px;
+}
+.dash-meal .dash-table td,
+.dash-meal .dash-table th {
+  padding: 4px 6px;
+}
+.dash-num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+  white-space: nowrap;
+}

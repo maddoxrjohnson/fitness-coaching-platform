@@ -1,6 +1,7 @@
 import { eq } from "drizzle-orm";
 import { auditLog, siteSettings } from "../../db/schema";
 import type { Db } from "../../db/types";
+import { isTimeZone } from "./schedule";
 
 /** How to read the coach's chat exports: the phone's zone and date order, and the names the coach appears under. */
 export type ImportSettings = {
@@ -15,22 +16,13 @@ const KEY = "checkin_import";
 const MAX_COACH_NAMES = 5;
 const MAX_NAME = 80;
 
-function validZone(z: string): boolean {
-  try {
-    new Intl.DateTimeFormat("en-US", { timeZone: z });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export function validateImportSettings(
   raw: unknown,
 ): { ok: true; value: ImportSettings } | { ok: false; errors: Record<string, string> } {
   const r = (raw ?? {}) as { phoneTimeZone?: unknown; dateOrder?: unknown; coachNames?: unknown };
   const errors: Record<string, string> = {};
   const phoneTimeZone = typeof r.phoneTimeZone === "string" ? r.phoneTimeZone.trim() : "";
-  if (phoneTimeZone === "" || !validZone(phoneTimeZone)) errors.phoneTimeZone = "Pick the phone's time zone";
+  if (phoneTimeZone === "" || !isTimeZone(phoneTimeZone)) errors.phoneTimeZone = "Pick the phone's time zone";
   const dateOrder = r.dateOrder;
   if (dateOrder !== "MDY" && dateOrder !== "DMY") errors.dateOrder = "Pick month-first or day-first dates";
   const names = Array.isArray(r.coachNames) ? r.coachNames.map((n) => (typeof n === "string" ? n.trim() : "")) : [];

@@ -2,8 +2,9 @@
 
 import { useActionState, useState } from "react";
 import { saveAlertsAction, sendTestAlertAction } from "@/app/app/alert-actions";
-import type { SettingsFormState } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import { FormMessage, submitWithoutReset } from "./checkins/form-bits";
+import OneButtonForm from "./OneButtonForm";
 
 /** Alerts on or off. Controlled and submitted without a form reset (see submitWithoutReset), so the tick stays. */
 export function AlertsSwitchForm({ enabled }: { enabled: boolean }) {
@@ -27,15 +28,5 @@ export function AlertsSwitchForm({ enabled }: { enabled: boolean }) {
 
 /** "Send a test alert": one fixed email from the connected account to itself. */
 export function SendTestAlertForm() {
-  const [state, formAction, pending] = useActionState(sendTestAlertAction, { status: "idle" } as SettingsFormState);
-  return (
-    <form action={formAction} className="flex flex-col gap-2">
-      <div>
-        <button type="submit" className="dash-btn dash-btn-ghost" disabled={pending}>
-          {pending ? "Sending" : "Send a test alert"}
-        </button>
-      </div>
-      <FormMessage state={state} />
-    </form>
-  );
+  return <OneButtonForm action={sendTestAlertAction} label="Send a test alert" busy="Sending" />;
 }

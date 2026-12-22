@@ -1,4 +1,5 @@
 import Link from "next/link";
+import { needsYou } from "@/lib/dashboard/needs-you";
 import type { ClientListItem } from "@/lib/dashboard/queries";
 import NeedsReviewBadge from "./checkins/NeedsReviewBadge";
 import StatusBadge from "./StatusBadge";
@@ -37,8 +38,8 @@ export default function ClientList({
   /** How many are on the Pipeline but not on this list yet. */
   onboarding?: number;
 }) {
-  const needs = clients.filter((c) => c.status.needsAttention || c.reviewCount > 0);
-  const rest = clients.filter((c) => !c.status.needsAttention && c.reviewCount === 0);
+  const needs = clients.filter(needsYou);
+  const rest = clients.filter((c) => !needsYou(c));
   return (
     <nav aria-label="Clients">
       <form action="/app" method="get" role="search" className="mb-[18px] flex gap-2">

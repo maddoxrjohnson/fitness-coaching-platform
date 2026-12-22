@@ -1,6 +1,7 @@
 import { and, count, eq, gt, sql } from "drizzle-orm";
 import { payments, siteSettings } from "../../db/schema";
 import type { Db } from "../../db/types";
+import { isIsoInstant } from "../iso-instant";
 
 const KEY = "pipeline_seen_at";
 
@@ -22,8 +23,6 @@ export async function countNewPayments(db: Db): Promise<number> {
   return row?.n ?? 0;
 }
 
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
-
 /**
  * Records that the coach has seen payments up to `given` (the latest recorded-at the Pipeline page showed, as ISO).
  * The value comes from the browser, so it is checked and clamped to no later than now. The mark only moves forward: a
@@ -31,9 +30,8 @@ const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
  * already at or past it.
  */
 export async function markPipelineSeen(db: Db, given: unknown, now: Date = new Date()): Promise<boolean> {
-  if (typeof given !== "string" || !ISO.test(given)) return false;
+  if (!isIsoInstant(given)) return false;
   const at = new Date(given);
-  if (Number.isNaN(at.getTime())) return false;
   const value = (at > now ? now : at).toISOString();
   // One statement, so two tabs at once still keep the later mark. Every value under this key is written here as ISO.
   // Returns whether the mark moved, so the caller refreshes the layout only then.

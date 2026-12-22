@@ -2,49 +2,44 @@
 
 import { useActionState, useState } from "react";
 import { type PricingFormState, savePricingAction } from "@/app/app/actions";
-import { type Pricing, formatPrice, upfrontSummary, validatePricing } from "@/lib/site/pricing";
+import { type Pricing, TERMS, formatPrice, monthsLabel, termTotal, validatePricing } from "@/lib/site/pricing";
 
+/** The price per month of each term. The terms themselves are fixed (TERMS). */
 export default function PricingForm({ current }: { current: Pricing }) {
   const [state, formAction, pending] = useActionState(savePricingAction, { status: "idle" } as PricingFormState);
   // Controlled, so a rejected save keeps what was typed (React resets uncontrolled fields after a form action).
-  const [monthly, setMonthly] = useState(String(current.monthly.perMonth));
-  const [upfront, setUpfront] = useState(String(current.upfront.perMonth));
-  const [minMonths, setMinMonths] = useState(String(current.upfront.minMonths));
-  const draft = validatePricing({ monthly, upfront, minMonths }, current.currency);
-  const err = (k: string) =>
-    state.errors?.[k] ? (
-      <div className="dash-err" id={`err-pricing-${k}`}>
-        {state.errors[k]}
-      </div>
-    ) : null;
-  const field = (k: string) => ({
-    "aria-invalid": state.errors?.[k] ? true : undefined,
-    "aria-describedby": state.errors?.[k] ? `err-pricing-${k}` : undefined,
-  });
+  const [prices, setPrices] = useState({ 1: String(current.perMonth[1]), 3: String(current.perMonth[3]), 6: String(current.perMonth[6]) });
+  const draft = validatePricing(prices, current.currency);
 
   return (
     <form action={formAction} className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start gap-4">
-        <label className="flex w-[170px] flex-col gap-1">
-          <span className="dash-muted text-[13px]">Month to month, per month ($)</span>
-          <input className="dash-input" name="monthly" inputMode="numeric" value={monthly} onChange={(e) => setMonthly(e.target.value)} {...field("monthly")} />
-          {err("monthly")}
-        </label>
-        <label className="flex w-[170px] flex-col gap-1">
-          <span className="dash-muted text-[13px]">Paid upfront, per month ($)</span>
-          <input className="dash-input" name="upfront" inputMode="numeric" value={upfront} onChange={(e) => setUpfront(e.target.value)} {...field("upfront")} />
-          {err("upfront")}
-        </label>
-        <label className="flex w-[170px] flex-col gap-1">
-          <span className="dash-muted text-[13px]">Upfront minimum, months</span>
-          <input className="dash-input" name="minMonths" inputMode="numeric" value={minMonths} onChange={(e) => setMinMonths(e.target.value)} {...field("minMonths")} />
-          {err("minMonths")}
-        </label>
+        {TERMS.map((term) => {
+          const error = state.errors?.[term];
+          return (
+            <label key={term} className="flex w-[170px] flex-col gap-1">
+              <span className="dash-muted text-[13px]">{monthsLabel(term)}, per month ($)</span>
+              <input
+                className="dash-input"
+                name={`perMonth${term}`}
+                inputMode="numeric"
+                value={prices[term]}
+                onChange={(e) => setPrices((p) => ({ ...p, [term]: e.target.value }))}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? `err-pricing-${term}` : undefined}
+              />
+              {error ? (
+                <div className="dash-err" id={`err-pricing-${term}`}>
+                  {error}
+                </div>
+              ) : null}
+            </label>
+          );
+        })}
       </div>
       {draft.ok ? (
         <p className="dash-muted m-0 text-[13px]">
-          The website will say: from {formatPrice(upfrontSummary(draft.value).total, current.currency)} for {draft.value.upfront.minMonths} months
-          {upfrontSummary(draft.value).saved > 0 ? `, saving ${formatPrice(upfrontSummary(draft.value).saved, current.currency)}` : ""}.
+          Clients pay {TERMS.map((term) => `${formatPrice(termTotal(draft.value, term), current.currency)} for ${monthsLabel(term)}`).join(", ")}.
         </p>
       ) : null}
       <div>

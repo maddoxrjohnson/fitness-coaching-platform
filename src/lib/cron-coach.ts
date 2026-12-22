@@ -1,13 +1,9 @@
 import type { Db } from "../db/types";
 import type { CoachPassResult } from "./checkins/coach-pass";
-import { MIN_CRON_SECRET, sameSecret } from "./cron-purge";
+import { type CronRequest, NO_STORE, refuseCron } from "./cron-auth";
 import { errorFields } from "./log/error-fields";
 
-export type CronCoachInput = {
-  /** CRON_SECRET; unset or shorter than MIN_CRON_SECRET turns the route off. */
-  secret: string | undefined;
-  /** The request's Authorization header. */
-  authorization: string | null;
+export type CronCoachInput = CronRequest & {
   isDemo: boolean;
   /** The public-only copy: the coach pass runs on the coach project only. */
   siteOnly: boolean;
@@ -31,16 +27,15 @@ export type CronCoachInput = {
  * code only.
  */
 export async function cronCoach(i: CronCoachInput): Promise<Response> {
-  const noStore = { "cache-control": "no-store" };
-  if (!i.secret || i.secret.length < MIN_CRON_SECRET || i.isDemo || i.siteOnly || !i.googleDb) return new Response("Not found", { status: 404, headers: noStore });
-  if (!sameSecret(i.authorization ?? "", `Bearer ${i.secret}`)) return new Response("Unauthorized", { status: 401, headers: noStore });
-  if (!i.inboxEnabled) return Response.json({ inbox: "off" }, { headers: noStore });
+  const refused = refuseCron(i, i.isDemo || i.siteOnly || !i.googleDb);
+  if (refused) return refused;
+  if (!i.inboxEnabled) return Response.json({ inbox: "off" }, { headers: NO_STORE });
   try {
     const result = await i.pass(await i.getDb(), i.deadline);
-    if (!result.ran) return Response.json({ busy: true }, { headers: noStore });
-    return Response.json(result, { headers: noStore });
+    if (!result.ran) return Response.json({ busy: true }, { headers: NO_STORE });
+    return Response.json(result, { headers: NO_STORE });
   } catch (err) {
     console.error("cron coach failed", errorFields(err));
-    return new Response("Coach pass failed", { status: 500, headers: noStore });
+    return new Response("Coach pass failed", { status: 500, headers: NO_STORE });
   }
 }

@@ -6,18 +6,14 @@
  * first foods of each category in the imported bank. Does nothing if the fake client already exists.
  */
 import { asc, eq } from "drizzle-orm";
-import { drizzle } from "drizzle-orm/postgres-js";
-import postgres from "postgres";
 import { checkinSchedules, foods, clients, tspOptions } from "../src/db/schema";
-import * as schema from "../src/db/schema";
-import type { Db } from "../src/db/types";
 import { buildFoodBank } from "../src/lib/nutrition/calc";
 import { savePlan } from "../src/lib/plan/save";
 import { dayTotals } from "../src/lib/plan/totals";
 import { DIETS, type Slot, emptyPlan } from "../src/lib/plan/types";
-import { printableError } from "../src/lib/sheets/google-api";
+import { run, withDb } from "./cli";
 
-export const FAKE_CLIENT_NAME = "Test Client (fictional)";
+const FAKE_CLIENT_NAME = "Test Client (fictional)";
 
 async function main() {
   const url = process.env.DATABASE_URL;
@@ -25,9 +21,7 @@ async function main() {
   const host = new URL(url).hostname;
   if (host !== "127.0.0.1" && host !== "localhost") throw new Error(`refusing a non-local database (${host})`);
 
-  const sql = postgres(url, { max: 1 });
-  const db = drizzle(sql, { schema }) as unknown as Db;
-  try {
+  await withDb(url, async (db) => {
     const existing = await db.select({ id: clients.id }).from(clients).where(eq(clients.displayName, FAKE_CLIENT_NAME));
     if (existing.length) {
       console.log(`already there: ${FAKE_CLIENT_NAME} (${existing[0].id})`);
@@ -82,12 +76,7 @@ async function main() {
       return { c, version };
     });
     console.log(`added ${FAKE_CLIENT_NAME} (${c.id}) with plan version ${version}`);
-  } finally {
-    await sql.end();
-  }
+  });
 }
 
-main().catch((e) => {
-  console.error(printableError(e));
-  process.exit(1);
-});
+run(main);

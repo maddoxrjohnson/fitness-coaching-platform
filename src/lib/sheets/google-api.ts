@@ -7,8 +7,6 @@ import { type GoogleFiles, cleanGoogleFiles, getGoogleFiles, storedToken } from 
 import { openToken, tokenKey } from "../google/token-crypto";
 import type { GoogleApi } from "./google-api-type";
 
-export { googleStore } from "../google/env";
-
 /**
  * Where the Google credentials and ids live: outside the repo, mode 600, one directory per machine. Files:
  * oauth-client.json (Desktop OAuth client), oauth-token.json (refresh token), prepared-template-id (the private
@@ -108,6 +106,22 @@ export class GoogleNotConnected extends GoogleTokenExpired {
 /** Long ids in a URL or error text are replaced so a failure message never carries a file id. */
 export const redact = (text: string) => text.replace(/[A-Za-z0-9_-]{25,}/g, "<id>");
 
+/** A failed database query as drizzle words it, "Failed query: ... params: ...", the query's values included. */
+const isFailedQuery = (message: string) => message.startsWith("Failed query");
+
+/** Any thrown value's text for a message to the coach, as `printableError` gives it. */
+export const errorReason = (e: unknown): string => (e instanceof Error ? printableError(e) : "unknown error");
+
+/**
+ * What a sheet button says when its step throws: an expired connection's own message, any other with long ids replaced.
+ * A failed database query is thrown on, for the action's wrapper (safeAction) to log by code and answer.
+ */
+export function googleFailure(e: unknown): string {
+  if (e instanceof GoogleTokenExpired) return e.message;
+  if (e instanceof Error && isFailedQuery(e.message)) throw e;
+  return errorReason(e);
+}
+
 /**
  * An error's text for a script to print. A failed database query's message (drizzle's "Failed query: ... params: ...")
  * carries the query's parameters, which can be a client's name or a whole plan, so only the driver's error code is
@@ -115,13 +129,13 @@ export const redact = (text: string) => text.replace(/[A-Za-z0-9_-]{25,}/g, "<id
  */
 export function printableError(e: unknown): string {
   const message = e instanceof Error ? e.message : String(e);
-  if (!message.startsWith("Failed query")) return redact(message);
+  if (!isFailedQuery(message)) return redact(message);
   const code = e instanceof Error ? (e.cause as { code?: unknown } | undefined)?.code : undefined;
   return `a database query failed${typeof code === "string" ? ` (${code})` : ""}; nothing more is shown, since the query holds private values. Check that the database DATABASE_URL names is reachable and migrated.`;
 }
 
 /** The longest a single Sheets or Drive API call may take in a server pass, so a stuck call fails instead of hanging it. */
-export const API_CALL_MS = 120_000;
+const API_CALL_MS = 120_000;
 
 /**
  * A timeout for one Google call: `capMs`, cut to the time left before `until` (the server pass's hard end) when there

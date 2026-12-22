@@ -27,7 +27,7 @@ const { FORM_CHANGED } = await import("@/lib/intake/form-data");
 // A fictional payer's answers.
 function form(token: string, over: Record<string, string | string[]> = {}): FormData {
   const f = new FormData();
-  const fields = { t: token, goal: "Build muscle", "birthDate-month": "3", "birthDate-day": "14", "birthDate-year": "2001", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "2", agree: "on", signedName: "Avery Test", waiverVersion: "1", waiverSha256: WAIVER.sha256, formVersion: String(INTAKE_FORM_VERSION), ...over };
+  const fields = { t: token, goal: "Build muscle", "birthDate-month": "3", "birthDate-day": "14", "birthDate-year": "2001", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "2", call: "no", agree: "on", signedName: "Avery Test", waiverVersion: "1", waiverSha256: WAIVER.sha256, formVersion: String(INTAKE_FORM_VERSION), ...over };
   for (const [k, v] of Object.entries(fields)) for (const one of Array.isArray(v) ? v : [v]) f.append(k, one);
   return f;
 }
@@ -74,11 +74,17 @@ describe("submitIntakeAction", () => {
 
   it("accepts the form exactly as the page's form builds it, waiver version and hash included", async () => {
     const token = await pendingCheckout();
-    const values = { goal: "Build muscle", "birthDate-month": "3", "birthDate-day": "14", "birthDate-year": "2001", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "2", restDays: ["0"] };
+    const values = { goal: "Build muscle", "birthDate-month": "3", "birthDate-day": "14", "birthDate-year": "2001", height: "5 ft 10", weight: "185 lb", health: "None", checkinDay: "2", call: "no", restDays: ["0"] };
     const data = intakeFormData({ token, values, agree: true, signedName: "Avery Test", waiverVersion: String(WAIVER.version), waiverSha256: WAIVER.sha256 });
     expect(await submitIntakeAction({ status: "idle" }, data)).toEqual({ status: "sent" });
     const [row] = await db.select().from(schema.intakes);
     expect(row).toMatchObject({ waiverVersion: WAIVER.version, waiverSha256: WAIVER.sha256, answers: expect.objectContaining({ restDays: ["0"], birthDate: "2001-03-14" }) });
+  });
+
+  it("never sends a question the page did not ask: the call's times after a no", () => {
+    const base = { token: "t", agree: true, signedName: "Avery Test", waiverVersion: "1", waiverSha256: WAIVER.sha256 };
+    expect(intakeFormData({ ...base, values: { call: "no", callTimes: "Mornings" } }).has("callTimes")).toBe(false);
+    expect(intakeFormData({ ...base, values: { call: "yes", callTimes: "Mornings" } }).get("callTimes")).toBe("Mornings");
   });
 
   it("asks a page from before the questions changed to reload, without saving: one that sends no version, or another", async () => {

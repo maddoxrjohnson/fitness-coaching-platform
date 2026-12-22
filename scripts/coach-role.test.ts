@@ -28,7 +28,7 @@ import { getPricing, savePricing } from "../src/lib/site/pricing-store";
 
 const COACH_SQL = readFileSync("scripts/coach-role.sql", "utf8");
 const NOW = new Date("2026-11-23T03:00:00Z");
-const SAVED: Pricing = { currency: "USD", monthly: { perMonth: 200 }, upfront: { perMonth: 160, minMonths: 4 } };
+const SAVED: Pricing = { currency: "USD", perMonth: { 1: 200, 3: 160, 6: 130 } };
 
 let pg: PGlite;
 let db: ReturnType<typeof drizzle<typeof schema>>;
@@ -317,7 +317,7 @@ describe("coach code paths as coach_app", () => {
     await asCoach(async () => {
       const [w] = await db
         .insert(schema.checkouts)
-        .values({ name: "Jordan Test", email: "jordan@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "upfront", months: 4, amountCents: 64000, currency: "USD", status: "waitlist", intakeNeeded: true, waitlistedAt: NOW })
+        .values({ name: "Jordan Test", email: "jordan@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "upfront", months: 3, amountCents: 48000, currency: "USD", status: "waitlist", intakeNeeded: true, waitlistedAt: NOW })
         .returning({ id: schema.checkouts.id });
       await db.update(schema.checkouts).set({ offerTokenHash: "h", offeredAt: NOW }).where(eq(schema.checkouts.id, w.id));
       await db.delete(schema.checkouts).where(eq(schema.checkouts.id, w.id));
@@ -328,7 +328,7 @@ describe("coach code paths as coach_app", () => {
   it("offers a spot through offerSpot, replacing an earlier link, with an audit row", async () => {
     const [w] = await db
       .insert(schema.checkouts)
-      .values({ name: "Jordan Test", email: "jordan@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "upfront", months: 4, amountCents: 64000, currency: "USD", status: "waitlist", intakeNeeded: true, waitlistedAt: NOW })
+      .values({ name: "Jordan Test", email: "jordan@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "upfront", months: 3, amountCents: 48000, currency: "USD", status: "waitlist", intakeNeeded: true, waitlistedAt: NOW })
       .returning({ id: schema.checkouts.id });
     await db.insert(schema.intakes).values({ checkoutId: w.id, formVersion: 1, answers: {}, checkinWeekday: 1, waiverVersion: 1, waiverSha256: "x", signedName: "Jordan Test", signedAt: NOW });
     const first = await asCoach(() => offerSpot(db, w.id));
@@ -345,7 +345,7 @@ describe("coach code paths as coach_app", () => {
     const [client] = await db.insert(schema.clients).values({ displayName: "Avery Test", timezone: "UTC" }).returning({ id: schema.clients.id });
     const [co] = await db
       .insert(schema.checkouts)
-      .values({ name: "Avery Test", email: "avery@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "upfront", months: 4, amountCents: 64000, currency: "USD", status: "paid", clientId: client.id, paidAt: NOW })
+      .values({ name: "Avery Test", email: "avery@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "upfront", months: 3, amountCents: 48000, currency: "USD", status: "paid", clientId: client.id, paidAt: NOW })
       .returning({ id: schema.checkouts.id });
     try {
       await asCoach(async () => {
@@ -419,9 +419,9 @@ describe("coach code paths as coach_app", () => {
       await db.update(schema.clients).set({ email: "avery@example.com", phone: "(555) 555-0100" }).where(eq(schema.clients.id, id));
       // A conversion backup goes with the client through the cascade, which needs no DELETE on it.
       await db.insert(schema.sheetBackups).values({ clientId: id, kind: "convert", data: {} });
-      return deleteClient(db, id, "Avery Test", { photoStore: async () => fakeStore, backupDir: "/nonexistent/coach-role-test" }, NOW);
+      return deleteClient(db, id, "Avery Test", { photoStore: async () => fakeStore }, NOW);
     });
-    expect(result).toMatchObject({ ok: true, leftovers: { photoFilesRemoved: 0, backupsRemoved: 0, notRemoved: 0 } });
+    expect(result).toMatchObject({ ok: true, leftovers: { photoFilesRemoved: 0, notRemoved: 0 } });
     expect(removed).toEqual([]);
     expect(await db.select().from(schema.clients)).toHaveLength(0);
     expect(await db.select().from(schema.sheetBackups)).toHaveLength(0);

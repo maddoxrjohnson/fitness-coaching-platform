@@ -9,7 +9,10 @@ import ScheduleForm from "@/components/dashboard/checkins/ScheduleForm";
 import ShowDateForm from "@/components/dashboard/checkins/ShowDateForm";
 import StageForm from "@/components/dashboard/checkins/StageForm";
 import TemplateChoiceForm from "@/components/dashboard/checkins/TemplateChoiceForm";
+import ApplicationAnswers from "@/components/dashboard/pipeline/ApplicationAnswers";
 import NoteForm from "@/components/dashboard/pipeline/NoteForm";
+import { coachDate } from "@/components/dashboard/coach-time";
+import { timeZoneName } from "@/components/dashboard/format";
 import WhatsappNameForm from "@/components/dashboard/checkins/WhatsappNameForm";
 import { getDb } from "@/db/client";
 import { listClientApplications } from "@/lib/applications/store";
@@ -17,25 +20,14 @@ import { requireCoach } from "@/lib/auth";
 import { isSheetConverted } from "@/lib/bring-in/state";
 import { getClientTemplate, listTemplates } from "@/lib/checkins/questionnaire-store";
 import { localDate, sheetWeeksDiffer } from "@/lib/checkins/schedule";
-import { describeRule } from "@/lib/checkins/schedule-labels";
+import { dayYearLabel, describeRule } from "@/lib/checkins/schedule-labels";
 import { getWhatsappName } from "@/lib/checkins/whatsapp-name";
 import { getClientStage } from "@/lib/clients/stage";
 import { getClientDetail } from "@/lib/dashboard/queries";
-import { COACH_TIMEZONE, getNow, isDemo } from "@/lib/demo";
+import { getNow, isDemo } from "@/lib/demo";
 import { deletionPreview } from "@/lib/people/delete";
 
 const DEFAULT_RULE = { days: [1], mainWeekday: 1, perDay: 1, photoGapMinutes: 180, deadlineHour: 12 };
-
-const fmtDate = (d: string) =>
-  new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", year: "numeric" }).format(
-    new Date(`${d}T00:00:00Z`),
-  );
-
-const appliedOn = new Intl.DateTimeFormat("en-US", { timeZone: COACH_TIMEZONE, day: "numeric", month: "short", year: "numeric" });
-
-function tzName(tz: string, at: Date): string {
-  return new Intl.DateTimeFormat("en-US", { timeZone: tz, timeZoneName: "long" }).formatToParts(at).find((p) => p.type === "timeZoneName")?.value ?? tz;
-}
 
 async function Settings({ params }: { params: Promise<{ id: string }> }) {
   await connection();
@@ -62,7 +54,7 @@ async function Settings({ params }: { params: Promise<{ id: string }> }) {
   const started = [...rules].reverse().find((r) => r.effectiveFrom <= today) ?? null;
   const inForce = started ?? rules[0] ?? null;
   const upcoming = rules.filter((r) => r.effectiveFrom > today && r !== inForce);
-  const zoneName = tzName(detail.timezone, now);
+  const zoneName = timeZoneName(detail.timezone, now);
 
   return (
     <div className="dash-shell">
@@ -81,22 +73,9 @@ async function Settings({ params }: { params: Promise<{ id: string }> }) {
           <section key={a.id} className="dash-panel flex flex-col gap-3 p-5">
             <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
               <h2 className="m-0 text-[14px] font-semibold">Application</h2>
-              <span className="dash-muted text-[13px]">{appliedOn.format(a.createdAt)}</span>
+              <span className="dash-muted text-[13px]">{coachDate(a.createdAt)}</span>
             </div>
-            <div>
-              <div className="dash-muted text-[13px]">Working toward</div>
-              <p className="m-0 whitespace-pre-wrap">{a.goal}</p>
-            </div>
-            <div>
-              <div className="dash-muted text-[13px]">Training so far</div>
-              <p className="m-0 whitespace-pre-wrap">{a.experience}</p>
-            </div>
-            {a.notes ? (
-              <div>
-                <div className="dash-muted text-[13px]">Anything else</div>
-                <p className="m-0 whitespace-pre-wrap">{a.notes}</p>
-              </div>
-            ) : null}
+            <ApplicationAnswers goal={a.goal} experience={a.experience} notes={a.notes} />
             <NoteForm id={a.id} current={a.coachNote} />
           </section>
         ))}
@@ -121,12 +100,12 @@ async function Settings({ params }: { params: Promise<{ id: string }> }) {
             <li>
               {inForce && started ? (
                 <>
-                  <span className="dash-muted">In force now (since {fmtDate(inForce.effectiveFrom)}):</span> {describeRule(inForce)}
+                  <span className="dash-muted">In force now (since {dayYearLabel(inForce.effectiveFrom)}):</span> {describeRule(inForce)}
                 </>
               ) : inForce ? (
                 <>
                   <span className="dash-muted">
-                    Starts {fmtDate(inForce.effectiveFrom)} and also covers the days before it (earlier check-ins are judged by it, and the
+                    Starts {dayYearLabel(inForce.effectiveFrom)} and also covers the days before it (earlier check-ins are judged by it, and the
                     sheet shows its main day):
                   </span>{" "}
                   {describeRule(inForce)}
@@ -137,7 +116,7 @@ async function Settings({ params }: { params: Promise<{ id: string }> }) {
             </li>
             {upcoming.map((r) => (
               <li key={r.effectiveFrom}>
-                <span className="dash-muted">From {fmtDate(r.effectiveFrom)}:</span> {describeRule(r)}
+                <span className="dash-muted">From {dayYearLabel(r.effectiveFrom)}:</span> {describeRule(r)}
               </li>
             ))}
           </ul>
@@ -149,7 +128,7 @@ async function Settings({ params }: { params: Promise<{ id: string }> }) {
               The sheet&apos;s weekly averages run from the client&apos;s start date, so they won&apos;t match the app&apos;s weeks.
             </p>
           ) : null}
-          <ScheduleForm clientId={detail.id} initial={inForce ?? upcoming[0] ?? DEFAULT_RULE} today={today} zoneName={zoneName} />
+          <ScheduleForm clientId={detail.id} initial={inForce ?? DEFAULT_RULE} today={today} zoneName={zoneName} />
         </div>
 
         <hr className="dash-hr" />

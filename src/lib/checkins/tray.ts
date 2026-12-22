@@ -10,11 +10,14 @@ import { randomUUID } from "node:crypto";
 import { and, asc, count, eq, inArray, isNull, max } from "drizzle-orm";
 import { auditLog, checkinMessages, checkins, clients, photos } from "../../db/schema";
 import type { Db } from "../../db/types";
+import { isUuid } from "../../db/uuid";
+import { errorFields } from "../log/error-fields";
+import { checkinLocalDate } from "../sheets/tracker-store";
 import { refreshCheckins } from "./checkin-refresh";
-import { isUuid, SEND_ORDER } from "./checkin-view";
+import { SEND_ORDER } from "./checkin-view";
 import { listExceptions } from "./exceptions";
 import { poseSlots } from "./pose";
-import { isDueDate, localDate, weekOneDate } from "./schedule";
+import { isDueDate, localDate, weekNumber, weekOneStart } from "./schedule";
 import { getSchedule } from "./schedule-store";
 
 /** Marks a check-in the coach made from the tray. The importer's keys are hex fingerprints, so these never match one. */
@@ -45,16 +48,18 @@ export type Tray = { held: TrayItem[]; dismissed: TrayItem[] };
 
 type MoveResult = { ok: true } | { ok: false; message: string };
 
-/** Driver errors can quote the query parameters, which hold message text, so none of it goes on to the logs. */
+/** Driver errors can quote the query parameters, which hold message text, so only the error's name and code are logged. */
 async function quietly<T extends { ok: boolean }>(move: () => Promise<T>): Promise<T | { ok: false; message: string }> {
   try {
     return await move();
-  } catch {
+  } catch (e) {
+    console.error("tray move not saved", errorFields(e));
     return { ok: false, message: COULD_NOT_SAVE };
   }
 }
 
-const lockClient = async (tx: Db, clientId: string) =>
+/** Locks the client's row until the transaction ends. False when there is no such client. */
+export const lockClient = async (tx: Db, clientId: string): Promise<boolean> =>
   (await tx.select({ id: clients.id }).from(clients).where(eq(clients.id, clientId)).for("update")).length > 0;
 
 export async function listTray(db: Db, clientId: string): Promise<Tray> {
@@ -76,23 +81,21 @@ export async function listTray(db: Db, clientId: string): Promise<Tray> {
     .leftJoin(photos, eq(photos.sha256, checkinMessages.photoSha256))
     .where(and(eq(checkinMessages.clientId, clientId), isNull(checkinMessages.checkinId), inArray(checkinMessages.trayState, ["held", "dismissed"])))
     .orderBy(asc(checkinMessages.sentAt), asc(checkinMessages.id));
-  const nowDue = await nowDueCheck(db, clientId, rows.some((r) => r.reason === "off_day"));
+  // An off_day message stays stored as such when the coach moves a day onto it or changes the schedule, so the tray must
+  // not call it off-day.
+  const nowDue = rows.some((r) => r.reason === "off_day") ? await dueCheck(db, clientId) : () => false;
   const reasonOf = (r: (typeof rows)[number]) => (r.reason === "off_day" && nowDue(r.sentAt) ? "now_due" : r.reason);
   const items = (state: string) => rows.filter((r) => r.state === state).map((r): TrayItem => ({ id: r.id, kind: r.kind as TrayItem["kind"], sentAt: r.sentAt, timeFlag: r.timeFlag, text: r.text, sha256: r.sha256, viewWidth: r.viewWidth, viewHeight: r.viewHeight, problem: r.problem, reason: reasonOf(r) }));
   return { held: items("held"), dismissed: items("dismissed") };
 }
 
-/**
- * Whether a message's day is a check-in day now, under today's schedule and every move. An off_day message stays
- * stored as such when the coach moves a day onto it or changes the schedule, so the tray must not call it off-day.
- */
-async function nowDueCheck(db: Db, clientId: string, needed: boolean): Promise<(sentAt: Date) => boolean> {
-  if (!needed) return () => false;
+/** Says whether a message's day is a check-in day now, under today's schedule and every move. */
+async function dueCheck(db: Db, clientId: string): Promise<(sentAt: Date) => boolean> {
   const [client] = await db.select({ timezone: clients.timezone }).from(clients).where(eq(clients.id, clientId));
   if (!client) return () => false;
   const schedule = { timezone: client.timezone, rules: await getSchedule(db, clientId) };
-  const exceptions = (await listExceptions(db, clientId, "0001-01-01")).map((e) => ({ originalDate: e.originalDate, newDate: e.newDate, deadlineHour: e.deadlineHour ?? undefined }));
-  return (sentAt) => isDueDate(schedule, localDate(sentAt, client.timezone), exceptions);
+  const moves = await listExceptions(db, clientId, "0001-01-01");
+  return (sentAt) => isDueDate(schedule, localDate(sentAt, client.timezone), moves);
 }
 
 /** How many held messages each client has. */
@@ -114,7 +117,7 @@ const validIds = (ids: readonly string[]) => {
 const held = (clientId: string, ids: string[]) =>
   and(inArray(checkinMessages.id, ids), eq(checkinMessages.clientId, clientId), isNull(checkinMessages.checkinId), eq(checkinMessages.trayState, "held"));
 
-export type AttachInput = { clientId: string; messageIds: readonly string[]; /** A check-in id, or "new" to start one from these messages. */ target: string };
+type AttachInput = { clientId: string; messageIds: readonly string[]; /** A check-in id, or "new" to start one from these messages. */ target: string };
 
 /**
  * Moves held messages into a check-in. `placed_by = coach` keeps the importer from following them, and the check-in
@@ -167,7 +170,7 @@ async function moveInto(tx: Db, checkinId: string, rows: readonly { id: string }
  * What `placeMovedDay` did: `placed` messages went into a new check-in numbered `week`; `left` stayed held, because
  * the original or new day already has a check-in or the new day has no held photo.
  */
-export type MovedDayResult = { placed: number; week: number | null; left: number };
+type MovedDayResult = { placed: number; week: number | null; left: number };
 
 /**
  * After the coach moves a check-in day from `originalDate` onto `newDate`: the messages the importer held only because
@@ -210,8 +213,8 @@ export async function placeMovedDay(db: Db, clientId: string, move: { originalDa
       await tx.update(checkinMessages).set({ trayReason: "questionnaire_without_photos", updatedAt: new Date() }).where(inArray(checkinMessages.id, rows.map((r) => r.id)));
       return { ...nothing, left: rows.length };
     }
-    const existing = await tx.select({ dueDate: checkins.dueDate, at: checkins.receivedAt }).from(checkins).where(eq(checkins.clientId, clientId));
-    const days = new Set(existing.map((c) => c.dueDate ?? localDate(c.at, client.timezone)));
+    const existing = await tx.select({ dueDate: checkins.dueDate, receivedAt: checkins.receivedAt }).from(checkins).where(eq(checkins.clientId, clientId));
+    const days = new Set(existing.map((c) => checkinLocalDate(c, client.timezone)));
     if (days.has(move.newDate) || days.has(move.originalDate)) return { ...nothing, left: rows.length };
     const made = await newCheckin(tx, clientId, firstPhoto.sentAt, firstPhoto.fingerprint);
     if (!made) return nothing;
@@ -245,14 +248,11 @@ async function newCheckin(tx: Db, clientId: string, at: Date, key?: string): Pro
   const [client] = await tx.select({ timezone: clients.timezone, startDate: clients.startDate }).from(clients).where(eq(clients.id, clientId));
   if (!client) return null;
   const date = localDate(at, client.timezone);
-  // From stored weeks, as the importer does: the check-in that was week 1 may have been removed.
-  const stored = await tx.select({ at: checkins.receivedAt, dueDate: checkins.dueDate, week: checkins.week }).from(checkins).where(eq(checkins.clientId, clientId));
-  const earliest = [date, ...stored.map((c) => weekOneDate(c.dueDate ?? localDate(c.at, client.timezone), c.week))].sort()[0];
-  const base = client.startDate ?? earliest;
-  const days = Math.round((Date.parse(`${date}T00:00:00Z`) - Date.parse(`${base}T00:00:00Z`)) / 86_400_000);
+  const stored = await tx.select({ receivedAt: checkins.receivedAt, dueDate: checkins.dueDate, week: checkins.week }).from(checkins).where(eq(checkins.clientId, clientId));
+  const weekOne = weekOneStart(client.startDate, stored.map((c) => ({ date: checkinLocalDate(c, client.timezone), week: c.week })), [date]);
   const [c] = await tx
     .insert(checkins)
-    .values({ clientId, source: "import", key: key ?? `${COACH_KEY}${randomUUID()}`, dueDate: date, receivedAt: at, firstAt: at, lastAt: at, week: Math.max(1, Math.floor(days / 7) + 1), body: "" })
+    .values({ clientId, source: "import", key: key ?? `${COACH_KEY}${randomUUID()}`, dueDate: date, receivedAt: at, firstAt: at, lastAt: at, week: weekNumber(weekOne, date), body: "" })
     .returning({ id: checkins.id, week: checkins.week });
   return c;
 }
@@ -277,12 +277,9 @@ const backToHeld = () => ({ checkinId: null, trayState: "held", placedBy: "coach
 /** Holds the questionnaires of a check-in being removed, with the reason `sortExport` would give each one. */
 async function holdQuestionnaires(tx: Db, clientId: string, rows: readonly { id: string; sentAt: Date }[]): Promise<void> {
   if (rows.length === 0) return;
-  const [client] = await tx.select({ timezone: clients.timezone }).from(clients).where(eq(clients.id, clientId));
-  const schedule = { timezone: client.timezone, rules: await getSchedule(tx, clientId) };
-  const exceptions = (await listExceptions(tx, clientId, "0001-01-01")).map((e) => ({ originalDate: e.originalDate, newDate: e.newDate, deadlineHour: e.deadlineHour ?? undefined }));
+  const due = await dueCheck(tx, clientId);
   for (const r of rows) {
-    const due = isDueDate(schedule, localDate(r.sentAt, client.timezone), exceptions);
-    await tx.update(checkinMessages).set({ ...backToHeld(), trayReason: due ? "questionnaire_without_photos" : "off_day" }).where(eq(checkinMessages.id, r.id));
+    await tx.update(checkinMessages).set({ ...backToHeld(), trayReason: due(r.sentAt) ? "questionnaire_without_photos" : "off_day" }).where(eq(checkinMessages.id, r.id));
   }
 }
 

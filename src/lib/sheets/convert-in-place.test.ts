@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { type ConversionInput, type SheetFormulasMeta, conversionFindings, conversionInputFrom, formulaRefs, rectA1, refsFoodMenu } from "./convert-in-place";
+import { rectA1 } from "./a1";
+import { type ConversionInput, type SheetFormulasMeta, conversionFindings, conversionInputFrom } from "./convert-in-place";
 import { fakeConversionWrites, fakeFileMeta, fakeHandBuiltFile } from "./test-grid";
 import { SUPPLEMENT_CELL_ADDRESSES } from "./supplement-cells";
 import { DAY_NOTES_CELL_ADDRESSES } from "./day-notes-cells";
@@ -27,32 +28,6 @@ function withFormulas(extra: Record<string, Record<string, string | undefined>>,
   }
   return { ...base, formulas };
 }
-
-describe("formula references", () => {
-  it("reads cells, ranges, anchors, whole columns and rows, with or without a sheet", () => {
-    const refs = formulaRefs(`=SUM(A1:B2)+$C$3+Coaching!D:D+'Daily Tracker'!5:5+${FM}!A2:A+'It''s'!z9`);
-    expect(refs.map((r) => [r.sheet, rectA1(r.rect)])).toEqual([
-      [null, "A1:B2"],
-      [null, "C3"],
-      ["Coaching", "D:D"],
-      ["Daily Tracker", "5:5"],
-      ["Coach - Food Menu", "A2:A"],
-      ["It's", "Z9"],
-    ]);
-  });
-  it("reads a range whose end repeats the sheet as one range", () => {
-    expect(formulaRefs("=SUM(Coaching!A17:Coaching!E70)").map((r) => [r.sheet, rectA1(r.rect)])).toEqual([["Coaching", "A17:E70"]]);
-    expect(formulaRefs("=SUM('Low Day'!$A$1:'Low Day'!B2)").map((r) => [r.sheet, rectA1(r.rect)])).toEqual([["Low Day", "A1:B2"]]);
-  });
-  it("skips string literals and function names", () => {
-    expect(formulaRefs(`=LOG10(A1)+ATAN2(1,2)+LEN("B2 and Coaching!C3")`).map((r) => rectA1(r.rect))).toEqual(["A1"]);
-  });
-  it("finds the Food Menu quoted, in any case, and inside INDIRECT text", () => {
-    expect(refsFoodMenu("='coach - food menu'!A1")).toBe(true);
-    expect(refsFoodMenu(`=INDIRECT("${FM}!A"&ROW())`)).toBe(true);
-    expect(refsFoodMenu("=Coaching!A1")).toBe(false);
-  });
-});
 
 describe("conversion findings", () => {
   it("passes a file the conversion handles, and counts what it replaces", () => {

@@ -466,6 +466,35 @@ describe("importExport", () => {
     expect(new Set((await messagesOf(id)).map((m) => m.photoSha256))).toEqual(new Set([sha(photo)]));
   });
 
+  it("imports more messages than one database statement can hold", async () => {
+    const id = await addClient("Reese Archive");
+    const photo = await sharp({ create: { width: 40, height: 30, channels: 3, background: { r: 17, g: 87, b: 7 } } }).jpeg().toBuffer();
+    const name = "00000001-PHOTO-2026-10-13-08-00-00.jpg";
+    // A Tuesday, so every photo goes to the holding tray in one go: Postgres takes at most 65,535 values a statement.
+    const two = (n: number) => String(n).padStart(2, "0");
+    const lines = Array.from({ length: 4_000 }, (_, i) => `[10/13/26, ${8 + Math.floor(i / 3600)}:${two(Math.floor(i / 60) % 60)}:${two(i % 60)}${NNBSP}AM] Reese Archive: ${LRM}<attached: ${name}>`);
+    const r = await run(makeZip([{ name: "_chat.txt", data: lines.join("\n") + "\n" }, { name, data: photo, method: 0 }]));
+    expect(r).toMatchObject({ status: "imported", counts: { messagesNew: 4_000, trayNew: 4_000, photosStored: 1 } });
+    const ms = await messagesOf(id);
+    expect(ms).toHaveLength(4_000);
+    expect(ms.every((m) => m.checkinId === null && m.trayReason === "off_day" && m.trayState === "held")).toBe(true);
+  });
+
+  it("numbers a check-in's messages 1 to n in send order when they are written in several parts", async () => {
+    const id = await addClient("Reese Volume");
+    const photo = await sharp({ create: { width: 40, height: 30, channels: 3, background: { r: 17, g: 87, b: 107 } } }).jpeg().toBuffer();
+    const name = "00000001-PHOTO-2026-10-12-08-00-00.jpg";
+    // A Monday, one photo a second, so all of them are one check-in.
+    const two = (n: number) => String(n).padStart(2, "0");
+    const lines = Array.from({ length: 2_300 }, (_, i) => `[10/12/26, 8:${two(Math.floor(i / 60))}:${two(i % 60)}${NNBSP}AM] Reese Volume: ${LRM}<attached: ${name}>`);
+    const r = await run(makeZip([{ name: "_chat.txt", data: lines.join("\n") + "\n" }, { name, data: photo, method: 0 }]));
+    expect(r).toMatchObject({ status: "imported", counts: { checkinsNew: 1, messagesNew: 2_300, trayNew: 0 } });
+    const [c] = await checkinsOf(id);
+    const ms = await messagesOf(id); // by time sent
+    expect(ms.every((m) => m.checkinId === c.id)).toBe(true);
+    expect(ms.map((m) => m.position)).toEqual(Array.from({ length: 2_300 }, (_, i) => i + 1));
+  });
+
   it("records a failed import, with a reason the coach is shown, for an export past a limit", async () => {
     const lines = Array.from({ length: 1_001 }, (_, i) => `[10/12/26, 8:00:00${NNBSP}AM] Fake Sender ${i}: x`);
     const r = await run(makeZip([{ name: "_chat.txt", data: lines.join("\n") + "\n" }]));

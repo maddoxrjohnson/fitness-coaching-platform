@@ -3,9 +3,9 @@ import { clients, intakes } from "../../db/schema";
 import type { Db } from "../../db/types";
 
 /** How many clients the "New intake" banner names; the rest are counted. */
-export const MAX_NAMED_INTAKES = 5;
+const MAX_NAMED_INTAKES = 5;
 
-export type NewIntakes = {
+type NewIntakes = {
   /** Up to MAX_NAMED_INTAKES clients, the longest waiting first. */
   named: { id: string; name: string }[];
   /** Every client with an unread intake. */

@@ -14,6 +14,9 @@ export class ZipError extends Error {
 
 export type ZipEntry = { name: string; size: number };
 
+/** An entry's name without its folders. */
+export const baseName = (name: string): string => name.slice(name.lastIndexOf("/") + 1);
+
 export type ZipReader = {
   /** Files in the archive, in central-directory order. Directories and `__MACOSX/` entries are left out. */
   entries: ZipEntry[];

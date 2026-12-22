@@ -384,13 +384,21 @@ export async function seedDemo(db: Db): Promise<void> {
     clientId: onboarding.id,
     createdAt: new Date(DEMO_NOW.getTime() - 9 * 24 * 60 * MIN),
   });
-  // Two fictional questions from the site's /ask page, on the demo clock: one new, one already answered.
+  // Three fictional questions from the site's /ask page, on the demo clock: two new (one asking for a free call), one
+  // already answered.
   await db.insert(questions).values([
     {
       name: "Riley Demo",
       email: "riley@example.com",
       body: "Do you coach people who train at home with only dumbbells?",
       createdAt: new Date(DEMO_NOW.getTime() - 3 * 60 * MIN),
+    },
+    {
+      name: "Avery Demo",
+      email: "avery@example.com",
+      body: "I want to get stronger for hiking. Could we talk before I sign up?",
+      callTimes: "Tuesday or Thursday after 5 pm, Pacific.",
+      createdAt: new Date(DEMO_NOW.getTime() - 90 * MIN),
     },
     {
       name: "Morgan Demo",
@@ -411,7 +419,7 @@ export async function seedDemo(db: Db): Promise<void> {
       timezone: "America/New_York",
       plan: "upfront",
       months: 3,
-      amountCents: 37500,
+      amountCents: 42000,
       currency: "USD",
       status: "waitlist",
       intakeNeeded: true,
@@ -420,7 +428,7 @@ export async function seedDemo(db: Db): Promise<void> {
       waitlistedAt: joinedAt,
     })
     .returning({ id: checkouts.id });
-  const intake = validateIntake({ goal: "Build muscle without losing my running.", ...demoBirthDate(1994, 6, 12), height: "5 ft 8", weight: "160 lb", health: "None", checkinDay: "1", agree: "on", signedName: "Jordan Demo" }, DEMO_NOW);
+  const intake = validateIntake({ goal: "Build muscle without losing my running.", ...demoBirthDate(1994, 6, 12), height: "5 ft 8", weight: "160 lb", health: "None", checkinDay: "1", call: "yes", callTimes: "Weekday evenings after 6, Eastern.", agree: "on", signedName: "Jordan Demo" }, DEMO_NOW);
   if (!intake.ok) throw new Error("demo intake does not validate");
   const sentAt = new Date(joinedAt.getTime() + 20 * MIN);
   await db.insert(intakes).values({
@@ -457,7 +465,7 @@ export async function seedDemo(db: Db): Promise<void> {
       offeredAt: new Date(DEMO_NOW.getTime() - 24 * 60 * MIN),
     })
     .returning({ id: checkouts.id });
-  const offeredIntake = validateIntake({ goal: "Lose fat and keep my strength.", ...demoBirthDate(1989, 11, 3), height: "5 ft 5", weight: "150 lb", health: "None", checkinDay: "3", agree: "on", signedName: "Taylor Demo" }, DEMO_NOW);
+  const offeredIntake = validateIntake({ goal: "Lose fat and keep my strength.", ...demoBirthDate(1989, 11, 3), height: "5 ft 5", weight: "150 lb", health: "None", checkinDay: "3", call: "no", agree: "on", signedName: "Taylor Demo" }, DEMO_NOW);
   if (!offeredIntake.ok) throw new Error("demo intake does not validate");
   const offeredSent = new Date(offeredJoined.getTime() + 30 * MIN);
   await db.insert(intakes).values({

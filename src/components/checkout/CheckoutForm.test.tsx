@@ -1,17 +1,16 @@
-import { redirect } from "next/navigation";
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
 import type { CheckoutState } from "@/app/checkout/actions";
+import { RELOAD_MESSAGE } from "@/lib/billing/checkout-text";
 import { zoneGroups } from "@/lib/site/time-zones";
 
 // The form's state comes from useActionState, mocked to what each test sets (idle at first).
 let current: CheckoutState = { status: "idle" };
 vi.mock("react", async (original) => ({ ...(await original<typeof import("react")>()), useActionState: () => [current, () => {}, false] }));
 
-const { default: CheckoutForm, failSoft, RELOAD_MESSAGE } = await import("./CheckoutForm");
+const { default: CheckoutForm, NOT_SENT } = await import("./CheckoutForm");
 
-const render = () => renderToStaticMarkup(<CheckoutForm action={async (s) => s} plan="upfront" months={3} demo={false} zones={zoneGroups()} />);
-const fd = () => new FormData();
+const render = (waitlist = false) => renderToStaticMarkup(<CheckoutForm action={async (s) => s} months={3} total="$420" demo={false} zones={zoneGroups()} waitlist={waitlist} />);
 
 describe("CheckoutForm", () => {
   it("renders the submit button disabled until hydration, so nothing is sent without the BotID headers", () => {
@@ -32,6 +31,41 @@ describe("CheckoutForm", () => {
   });
 });
 
+describe("Renew automatically or Pay once", () => {
+  const radios = (html: string) => [...html.matchAll(/<input[^>]*type="radio"[^>]*>/g)].map((m) => m[0]);
+
+  it("is a required pick with nothing ticked, each option with its exact terms", () => {
+    const html = render();
+    expect(radios(html)).toHaveLength(2);
+    for (const r of radios(html)) {
+      expect(r).toContain('name="billing"');
+      expect(r).toContain('required=""');
+      expect(r).not.toContain("checked");
+    }
+    // In the option's own label, so a screen reader hears the terms with it.
+    expect(html).toMatch(/<label[^>]*><input[^>]*value="renew"[^>]*\/?>(<span[^>]*>)+Renew automatically<\/span><span>Renews every 3 months at \$420 until you cancel\. The first term starts the day you pay\. You can cancel online any time\.<\/span>/);
+    expect(html).toMatch(/<label[^>]*><input[^>]*value="once"[^>]*\/?>(<span[^>]*>)+Pay once<\/span><span>One payment of \$420 for 3 months\. It does not renew\.<\/span>/);
+  });
+
+  it("shows its own error, tied to the group", () => {
+    current = { status: "error", message: "Fix the highlighted fields.", errors: { billing: "Choose Renew automatically or Pay once." } };
+    const html = render();
+    current = { status: "idle" };
+    expect(html).toMatch(/<fieldset role="radiogroup"[^>]*aria-invalid="true"[^>]*aria-describedby="billing-err"[^>]*tabindex="-1"/i);
+    expect(html).toContain('<span id="billing-err" class="apply-err">Choose Renew automatically or Pay once.</span>');
+  });
+
+  it("is not asked to join the waitlist, until the action says this client can pay now", () => {
+    expect(radios(render(true))).toHaveLength(0);
+    expect(render(true)).toContain("Continue to the intake form");
+    current = { status: "error", message: "Fix the highlighted fields.", errors: { billing: "Choose Renew automatically or Pay once." } };
+    const html = render(true);
+    current = { status: "idle" };
+    expect(radios(html)).toHaveLength(2);
+    expect(html).toContain("Continue to payment");
+  });
+});
+
 describe("the time zone menu", () => {
   it("starts on no zone, never a wrong one, until the browser's own is read", () => {
     const menu = render().match(/<select.*<\/select>/)?.[0] ?? "";
@@ -41,29 +75,9 @@ describe("the time zone menu", () => {
   });
 });
 
-describe("failSoft", () => {
-  it("passes the action's result through", async () => {
-    const result: CheckoutState = { status: "error", message: "Fix the highlighted fields.", errors: { email: "Enter an email." } };
-    expect(await failSoft(async () => result)({ status: "idle" }, fd())).toBe(result);
-  });
-
-  it("turns a call that fails in the browser into a reload message, and the next press reloads instead of calling", async () => {
-    const action = vi.fn(async (): Promise<CheckoutState> => {
-      throw new TypeError("Failed to fetch");
-    });
-    const reload = vi.fn();
-    const safe = failSoft(action, reload);
-    const first = await safe({ status: "idle" }, fd());
-    expect(first).toEqual({ status: "error", message: RELOAD_MESSAGE, errors: {} });
+describe("a call that fails in the browser", () => {
+  it("asks for a reload in words the server's own unavailable message never uses", () => {
+    expect(NOT_SENT).toEqual({ status: "error", message: RELOAD_MESSAGE, errors: {} });
     expect(RELOAD_MESSAGE).not.toMatch(/^Payments are not available/);
-    expect(reload).not.toHaveBeenCalled();
-    expect(await safe(first, fd())).toBe(first);
-    expect(reload).toHaveBeenCalledTimes(1);
-    expect(action).toHaveBeenCalledTimes(1);
-  });
-
-  it("passes Next's redirect to Stripe on", async () => {
-    const redirecting = failSoft(async () => redirect("https://checkout.stripe.example/c/pay/cs_test_form"));
-    await expect(redirecting({ status: "idle" }, fd())).rejects.toMatchObject({ digest: expect.stringMatching(/^NEXT_REDIRECT/) });
   });
 });

@@ -22,7 +22,7 @@ import {
   ruleOn,
 } from "./schedule";
 
-export type SortedCheckin = {
+type SortedCheckin = {
   /** The first photo's fingerprint; stable across re-imports. */
   key: string;
   /** Client-local due date. */

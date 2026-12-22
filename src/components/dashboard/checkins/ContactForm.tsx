@@ -1,7 +1,8 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { type SettingsFormState, saveContactAction } from "@/app/app/checkin-actions";
+import { saveContactAction } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import { FieldError, FormMessage, fieldProps, submitWithoutReset } from "./form-bits";
 
 type Contact = { name: string; email: string | null; phone: string | null };

@@ -101,7 +101,7 @@ describe("savePlan", () => {
   });
 
   it("creates version 1 with no change rows", async () => {
-    expect(await savePlan(db, { clientId, plan: planWith(() => {}) })).toEqual({ version: 1, changed: 0 });
+    expect(await savePlan(db, { clientId, plan: planWith(() => {}) })).toEqual({ version: 1, changed: 0, first: true });
     const rows = await db.select().from(schema.planChanges).where(eq(schema.planChanges.clientId, clientId));
     expect(rows).toHaveLength(0);
   });

@@ -1,10 +1,8 @@
 import { and, asc, eq } from "drizzle-orm";
 import type { Db } from "../../db/types";
 import { auditLog, checkinSchedules, clients } from "../../db/schema";
-import { isRealDate } from "./exceptions";
-import type { ScheduleRule, WeekBoundary } from "./schedule";
-
-export { mainWeekdayOn } from "./schedule";
+import { isUuid } from "../../db/uuid";
+import { isRealDate, type ScheduleRule, type WeekBoundary } from "./schedule";
 
 type RuleRow = typeof checkinSchedules.$inferSelect;
 
@@ -111,7 +109,7 @@ export async function setScheduleRule(
   clientId: string,
   input: ScheduleRule,
 ): Promise<{ ok: true } | { ok: false; message: string }> {
-  if (!/^[0-9a-f-]{36}$/i.test(clientId)) return { ok: false, message: "That client no longer exists." };
+  if (!isUuid(clientId)) return { ok: false, message: "That client no longer exists." };
   const values = {
     days: [...input.days],
     mainWeekday: input.mainWeekday,

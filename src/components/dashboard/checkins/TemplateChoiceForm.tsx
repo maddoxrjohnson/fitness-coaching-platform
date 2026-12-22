@@ -2,7 +2,8 @@
 
 import Link from "next/link";
 import { useActionState, useState } from "react";
-import { type SettingsFormState, saveTemplateChoiceAction } from "@/app/app/checkin-actions";
+import { saveTemplateChoiceAction } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import type { TemplateSummary } from "@/lib/checkins/questionnaire-store";
 import { FormMessage, submitWithoutReset } from "./form-bits";
 

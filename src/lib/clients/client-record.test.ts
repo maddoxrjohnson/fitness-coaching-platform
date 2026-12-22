@@ -58,6 +58,7 @@ describe("client weeks and show date", () => {
     expect(await setShowDate(db, id, "2027-05-02")).toEqual({ ok: true, changed: true, set: true });
     expect(await setShowDate(db, id, "2027-05-02")).toEqual({ ok: true, changed: false, set: true });
     expect(await setShowDate(db, id, "2027-02-30")).toMatchObject({ ok: false, errors: { showDate: expect.any(String) } });
+    expect(await setShowDate(db, id, "0027-05-02")).toMatchObject({ ok: false, errors: { showDate: expect.any(String) } });
     expect(await setShowDate(db, id, "")).toEqual({ ok: true, changed: true, set: false });
     expect(await setShowDate(db, GONE, "2027-05-02")).toEqual({ ok: false, message: "That client no longer exists." });
     expect((await audits("client.show_date")).map((r) => r.meta)).toEqual([

@@ -1,15 +1,16 @@
 "use client";
 
-import { useActionState, useState } from "react";
-import { saveApplicationNoteAction } from "@/app/app/actions";
-import type { SettingsFormState } from "@/app/app/checkin-actions";
+import { useActionState } from "react";
+import { saveApplicationNoteAction } from "@/app/app/pipeline-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import { MAX_COACH_NOTE } from "@/lib/applications/validate";
 import { FormMessage, submitWithoutReset } from "../checkins/form-bits";
+import { useSavedValue } from "../use-saved-value";
 
 /** The coach's private note on an application. Only shown in the coach app. */
 export default function NoteForm({ id, current }: { id: string; current: string | null }) {
   const [state, formAction, pending] = useActionState(saveApplicationNoteAction, { status: "idle" } as SettingsFormState);
-  const [note, setNote] = useState(current ?? "");
+  const [note, setNote] = useSavedValue(current ?? "", pending);
 
   return (
     <form onSubmit={submitWithoutReset(formAction)} className="flex flex-col gap-2">

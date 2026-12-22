@@ -3,7 +3,7 @@ import { type Food, buildFoodBank } from "../nutrition/calc";
 import type { SeasoningSet } from "../foodbank/seasoning";
 import { dayTotals } from "../plan/totals";
 import { type Plan, emptyPlan } from "../plan/types";
-import { COACH_ONLY_TABS, CLIENT_TABS, type CellWrite, checkClientFileWrites, managedFormulasLeftOut, mergeClientFileWrites, planToClientFile } from "./client-file";
+import { CLIENT_FILE_TIME_ZONE, CLIENT_TABS, COACH_ONLY_TABS, type CellWrite, checkClientFileWrites, managedFormulasLeftOut, mergeClientFileWrites, planToClientFile } from "./client-file";
 import { MANAGED_FORMULA_ADDRESSES, clientFormulaCells } from "./client-formulas";
 import { BLOCK_ROWS, DAY_TAB, FIRST_MEAL_ROW, VEG_PLACEHOLDER, intraRow, mealFirstRow, planToDayTabCells } from "./day-tab-cells";
 
@@ -197,6 +197,12 @@ describe("planToClientFile and checkClientFileWrites", () => {
   it("refuses a value that is not a finite number or text", () => {
     expect(checkClientFileWrites({ "High Day": { C21: Number.NaN } })).toEqual(["High Day!C21 holds a value that is not a finite number or text"]);
     expect(checkClientFileWrites({ "High Day": { D21: Number.POSITIVE_INFINITY } })).toHaveLength(1);
+  });
+});
+
+describe("CLIENT_FILE_TIME_ZONE", () => {
+  it("is UTC", () => {
+    expect(CLIENT_FILE_TIME_ZONE).toBe("Etc/UTC");
   });
 });
 

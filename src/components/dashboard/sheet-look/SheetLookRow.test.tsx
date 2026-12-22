@@ -82,6 +82,16 @@ describe("a Plan sheet look row", () => {
     expect(render([done({ count: 0, rules: [] })])).toMatch(/Protection changed:<\/span> none/);
   });
 
+  it("counts one request left and one cell with a changed border in the singular", () => {
+    const done = (count: number): SheetLookFormState => ({ status: "done", mode: "restyle", message: "Restyled.", outcome: { ok: false, message: "Restyled.", plan: plan(), applied: true, afterApply: { requests: count, unmapped: [], logo: "skipped", borderChanges: { count, cells: ["Monday!B4"] }, protectionChanges: { count: 0, rules: [] } } } });
+    const one = render([done(1)]);
+    expect(one).toContain("1 request left; press Check again");
+    expect(one).toMatch(/Border shape changed:<\/span> 1 cell</);
+    const two = render([done(2)]);
+    expect(two).toContain("2 requests left; press Check again");
+    expect(two).toMatch(/Border shape changed:<\/span> 2 cells</);
+  });
+
   it("says what happens to the Logbook's phone layout and to a logo bar with the old picture", () => {
     const afterApply = { requests: 0, unmapped: [], logo: "present" as const, borderChanges: { count: 0, cells: [] }, protectionChanges: { count: 0, rules: [] } };
     const withReport = (over: Partial<SheetLookPlan["report"]>, logo: SheetLookPlan["logo"] = "skipped", done = false): SheetLookFormState => ({ status: "done", mode: "check", message: "Checked.", outcome: { ok: true, message: "Checked.", plan: { ...plan(), logo, report: { ...report, ...over } }, ...(done ? { applied: true, afterApply } : {}) } });

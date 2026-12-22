@@ -1,32 +1,33 @@
 import { describe, expect, it } from "vitest";
-import { PRICING, formatPrice, upfrontSummary, validatePricing } from "./pricing";
+import { PRICING, TERMS, formatPrice, monthsLabel, termTotal, validatePricing } from "./pricing";
 
 describe("pricing", () => {
   it("formats whole dollars", () => {
     expect(formatPrice(150)).toBe("$150");
   });
-  it("works out the upfront total and saving", () => {
-    expect(upfrontSummary(PRICING)).toEqual({ total: 375, saved: 75 });
+  it("charges each term in full: $150, $420 and $750", () => {
+    expect(TERMS.map((t) => termTotal(PRICING, t))).toEqual([150, 420, 750]);
+  });
+  it("names a term", () => {
+    expect(TERMS.map(monthsLabel)).toEqual(["1 month", "3 months", "6 months"]);
   });
 });
 
 describe("validatePricing", () => {
   it("accepts whole dollars, with or without a dollar sign", () => {
-    const r = validatePricing({ monthly: "$160", upfront: "130", minMonths: "6" });
-    expect(r).toEqual({ ok: true, value: { currency: "USD", monthly: { perMonth: 160 }, upfront: { perMonth: 130, minMonths: 6 } } });
+    const r = validatePricing({ 1: "$160", 3: "130", 6: " 130 " });
+    expect(r).toEqual({ ok: true, value: { currency: "USD", perMonth: { 1: 160, 3: 130, 6: 130 } } });
   });
-  it("rejects blanks, decimals, zero and huge prices", () => {
-    for (const bad of ["", "12.50", "0", "-5", "abc", "10001", "1e3"]) {
-      const r = validatePricing({ monthly: bad, upfront: "100", minMonths: "3" });
-      expect(r.ok, bad).toBe(false);
+  it("rejects blanks, decimals, zero and huge prices, each on its own field", () => {
+    for (const bad of ["", "12.50", "0", "-5", "abc", "10001", "1e3", undefined, null]) {
+      expect(validatePricing({ 1: "150", 3: bad, 6: "125" }), String(bad)).toEqual({ ok: false, errors: { 3: expect.stringMatching(/^Enter a whole price/) } });
     }
+    expect(validatePricing({})).toEqual({ ok: false, errors: { 1: expect.any(String), 3: expect.any(String), 6: expect.any(String) } });
   });
-  it("rejects an upfront price above the monthly one", () => {
-    const r = validatePricing({ monthly: "100", upfront: "120", minMonths: "3" });
-    expect(r).toMatchObject({ ok: false, errors: { upfront: expect.any(String) } });
-  });
-  it("limits the minimum months", () => {
-    expect(validatePricing({ monthly: "150", upfront: "125", minMonths: "1" }).ok).toBe(false);
-    expect(validatePricing({ monthly: "150", upfront: "125", minMonths: "25" }).ok).toBe(false);
+  it("rejects a longer term that costs more per month than a shorter one", () => {
+    expect(validatePricing({ 1: "100", 3: "120", 6: "90" })).toEqual({ ok: false, errors: { 3: "3 months should not cost more per month than 1 month." } });
+    expect(validatePricing({ 1: "150", 3: "120", 6: "121" })).toEqual({ ok: false, errors: { 6: "6 months should not cost more per month than 3 months." } });
+    // With the middle one unreadable, the longest is still checked against the shortest.
+    expect(validatePricing({ 1: "100", 3: "x", 6: "120" })).toEqual({ ok: false, errors: { 3: expect.any(String), 6: "6 months should not cost more per month than 1 month." } });
   });
 });

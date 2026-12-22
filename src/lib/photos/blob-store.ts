@@ -1,4 +1,4 @@
-import { parsePhotoFileName, photoFileNames, preparePhoto, sha, type PhotoExt, type PhotoStore } from "./store";
+import { parsePhotoFileName, photoFileNames, preparePhoto, verifyPhoto, type PhotoExt, type PhotoStore } from "./store";
 
 /**
  * The photo store in a private Vercel Blob store (the hosted coach app, or a local server with PHOTO_STORE=blob): the
@@ -58,37 +58,19 @@ export function blobPhotoStore(client: BlobClient): PhotoStore {
       return { ...photo, alreadyStored: fullOk && viewOk };
     },
 
-    async verify(ref) {
-      let p: ReturnType<typeof blobPaths>;
-      try {
-        p = blobPaths(ref.sha256, ref.ext);
-      } catch (e) {
-        return { ok: false, problem: (e as Error).message };
-      }
-      for (const [pathname, want, label] of [
-        [p.full, ref.fileSha256, "full photo"],
-        [p.view, ref.viewSha256, "viewer copy"],
-      ] as const) {
-        const got = await client.get(pathname);
-        if (!got) return { ok: false, problem: `${label} is missing` };
-        if (sha(got.bytes) !== want) return { ok: false, problem: `${label} does not match its recorded hash` };
-      }
-      return { ok: true };
-    },
+    verify: (ref) => verifyPhoto(ref, async (size) => (await client.get(blobPaths(ref.sha256, ref.ext)[size]))?.bytes ?? null),
 
     async read(ref, size) {
-      const p = blobPaths(ref.sha256, ref.ext);
-      const got = await client.get(size === "full" ? p.full : p.view);
+      const got = await client.get(blobPaths(ref.sha256, ref.ext)[size]);
       if (!got) throw missing();
       return got.bytes;
     },
 
     async readStream(ref, size) {
-      const p = blobPaths(ref.sha256, ref.ext);
       // Blob's cache may serve a copy up to a minute old (cacheControlMaxAge). That is harmless here: each key belongs
       // to one photo, the route checks the photo's row first, and the bytes under a key only change when a re-import
       // rewrites them with what is the same photo. Verifying and `put` always read the current bytes instead.
-      const stream = await client.stream(size === "full" ? p.full : p.view);
+      const stream = await client.stream(blobPaths(ref.sha256, ref.ext)[size]);
       if (!stream) throw missing();
       return stream;
     },

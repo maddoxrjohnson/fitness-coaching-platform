@@ -1,16 +1,13 @@
 import { and, asc, eq, inArray } from "drizzle-orm";
 import { checkinMessages, checkins, clients, photos } from "../../db/schema";
 import type { Db } from "../../db/types";
+import { isUuid } from "../../db/uuid";
 import { reviewedWeek, type WeekSummary } from "../sheets/tracker";
 import { checkinLocalDate, loadTracker } from "../sheets/tracker-store";
 import { poseSlots } from "./pose";
 import type { FieldFlag, FieldType, FillResult } from "./questionnaire";
 import { getVersion, type TemplateVersion } from "./questionnaire-store";
 import { getSchedule } from "./schedule-store";
-
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export const isUuid = (s: string) => UUID.test(s);
 
 /** The order a check-in's messages were sent in. */
 export const SEND_ORDER = [asc(checkinMessages.sentAt), asc(checkinMessages.position), asc(checkinMessages.id)];
@@ -53,7 +50,7 @@ export type MessageView = {
 
 export type CheckinLink = { id: string; week: number; receivedAt: Date; reviewed: boolean };
 
-export type CheckinView = {
+type CheckinView = {
   client: { id: string; name: string; timezone: string };
   checkin: { id: string; week: number; receivedAt: Date; body: string; reviewed: boolean; source: string };
   previous: CheckinLink | null;

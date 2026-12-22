@@ -1,6 +1,7 @@
+import { columnLetters, gridRange } from "./a1";
 import { CLIENT_TABS } from "./client-file";
 import type { GoogleApi } from "./google-api-type";
-import { type SheetsRequest, gridRange } from "./sheet-write";
+import type { SheetsRequest } from "./sheet-write";
 
 const DRIVE = "https://www.googleapis.com/drive/v3/files";
 
@@ -32,7 +33,7 @@ export const CLIENT_PROTECTION_DESCRIPTION = "Client tab: only the shaded cells 
 /** A Sheets API GridRange as Google returns it: an index of 0, and a sheet id of 0, are left out. */
 export type GridRange = { sheetId?: number; startRowIndex?: number; endRowIndex?: number; startColumnIndex?: number; endColumnIndex?: number };
 
-/** One protection rule as the metadata read returns it (see the field mask in `draft.ts`). */
+/** One protection rule as the metadata read returns it (see the field mask in `sheet-check.ts`). */
 export type ProtectedRange = {
   protectedRangeId?: number;
   range?: GridRange;
@@ -48,13 +49,6 @@ export type TabProtection = { sheetId: number; title: string; rules: ProtectedRa
 
 const isClientTab = (title: string): title is ClientTab => (CLIENT_TABS as readonly string[]).includes(title);
 
-/** The A1 name of a zero-based column. */
-function column(index: number): string {
-  let name = "";
-  for (let n = index + 1; n > 0; n = Math.floor((n - 1) / 26)) name = String.fromCharCode(65 + ((n - 1) % 26)) + name;
-  return name;
-}
-
 /** A GridRange as A1 ("C6:D420"), or "whole tab", "rows 6:420" or "C:D" when it is open-ended. Never names the tab. */
 export function gridRangeA1(r: GridRange): string {
   const hasRows = r.startRowIndex !== undefined || r.endRowIndex !== undefined;
@@ -62,8 +56,8 @@ export function gridRangeA1(r: GridRange): string {
   if (!hasRows && !hasColumns) return "whole tab";
   if (!hasColumns) return `rows ${(r.startRowIndex ?? 0) + 1}:${r.endRowIndex ?? ""}`;
   // Google leaves out a start of 0, so a range with any row bound starts at row 1 when it gives none.
-  const from = `${column(r.startColumnIndex ?? 0)}${hasRows ? (r.startRowIndex ?? 0) + 1 : ""}`;
-  const to = `${r.endColumnIndex !== undefined ? column(r.endColumnIndex - 1) : ""}${r.endRowIndex ?? ""}`;
+  const from = `${columnLetters((r.startColumnIndex ?? 0) + 1)}${hasRows ? (r.startRowIndex ?? 0) + 1 : ""}`;
+  const to = `${r.endColumnIndex !== undefined ? columnLetters(r.endColumnIndex) : ""}${r.endRowIndex ?? ""}`;
   return `${from}:${to}`;
 }
 

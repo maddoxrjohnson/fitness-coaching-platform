@@ -58,21 +58,25 @@ export const clients = pgTable("clients", {
    * export's last message time and the export's creation time, and never moves it backwards.
    */
   exportCoveredUntil: timestamp("export_covered_until", { withTimezone: true }),
-    /** Import review items the coach has dismissed, by key, so the same item in the next export stays quiet. */
-    reviewAcks: jsonb("review_acks").$type<string[]>().notNull().default([]),
+  /** Import review items the coach has dismissed, by key, so the same item in the next export stays quiet. */
+  reviewAcks: jsonb("review_acks").$type<string[]>().notNull().default([]),
   /** The questionnaire template this client's check-ins are filled with (its latest version); null for none. */
   questionnaireTemplateId: uuid("questionnaire_template_id").references(() => questionnaireTemplates.id, {
     onDelete: "set null",
   }),
   /** The client's name as it appears in WhatsApp chat exports; the importer matches senders against it. */
   whatsappName: text("whatsapp_name"),
-  /** The Stripe customer of the client's latest checkout; null until they pay through the site. */
+  /**
+   * The client's first Stripe customer, from a paid checkout or "Link to Stripe"; null until then. A later checkout's
+   * customer never replaces it, only a Refresh from Stripe that finds this one deleted there.
+   */
   stripeCustomerId: text("stripe_customer_id"),
   /** Client-local date the client has paid up to (inclusive); null when no payment is recorded. */
   paidThrough: date("paid_through"),
   /**
-   * Client-local date the client last moved into lapsed or archived from another stage; null at any other stage. The
-   * 12-month deletion list counts from the latest of this, paid_through and the last check-in.
+   * Client-local date the client last moved into lapsed or archived from another stage; means nothing at any other
+   * stage (setClientStage clears it, but a payment moving a lapsed client to paid leaves it, as the site's role cannot
+   * write it). The 12-month deletion list counts from the latest of this, paid_through and the last check-in.
    */
   coachingEndedOn: date("coaching_ended_on"),
   createdAt: createdAt(),
@@ -433,9 +437,9 @@ export const authTotp = pgTable("auth_totp", {
 
 /**
  * The coach alerts already emailed (src/lib/alerts/run.ts), one row per item key (for example `intake:<id>`), so an
- * item is sent once. Keys hold ids and dates only, never a name. Check-in, payment and ended inbox-problem
- * keys older than 180 days are pruned; intake keys are kept, retention keys are kept until the client row is gone, and
- * question keys until the question row is gone.
+ * item is sent once. Keys hold ids and dates only, never a name. Check-in, audit-row (payments, sign-ins, site
+ * failures), ending-plan and ended inbox-problem keys older than 180 days are pruned; intake and wrong-code keys are
+ * kept; retention, question and waitlist keys are kept until the client, question or checkout row is gone.
  */
 export const coachAlertsSent = pgTable(
   "coach_alerts_sent",
@@ -448,8 +452,8 @@ export const coachAlertsSent = pgTable(
 
 /**
  * Questions visitors send from /ask (src/app/ask/actions.ts), listed on the coach's Questions page. Nothing is ever sent
- * to the asker; the coach replies by email himself. The hosted site's role may insert the name, email and question only,
- * never read them back, and deletes only ones over 12 months old, through site_purge_questions
+ * to the asker; the coach replies by email himself. The hosted site's role may insert the name, email, question and call
+ * times only, never read them back, and deletes only ones over 12 months old, through site_purge_questions
  * (drizzle/0031_questions.sql), whatever cut-off it passes. Deleted 12 months after they arrive
  * (src/lib/questions/store.ts).
  */
@@ -461,11 +465,17 @@ export const questions = pgTable(
     email: text("email").notNull(),
     /** The question, at most 2000 characters. */
     body: text("body").notNull(),
+    /** When the asker is free for a free call they ticked for, at most 2000 characters; null when they asked for none. */
+    callTimes: text("call_times"),
     createdAt: createdAt(),
     /** When the coach marked it answered; null while it is new. */
     answeredAt: timestamp("answered_at", { withTimezone: true }),
   },
-  (t) => [index("questions_created_at_idx").on(t.createdAt), check("questions_body_len_ck", sql`char_length(${t.body}) <= 2000`)],
+  (t) => [
+    index("questions_created_at_idx").on(t.createdAt),
+    check("questions_body_len_ck", sql`char_length(${t.body}) <= 2000`),
+    check("questions_call_times_len_ck", sql`char_length(${t.callTimes}) <= 2000`),
+  ],
 );
 
 /** The coach's questionnaire templates (e.g. standard and prep). The questions live in versions. */
@@ -621,7 +631,7 @@ export const checkinImports = pgTable(
  * failed. A row never paid is deleted: an open one when its session expires or after 48 hours, a pending one when its
  * payment fails or after 30 days. Paid rows stay until "Delete this person" (src/lib/people/delete.ts) deletes the
  * person's checkouts, whatever their status; the payments themselves are kept, unlinked. While the coach's spots are
- * full (site_capacity, drizzle/0032_waitlist.sql) the form saves a waitlist row instead, with no Stripe session: it
+ * full (site_capacity, drizzle/0033_offer_spot.sql) the form saves a waitlist row instead, with no Stripe session: it
  * waits, with its intake, for the coach to offer a spot, and is deleted 24 hours after joining without an intake, or
  * 12 months after joining (never while its offer is live or it is paying). Offered a spot, its pay link stores a
  * session on it (drizzle/0033_offer_spot.sql); it then becomes pending or paid as any checkout, but an expired session
@@ -636,15 +646,19 @@ export const checkouts = pgTable(
     phone: text("phone").notNull(),
     /** IANA zone, checked on submit. */
     timezone: text("timezone").notNull(),
+    /**
+     * "monthly" for a 1 month term that renews, else "upfront", even for a 3 or 6 month term that renews (the check below
+     * allows monthly for 1 month only). Whether it renews is the Stripe session's mode, and the payment's `kind` once paid.
+     */
     plan: text("plan").$type<"monthly" | "upfront">().notNull(),
-    /** 1 for monthly; the upfront block's length otherwise. */
+    /** The term's length: 1, 3 or 6 (other lengths in rows from before 21 Dec 2026). */
     months: smallint("months").notNull(),
-    /** What we asked Stripe to charge: per month for monthly, the whole block for upfront. */
+    /** What we asked Stripe to charge for the whole term. */
     amountCents: integer("amount_cents").notNull(),
     currency: text("currency").notNull(),
     /** Set once Stripe has made the Checkout Session. */
     stripeSessionId: text("stripe_session_id"),
-    /** The customer and (monthly only) subscription Stripe made for this checkout; set when it is paid. */
+    /** The customer and (when it renews) subscription Stripe made for this checkout; set when it is paid. */
     stripeCustomerId: text("stripe_customer_id"),
     stripeSubscriptionId: text("stripe_subscription_id"),
     status: text("status").$type<"open" | "pending" | "paid" | "waitlist">().notNull().default("open"),
@@ -699,7 +713,7 @@ export const checkouts = pgTable(
     index("checkouts_waitlist_idx").on(t.waitlistedAt).where(sql`${t.status} = 'waitlist'`),
     check("checkouts_status_ck", sql`${t.status} in ('open', 'pending', 'paid', 'waitlist')`),
     check("checkouts_waitlist_ck", sql`${t.status} <> 'waitlist' or ${t.waitlistedAt} is not null`),
-    // The upfront lengths follow the coach's saved minimum, so only the monthly one is fixed here.
+    // From when the coach set the upfront lengths; the terms on sale now (TERMS in src/lib/site/pricing.ts) all fit.
     check("checkouts_months_ck", sql`${t.months} between 1 and 48 and (${t.plan} = 'upfront' or ${t.months} = 1)`),
     check("checkouts_amount_ck", sql`${t.amountCents} > 0`),
   ],
@@ -715,13 +729,14 @@ export const payments = pgTable(
     id: uuid("id").primaryKey().defaultRandom(),
     /** Null once the client was deleted: the payment is kept, unlinked. */
     clientId: uuid("client_id").references(() => clients.id, { onDelete: "set null" }),
-    /** The Stripe object the money came through (an invoice for monthly, a payment intent for upfront). */
+    /** The Stripe object the money came through (an invoice for a plan that renews, a payment intent for one paid once). */
     stripeObjectId: text("stripe_object_id").notNull(),
+    /** "monthly": paid through a subscription, which renews every `months`; "upfront": paid once. */
     kind: text("kind").$type<"monthly" | "upfront">().notNull(),
     /** Stripe's amount after any promotion code, in the currency's smallest unit. */
     amountCents: integer("amount_cents").notNull(),
     currency: text("currency").notNull(),
-    /** The subscription a monthly payment belongs to; invoice events find the client by it. */
+    /** The subscription a renewing plan's payment belongs to; invoice events find the client by it. */
     stripeSubscriptionId: text("stripe_subscription_id"),
     /** When Stripe says the payment happened (the event's time). */
     paidAt: timestamp("paid_at", { withTimezone: true }).notNull(),
@@ -740,7 +755,7 @@ export const payments = pgTable(
      */
     // Every insert path must set source explicitly; the default only backfills rows from before this column.
     source: text("source").$type<"checkout" | "renewal" | "linked">().notNull().default("checkout"),
-    /** The months an upfront or one-off payment covers; null for a monthly payment and for rows from before this column. */
+    /** The months the payment covers; null for a renewing plan's payments from before 21 Dec 2026 (all monthly) and rows from before this column. */
     months: smallint("months"),
   },
   (t) => [
@@ -784,7 +799,11 @@ export const subscriptions = pgTable(
   ],
 );
 
-/** Stripe events already handled, so a repeated delivery changes nothing. */
+/**
+ * Stripe events already handled, so a repeated delivery changes nothing. Two other things that must be recorded once are
+ * claimed here under ids no Stripe event has: a paid session whose checkout is gone (src/lib/billing/events.ts) and a
+ * failure on the public site (`site.failed:<kind>:<window>`, src/lib/log/site-failure.ts).
+ */
 export const stripeEvents = pgTable("stripe_events", {
   id: text("id").primaryKey(),
   processedAt: timestamp("processed_at", { withTimezone: true }).notNull().defaultNow(),

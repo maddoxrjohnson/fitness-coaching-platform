@@ -1,17 +1,17 @@
 "use client";
 
-import { type ReactNode, useEffect, useId, useReducer, useRef, useTransition } from "react";
+import { type ReactNode, useId, useReducer, useRef, useTransition } from "react";
 import { findStripeAction, previewStripeLinkAction, saveStripeLinkAction } from "@/app/app/billing-link-actions";
-import { fmtDate, money } from "./format";
+import { fmtDate, money, planLabel } from "@/lib/billing/format";
+import { plural } from "@/lib/plural";
+import { useOnChange } from "../use-on-change";
 import { type Found, allMonths, flowFor, flowReducer, initialFlow, monthsEdit, monthsValue, previewCurrent, validMonths } from "./link-flow";
 
-const KIND_LABELS = { monthly: "Monthly", upfront: "One-off" } as const;
 const SUB_LABELS = { active: "Active", cancelling: "Set to cancel", past_due: "Past due", unpaid: "Unpaid", ended: "Ended" } as const;
 
 /** "2 paid invoices, 1 one-off payment, 1 subscription". */
 function counts(c: { paidInvoices: number; oneOffs: number; subscriptions: number }): string {
-  const n = (k: number, one: string, many: string) => `${k} ${k === 1 ? one : many}`;
-  return [n(c.paidInvoices, "paid invoice", "paid invoices"), n(c.oneOffs, "one-off payment", "one-off payments"), n(c.subscriptions, "subscription", "subscriptions")].join(", ");
+  return [plural(c.paidInvoices, "paid invoice"), plural(c.oneOffs, "one-off payment"), plural(c.subscriptions, "subscription")].join(", ");
 }
 
 /**
@@ -142,9 +142,9 @@ export default function StripeLinkFlow({ clientId, mode }: { clientId: string; m
   const label = mode === "link" ? "Link to Stripe" : "Refresh from Stripe";
   const title = state.title || label;
 
-  useEffect(() => {
-    if (state.step !== "closed") headingRef.current?.focus();
-  }, [state.step]);
+  useOnChange(state.step, (step) => {
+    if (step !== "closed") headingRef.current?.focus();
+  });
 
   /** Starts a request; its answer counts only while it is still the latest for this client. */
   const request = (run: (n: number) => Promise<void>, openTitle?: string): number => {
@@ -270,7 +270,7 @@ export default function StripeLinkFlow({ clientId, mode }: { clientId: string; m
                 <li key={row.id} className="flex min-w-0 flex-col gap-1">
                   <span className="flex flex-wrap gap-x-4">
                     <span>{fmtDate(row.paidOn)}</span>
-                    <span className="dash-muted">{KIND_LABELS[row.kind]}</span>
+                    <span className="dash-muted">{row.kind === "upfront" ? "One-off" : planLabel(row.kind, row.months)}</span>
                     <span>{money(row.amountCents, row.currency)}</span>
                     <span className="dash-muted">covers to {fmtDate(row.paidThrough)}</span>
                   </span>

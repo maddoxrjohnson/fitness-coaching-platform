@@ -43,12 +43,12 @@ describe("runAlerts", () => {
       .returning();
     return row.id;
   }
-  async function intake(clientId: string, at: Date): Promise<string> {
+  async function intake(clientId: string, at: Date, answers: Record<string, string> = {}): Promise<string> {
     const co = { name: "Payer Example", email: "payer@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "monthly" as const, months: 1, amountCents: 1, currency: "USD" };
     const [checkout] = await db.insert(schema.checkouts).values({ ...co, clientId, status: "paid" }).returning();
     const [row] = await db
       .insert(schema.intakes)
-      .values({ checkoutId: checkout.id, clientId, formVersion: 1, answers: {}, checkinWeekday: 1, waiverVersion: 1, waiverSha256: "0".repeat(64), signedName: "Payer Example", signedAt: at, submittedAt: at })
+      .values({ checkoutId: checkout.id, clientId, formVersion: 1, answers, checkinWeekday: 1, waiverVersion: 1, waiverSha256: "0".repeat(64), signedName: "Payer Example", signedAt: at, submittedAt: at })
       .returning();
     return row.id;
   }
@@ -70,6 +70,7 @@ describe("runAlerts", () => {
     await db.delete(schema.siteSettings);
     await db.delete(schema.auditLog);
     await db.delete(schema.checkouts);
+    await db.delete(schema.payments);
     await db.delete(schema.clients);
     await db.delete(schema.questions);
   });
@@ -104,6 +105,15 @@ describe("runAlerts", () => {
     expect(await getAlertsState(db)).toMatchObject({ lastSentAt: t2.toISOString(), lastSentCount: 1, lastError: null });
     expect(await run(new Date(t2.getTime() + 15 * 60_000))).toEqual({ outcome: "nothing", items: 0 });
     expect(sent).toHaveLength(1);
+
+    // One that asks for a video call says so, and nothing of the times they gave.
+    const casey = await client("Casey Example", null);
+    const third = await intake(casey, new Date(t2.getTime() + 20 * 60_000), { call: "yes", callTimes: "private times" });
+    const t3 = new Date(t2.getTime() + 30 * 60_000);
+    expect(await run(t3)).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[1].body.split("\n")[0]).toBe(`Mon 23 Nov  Casey Example: new intake, asks for a video call  ${ORIGIN}/app?client=${casey}#intake`);
+    expect(sent[1].body).not.toContain("private times");
+    expect(await sentKeys()).toContain(`intake:${third}`);
   });
 
   it("alerts again when an overdue day becomes missed", async () => {
@@ -172,6 +182,18 @@ describe("runAlerts", () => {
     expect(await sentKeys()).toContain(`audit:${failed}`);
   });
 
+  it("lists each daily clean-up that failed", async () => {
+    await run(MON_3PM);
+    const at = new Date(MON_3PM.getTime() + 60_000);
+    for (const what of ["purge_checkouts", "purge_applications", "purge_questions", "purge_waitlist"]) {
+      await audit("site.failed", at, { entity: "site", meta: { what, error: "PostgresError", code: "42501" } });
+    }
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 4 });
+    expect(sent[0].body).toMatch(
+      /  Website: the daily clean-up could not delete questions over 12 months old\. It tries again the next day \(PostgresError, 42501\)  \S+\/app\/questions$/m,
+    );
+  });
+
   it("names a removed client by a fixed phrase and ignores a subscription becoming active", async () => {
     await run(MON_3PM);
     await audit("billing.lapsed", new Date(MON_3PM.getTime() + 60_000), { entityId: "00000000-0000-4000-8000-0000000000aa" });
@@ -203,17 +225,59 @@ describe("runAlerts", () => {
     expect(await sentKeys()).toEqual([`inbox:signin_expired:${at(30).toISOString()}`, `inbox:waiting:${at(0).toISOString()}`, `inbox:waiting:${at(60).toISOString()}`]);
   });
 
-  it("says when a client paid again while another monthly plan still renews", async () => {
+  it("says when a client paid again while another plan still renews", async () => {
     const id = await client("Jordan Fictional");
     await db.delete(schema.checkinSchedules);
     await run(MON_3PM);
     await audit("checkout.paid", new Date(MON_3PM.getTime() + 60_000), { entity: "checkout", meta: { clientId: id, alsoRenewing: true } });
     expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
-    expect(sent[0].body).toContain("Jordan Fictional: paid again while another monthly plan is still renewing.");
+    expect(sent[0].body).toContain("Jordan Fictional: paid again while another plan is still renewing.");
     expect(sent[0].body).toContain(`/app?client=${id}#billing`);
     await audit("checkout.paid", new Date(MON_3PM.getTime() + 20 * 60_000), { entity: "checkout", meta: { clientId: id, alsoRenewing: "archived" } });
     expect(await run(new Date(MON_3PM.getTime() + 30 * 60_000))).toEqual({ outcome: "sent", items: 1 });
-    expect(sent[1].body).toContain("Jordan Fictional: new paid client, but an archived client with the same email has a monthly plan still renewing.");
+    expect(sent[1].body).toContain("Jordan Fictional: new paid client, but an archived client with the same email has a plan still renewing.");
+  });
+
+  it("tells the coach once, a week before a term paid once ends, and again for the next term", async () => {
+    let pay = 0;
+    /** An active client's payment, covering up to `paidThrough`. */
+    async function paying(name: string, paidThrough: string, o: Partial<typeof schema.payments.$inferInsert> = {}, status: "active" | "lapsed" = "active", timezone = "UTC") {
+      const [c] = await db.insert(schema.clients).values({ displayName: name, timezone, status, paidThrough }).returning();
+      await db.insert(schema.payments).values({ clientId: c.id, stripeObjectId: `pi_alert_${++pay}`, kind: "upfront", months: 3, amountCents: 42000, currency: "USD", paidAt: new Date("2026-09-01T12:00:00Z"), paidThrough, source: "checkout", ...o });
+      return c.id;
+    }
+    await run(MON_3PM);
+    const riley = await paying("Riley Example", "2026-12-01"); // 8 days away
+    // None of these: far off, already over, renewing, moved to lapsed, or a plan still renewing behind the one paid once.
+    await paying("Far Example", "2027-02-01");
+    await paying("Over Example", "2026-11-22");
+    await paying("Renewing Example", "2026-11-28", { kind: "monthly", stripeSubscriptionId: "sub_alert_1" });
+    await paying("Lapsed Example", "2026-11-28", {}, "lapsed");
+    const both = await paying("Both Example", "2026-11-28");
+    await db.insert(schema.payments).values({ clientId: both, stripeObjectId: "in_alert", kind: "monthly", months: 1, amountCents: 15000, currency: "USD", stripeSubscriptionId: "sub_alert_2", paidAt: new Date("2026-08-01T12:00:00Z"), paidThrough: "2026-09-01", source: "checkout" });
+    const at = (iso: string) => run(new Date(iso));
+    expect(await at("2026-11-23T15:15:00Z")).toEqual({ outcome: "nothing", items: 0 });
+
+    expect(await at("2026-11-24T00:15:00Z")).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body.split("\n")[0]).toBe(`Tue 24 Nov  Riley Example: coaching is paid through 1 Dec 2026 and does not renew. Message them about what's next. A term paid once is added to the time left; a plan that renews starts the day they pay, so they should start one on 1 Dec 2026, not before  ${ORIGIN}/app?client=${riley}#billing`);
+    expect(await sentKeys()).toEqual([`ending:${riley}:2026-12-01`]);
+    // Every later pass until it ends, and after, says nothing more.
+    for (const t of ["2026-11-24T00:30:00Z", "2026-11-28T09:00:00Z", "2026-12-01T23:00:00Z", "2026-12-02T09:00:00Z"]) expect(await at(t), t).toEqual({ outcome: "nothing", items: 0 });
+
+    // They pay for another term: alerted again when that one is about to end.
+    await db.insert(schema.payments).values({ clientId: riley, stripeObjectId: "pi_alert_next", kind: "upfront", months: 1, amountCents: 15000, currency: "USD", paidAt: new Date("2026-12-02T12:00:00Z"), paidThrough: "2027-01-02", source: "checkout" });
+    await db.update(schema.clients).set({ paidThrough: "2027-01-02" }).where(eq(schema.clients.id, riley));
+    expect(await at("2026-12-20T09:00:00Z")).toEqual({ outcome: "nothing", items: 0 });
+    expect(await at("2026-12-26T09:00:00Z")).toEqual({ outcome: "sent", items: 1 });
+    expect(await sentKeys()).toEqual([`ending:${riley}:2026-12-01`, `ending:${riley}:2027-01-02`]);
+  });
+
+  it("counts the week before a term ends in the client's own time zone", async () => {
+    await run(MON_3PM);
+    const [c] = await db.insert(schema.clients).values({ displayName: "Riley Example", timezone: "Pacific/Auckland", status: "active", paidThrough: "2026-12-01" }).returning();
+    await db.insert(schema.payments).values({ clientId: c.id, stripeObjectId: "pi_alert_nz", kind: "upfront", months: 1, amountCents: 15000, currency: "USD", paidAt: new Date("2026-11-01T12:00:00Z"), paidThrough: "2026-12-01", source: "linked" });
+    // Midnight on 24 Nov in Auckland is 11:00 UTC on the 23rd.
+    expect(await run(new Date("2026-11-23T15:15:00Z"))).toEqual({ outcome: "sent", items: 1 });
   });
 
   it("records nothing on a failed send and sends the same items next pass", async () => {
@@ -287,6 +351,7 @@ describe("runAlerts", () => {
     await db.insert(schema.coachAlertsSent).values([
       { key: "audit:old", sentAt: longAgo },
       { key: "checkin:old", sentAt: longAgo },
+      { key: "ending:old", sentAt: longAgo },
       { key: "intake:old", sentAt: longAgo },
       { key: "inbox:waiting:old", sentAt: longAgo },
     ]);
@@ -298,6 +363,7 @@ describe("runAlerts", () => {
     const keys = await sentKeys();
     expect(keys).not.toContain("audit:old");
     expect(keys).not.toContain("checkin:old");
+    expect(keys).not.toContain("ending:old");
     expect(keys).not.toContain("inbox:waiting:old");
     expect(keys).toContain("intake:old");
   });
@@ -539,6 +605,18 @@ describe("runAlerts", () => {
       expect(await sentKeys()).toEqual([`question:${id}`]);
       expect(await run(pass(2))).toEqual({ outcome: "nothing", items: 0 });
       expect(sent).toHaveLength(1);
+    });
+
+    it("says when an asker asked for a free call, never when they are free, under the same key", async () => {
+      await run(MON_3PM);
+      const [{ id }] = await db
+        .insert(schema.questions)
+        .values({ name: "Riley Example", email: "asker@example.com", body: "A private question text", callTimes: "Private weekday evenings", createdAt: new Date(MON_3PM.getTime() + 60_000) })
+        .returning();
+      expect(await run(pass(1))).toEqual({ outcome: "sent", items: 1 });
+      expect(sent[0].body.split("\n")[0]).toBe(`Mon 23 Nov  Riley Example: asked for a free call  ${ORIGIN}/app/questions`);
+      expect(sent[0].body).not.toMatch(/Private weekday|private question|asker@example\.com/);
+      expect(await sentKeys()).toEqual([`question:${id}`]);
     });
 
     it("looks at the newest 50 unanswered questions in a pass, listed oldest first", async () => {

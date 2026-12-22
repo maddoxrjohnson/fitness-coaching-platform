@@ -1,9 +1,9 @@
 import { DIETS, EXPECTATION_COUNT, NOTE_LINE_COUNT, type Plan, type StandardTexts, blankStandardTexts } from "../plan/types";
 import { DISCLAIMER_MAX, EXPECTATION_MAX, NOTE_LINE_MAX, OVERVIEW_MAX, TRACKER_NOTES_MAX } from "../plan/validate";
+import { coveredBy, quoted } from "./a1";
 import { DASHBOARD_TAB } from "./dashboard-cells";
 import { DAY_TAB } from "./day-tab-cells";
-import { type SheetReadCell, type SheetReadResponse, formattedInPart, gridFrom, linkBehindText, typedCellValue } from "./sheet-read";
-import { cellIndex, quoted } from "./sheet-write";
+import { type PartSaveInput, SHEET_READ_FIELDS, type SheetCellDiffs, type SheetReadResponse, type SheetTabRead, cellDiffs, cellOf, gridFrom, holdsSomething, lostByPlainWrite, partSaveRefusals, shownText, tabFromGrids, typedCellValue } from "./sheet-read";
 import {
   DAILY_TRACKER_TAB,
   DISCLAIMER_CELL,
@@ -34,36 +34,14 @@ const BOXES: readonly (readonly [string, string])[] = [
 /** Five ranges: one box on each tab. */
 export const STANDARD_TEXTS_READ_RANGES: readonly string[] = BOXES.map(([tab, box]) => `${quoted(tab)}!${box}`);
 
-/** One `spreadsheets.get` with this mask gives each cell as typed, as computed and as shown, its number format, any link or smart chip it carries, and its text's formatting runs. */
-export const STANDARD_TEXTS_READ_FIELDS =
-  "sheets(properties(title),data(startRow,startColumn,rowData(values(userEnteredValue,effectiveValue,formattedValue,effectiveFormat(numberFormat(type,pattern)),userEnteredFormat(textFormat(link)),hyperlink,textFormatRuns(startIndex,format),chipRuns))))";
+export const STANDARD_TEXTS_READ_FIELDS = SHEET_READ_FIELDS;
 
-export type StandardTextsReadCell = SheetReadCell;
-export type StandardTextsReadResponse = SheetReadResponse;
-
-/** One tab as read: `rows[r][c]` from A1, holding only its box's cells. */
-export type StandardTextsTabRead = { rows: readonly (readonly StandardTextsReadCell[])[] };
-/** The five tabs as read, by tab title. */
-export type StandardTextsTabsRead = Record<string, StandardTextsTabRead>;
+/** The five tabs as read, by tab title, each holding only its box's cells. */
+export type StandardTextsTabsRead = Record<string, SheetTabRead>;
 
 /** Picks the five tabs' boxes out of the response. Throws when the read does not hold each tab's box. */
-export function standardTextsTabsFromResponse(body: StandardTextsReadResponse): StandardTextsTabsRead {
-  const tabs: Record<string, StandardTextsTabRead> = {};
-  for (const [tab, box] of BOXES) {
-    const data = gridFrom(body, tab, box.split(":")[0]);
-    const top = data.startRow ?? 0;
-    const left = data.startColumn ?? 0;
-    const rows: StandardTextsReadCell[][] = [];
-    (data.rowData ?? []).forEach((row, r) => (row.values ?? []).forEach((cell, c) => ((rows[top + r] ??= [])[left + c] = cell)));
-    tabs[tab] = { rows };
-  }
-  return tabs;
-}
-
-const cellAt = (tabs: StandardTextsTabsRead, tab: string, a1: string): StandardTextsReadCell => {
-  const { row, column } = cellIndex(a1);
-  return tabs[tab]?.rows[row]?.[column] ?? {};
-};
+export const standardTextsTabsFromResponse = (body: SheetReadResponse): StandardTextsTabsRead =>
+  Object.fromEntries(BOXES.map(([tab, box]) => [tab, tabFromGrids([gridFrom(body, tab, box.split(":")[0])])]));
 
 /** The boxes' headings, by tab. */
 const LABELS: readonly (readonly [string, string, string])[] = [
@@ -80,18 +58,8 @@ const LABELS: readonly (readonly [string, string, string])[] = [
  * where the reader expects them.
  */
 export function standardTextsLayoutProblems(tabs: StandardTextsTabsRead): string[] {
-  return LABELS.filter(([tab, a1, label]) => (cellAt(tabs, tab, a1).effectiveValue?.stringValue ?? "").trim() !== label).map(([tab, a1]) => `${tab}!${a1}`);
+  return LABELS.filter(([tab, a1, label]) => shownText(tabs[tab], a1).trim() !== label).map(([tab, a1]) => `${tab}!${a1}`);
 }
-
-/** Every cell of `from:to` (same-sheet A1 corners) but its first. */
-const coveredBy = (from: string, to: string): string[] => {
-  const a = cellIndex(from);
-  const b = cellIndex(to);
-  const cells: string[] = [];
-  for (let r = a.row; r <= b.row; r++)
-    for (let c = a.column; c <= b.column; c++) if (r !== a.row || c !== a.column) cells.push(`${String.fromCharCode(65 + c)}${r + 1}`);
-  return cells;
-};
 
 /**
  * The cells a merged box covers besides its first, by tab, as the template merges them: each expectation's B:J, the
@@ -105,7 +73,7 @@ const MERGED_HIDDEN_CELLS: readonly (readonly [string, string])[] = [
   ...DAY_TABS.flatMap((tab) => [...coveredBy(OVERVIEW_CELL, "D17"), ...Array.from({ length: NOTE_LINE_COUNT }, (_, i) => coveredBy(noteLineCell(i + 1), `L${11 + i}`)).flat()].map((a1) => [tab, a1] as const)),
 ];
 
-export type StandardTextsRead = {
+type StandardTextsRead = {
   /** The texts as typed on the sheet (line breaks as "\n", trimmed), `managed` on. Not validated: the caller runs them through `validatePlan`. */
   standardTexts: StandardTexts;
   /** Cells the reader cannot take, with why, and day-tab cells that differ between the tabs. Any of these means the texts must not be saved. */
@@ -114,6 +82,9 @@ export type StandardTextsRead = {
   sheet: Record<string, string>;
 };
 
+/** A text as validation stores it: line breaks as "\n", trimmed. */
+const storedText = (typed: string) => typed.replace(/\r\n?/g, "\n").trim();
+
 /** Reads the standard texts cells. Call only when `standardTextsLayoutProblems` is empty; otherwise the cells mean something else. */
 export function standardTextsFromSheet(tabs: StandardTextsTabsRead): StandardTextsRead {
   const problems: string[] = [];
@@ -121,7 +92,7 @@ export function standardTextsFromSheet(tabs: StandardTextsTabsRead): StandardTex
 
   /** One box's text, line breaks normalised and trimmed as validation stores it; "" when it cannot be taken. */
   const readText = (tab: string, a1: string, max: number, oneLine: boolean): string => {
-    const cell = cellAt(tabs, tab, a1);
+    const cell = cellOf(tabs[tab], a1);
     const at = `${tab}!${a1}`;
     sheet[at] = "";
     const got = typedCellValue(cell, at);
@@ -134,13 +105,9 @@ export function standardTextsFromSheet(tabs: StandardTextsTabsRead): StandardTex
       problems.push(`${at} holds a number, not text; retype it on the sheet as text`);
       return "";
     }
-    const text = got.value.replace(/\r\n?/g, "\n").trim();
-    // A chip keeps only its title or a placeholder as typed text, so it could compare as equal and still be lost.
-    if (cell.chipRuns?.length) problems.push(`${at} holds a smart chip (a link or person shown as a chip); type the address itself on the sheet`);
-    // The app writes plain text, so a link hidden behind other text would be lost; a typed address Sheets linked to itself is fine.
-    else if (linkBehindText(cell, got.value)) problems.push(`${at} holds a link behind other text; type the address itself on the sheet`);
-    // The app writes plain text, so bold, a colour or the like on part of it would be lost.
-    else if (formattedInPart(cell)) problems.push(`${at} holds text formatted in part (bold, colour and the like); Update sheet would drop that formatting, so retype the text on the sheet (Clear formatting would also wipe the cell's own font and wrap)`);
+    const text = storedText(got.value);
+    const lost = lostByPlainWrite(cell, at, got.value);
+    if (lost !== null) problems.push(lost);
     else if (oneLine && text.includes("\n")) problems.push(`${at} holds more than one line; keep it on one line on the sheet`);
     else if (text.length > max) problems.push(`${at} holds more than ${max} characters; shorten it on the sheet`);
     else {
@@ -174,11 +141,9 @@ export function standardTextsFromSheet(tabs: StandardTextsTabsRead): StandardTex
   texts.noteLines = Array.from({ length: NOTE_LINE_COUNT }, (_, i) => dayTabText(noteLineCell(i + 1), NOTE_LINE_MAX, true));
 
   // Only a merged box's first cell is read, so anything typed in its other cells (a merge undone on the sheet) would go unseen.
-  for (const [tab, a1] of MERGED_HIDDEN_CELLS) {
-    const cell = cellAt(tabs, tab, a1);
-    if (cell.userEnteredValue !== undefined || cell.chipRuns?.length)
+  for (const [tab, a1] of MERGED_HIDDEN_CELLS)
+    if (holdsSomething(cellOf(tabs[tab], a1)))
       problems.push(`${tab}!${a1} holds something inside a text box but outside its first cell (the box may have been unmerged); move it into the box's first cell or clear it`);
-  }
   return { standardTexts: texts, problems, sheet };
 }
 
@@ -196,43 +161,20 @@ export function standardTextsPathCell(path: string): string | null {
   return t ? `${DAILY_TRACKER_TAB}!${TRACKER_NOTES_CELL[t[1] as keyof typeof TRACKER_NOTES_CELL]}` : null;
 }
 
-export type StandardTextsCellDiffs = {
-  /** Cells where Update sheet would put something else than the sheet holds now. */
-  differ: string[];
-  /** Cells that would read the same but be stored another way: spaces around the text dropped, or "\r\n" line breaks made "\n". */
-  sameText: string[];
-};
-
 /**
  * Compares the 33 cells the app would write for `plan` (whose standard texts must be managed) with what the sheet
- * holds as typed, so saving the read texts cannot change what the client sees at the next Update sheet.
+ * holds as typed, so saving the read texts cannot change what the client sees at the next Update sheet. A cell whose
+ * "\r\n" line breaks the app would make "\n" reads the same.
  */
-export function standardTextsCellDiffs(plan: Plan, sheet: Record<string, string>): StandardTextsCellDiffs {
+export function standardTextsCellDiffs(plan: Plan, sheet: Record<string, string>): SheetCellDiffs {
   const app = planToStandardTextsCells(plan);
-  const differ: string[] = [];
-  const sameText: string[] = [];
-  for (const [tab, addresses] of STANDARD_TEXTS_CELL_ADDRESSES)
-    for (const a1 of addresses) {
-      const at = `${tab}!${a1}`;
-      const would = app[tab]?.[a1];
-      const holds = sheet[at] ?? "";
-      if (would === holds) continue;
-      (would !== undefined && holds.replace(/\r\n?/g, "\n").trim() === String(would) ? sameText : differ).push(at);
-    }
-  return { differ, sameText };
+  const cells = [...STANDARD_TEXTS_CELL_ADDRESSES].flatMap(([tab, addresses]) => [...addresses].map((a1) => {
+    const at = `${tab}!${a1}`;
+    return { at, would: app[tab]?.[a1], holds: sheet[at] ?? "" };
+  }));
+  return cellDiffs(cells, storedText);
 }
 
-/**
- * Why read standard texts must not be saved; empty means they may be. `otherChanges` is the number of plan fields
- * outside the standard texts that saving would change (it must be none: the reader only adds the texts).
- */
-export function standardTextsSaveRefusals(input: { read: StandardTextsRead; hasPlan: boolean; alreadyManaged: boolean; valid: boolean; diffs: StandardTextsCellDiffs; otherChanges: number }): string[] {
-  const refusals: string[] = [];
-  if (!input.hasPlan) refusals.push("the client has no saved plan to add the standard texts to");
-  if (input.alreadyManaged) refusals.push("the app already manages this client's standard texts (edit them in the plan editor)");
-  if (input.read.problems.length) refusals.push(`${input.read.problems.length} standard texts problem(s) on the sheet`);
-  if (!input.valid) refusals.push("the plan with the standard texts does not validate");
-  if (input.diffs.differ.length) refusals.push(`${input.diffs.differ.length} standard texts cell(s) would change at the next Update sheet`);
-  if (input.otherChanges) refusals.push(`${input.otherChanges} plan field(s) outside the standard texts would change`);
-  return refusals;
-}
+/** Why read standard texts must not be saved; empty means they may be. */
+export const standardTextsSaveRefusals = (input: PartSaveInput): string[] =>
+  partSaveRefusals(input, { name: "standard texts", pronoun: "them", cells: "standard texts", problems: "standard texts problem(s) on the sheet", outside: "the standard texts" });

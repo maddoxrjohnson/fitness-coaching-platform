@@ -7,10 +7,12 @@
 import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm";
 import { auditLog, checkinImports, checkinMessages, checkins, clients } from "../../db/schema";
 import type { Db } from "../../db/types";
+import { isUuid } from "../../db/uuid";
+import { errorFields } from "../log/error-fields";
+import { plural } from "../plural";
 import type { CoachField } from "./checkin-view";
-import { isUuid } from "./checkin-view";
 import { sourceFingerprint } from "./export-sort";
-import type { ImportReviewItem } from "./import";
+import type { ImportReviewItem } from "./import-types";
 import type { FillResult } from "./questionnaire";
 import { heldCounts } from "./tray";
 
@@ -19,8 +21,6 @@ export type ExportIssue = { key: string; text: string };
 export type ClientReview = { held: number; checkins: CheckinIssue[]; exports: ExportIssue[]; total: number };
 
 export const NO_REVIEW: ClientReview = { held: 0, checkins: [], exports: [], total: 0 };
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /**
  * The item's key and wording, or null for kinds shown from live data instead: the tray, photo problems and times.
@@ -109,7 +109,7 @@ export async function clientReviews(db: Db, clientIds: readonly string[]): Promi
 
 /**
  * Stops one export item showing. Only an item showing now can be dismissed, so a form cannot fill the list with junk.
- * The key can hold a sender's name and driver errors quote parameters, so no error goes on to the logs.
+ * The key can hold a sender's name and driver errors quote parameters, so only the error's name and code are logged.
  */
 export async function dismissReviewItem(db: Db, clientId: string, key: string): Promise<{ ok: true } | { ok: false; message: string }> {
   const gone = { ok: false as const, message: "That item has already gone. Reload the page." };
@@ -126,7 +126,8 @@ export async function dismissReviewItem(db: Db, clientId: string, key: string): 
       await tx.insert(auditLog).values({ action: "checkin.review_dismiss", entity: "client", entityId: clientId, meta: { kind: key.split(":")[0] } });
     });
     return { ok: true };
-  } catch {
+  } catch (e) {
+    console.error("review item not dismissed", errorFields(e));
     return { ok: false, message: "Could not save that. Try again." };
   }
 }

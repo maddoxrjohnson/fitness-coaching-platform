@@ -1,3 +1,4 @@
+import { plural } from "../plural";
 import { NOT_CONNECTED_MESSAGE, RENEW_TOKEN_COMMAND } from "../sheets/google-api";
 import type { InboxStatus } from "./inbox-status";
 
@@ -6,21 +7,21 @@ export const INBOX_RUN_COMMAND = 'DATABASE_URL="$(scripts/local-db.sh url)" npm 
 export const INBOX_RETRY_NOW_COMMAND = `${INBOX_RUN_COMMAND} -- --once --retry-now`;
 
 /** A pass older than this means the importer has probably stopped. */
-export const STALE_MS = 2 * 3_600_000;
+const STALE_MS = 2 * 3_600_000;
 /** The same on the server, whose cron runs every 15 minutes. */
-export const STALE_DB_MS = 3_600_000;
+const STALE_DB_MS = 3_600_000;
 
 function ago(iso: string, now: Date): string {
   const minutes = Math.max(0, Math.round((now.getTime() - Date.parse(iso)) / 60_000));
   if (minutes < 1) return "just now";
-  if (minutes < 120) return `${minutes} minute${minutes === 1 ? "" : "s"} ago`;
+  if (minutes < 120) return `${plural(minutes, "minute")} ago`;
   const hours = Math.round(minutes / 60);
   if (hours < 48) return `${hours} hours ago`;
   return `${Math.round(hours / 24)} days ago`;
 }
 
 /** `checkNow`: show the "Check inbox now" button (the server's pass, db mode only) instead of a command. */
-export type InboxNoticeText = { text: string; command?: string; link?: { href: string; text: string }; checkNow?: true };
+type InboxNoticeText = { text: string; command?: string; link?: { href: string; text: string }; checkNow?: true };
 
 /**
  * What the dashboard says about the check-in inbox, or null when there is nothing to say (or no status yet). `store`
@@ -66,7 +67,7 @@ export function inboxNotice(status: InboxStatus | null, now: Date, store: "disk"
   }
   if (status.waiting > 0) {
     const why = status.reasons.length > 0 ? ` ${status.reasons.map((r) => (/[.!?]$/.test(r) ? r : `${r}.`)).join(" ")}` : "";
-    const exports = `${status.waiting} export${status.waiting === 1 ? "" : "s"} in the Check-in inbox did not import yet.${why}`;
+    const exports = `${plural(status.waiting, "export")} in the Check-in inbox did not import yet.${why}`;
     if (store === "db") return { text: `${exports} They are tried again automatically, less often each time. Once the cause is fixed:`, checkNow: true };
     return {
       text: `${exports} They are tried again automatically, less often each time; to try now once the cause is fixed, run:`,

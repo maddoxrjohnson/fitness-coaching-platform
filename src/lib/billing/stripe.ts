@@ -1,23 +1,25 @@
 import Stripe from "stripe";
-import type { StripeCalls } from "./events";
-import type { CoachStripe } from "./link";
+import type { StripeCalls } from "./event-types";
+import type { CoachStripe } from "./link-history";
 import type { OfferStripe } from "./offer";
+
+/**
+ * A Stripe client on Stripe's fetch-based HTTP client (which works in any runtime with fetch), pinned to the API version
+ * this SDK was built for, so a dashboard upgrade cannot change payloads.
+ */
+const newClient = (key: string) => new Stripe(key, { httpClient: Stripe.createFetchHttpClient(), apiVersion: Stripe.API_VERSION });
 
 let client: Stripe | undefined;
 
 /** True when the secret key is set, so checkouts can be made. Never reads or shows the key's value beyond that. */
 export const stripeConfigured = (): boolean => Boolean(process.env.STRIPE_SECRET_KEY);
 
-/**
- * The Stripe client, made on first use from STRIPE_SECRET_KEY. It uses Stripe's fetch-based HTTP client (which works
- * in any runtime with fetch) and pins the API version this SDK was built for, so a dashboard upgrade cannot change
- * payloads.
- */
+/** The Stripe client, made on first use from STRIPE_SECRET_KEY. */
 export function getStripe(): Stripe {
   if (client) return client;
   const key = process.env.STRIPE_SECRET_KEY;
   if (!key) throw new Error("STRIPE_SECRET_KEY is not set");
-  client = new Stripe(key, { httpClient: Stripe.createFetchHttpClient(), apiVersion: Stripe.API_VERSION });
+  client = newClient(key);
   return client;
 }
 
@@ -31,7 +33,7 @@ function getCoachStripe(): Stripe {
   if (coachClient) return coachClient;
   const key = process.env.STRIPE_COACH_KEY;
   if (!key) throw new Error("STRIPE_COACH_KEY is not set");
-  coachClient = new Stripe(key, { httpClient: Stripe.createFetchHttpClient(), apiVersion: Stripe.API_VERSION });
+  coachClient = newClient(key);
   return coachClient;
 }
 
@@ -49,7 +51,7 @@ async function orNull<T>(read: Promise<T>): Promise<T | null> {
 }
 
 /**
- * The read-only calls linking a client to Stripe makes (./link), on the client from STRIPE_COACH_KEY. Search by name
+ * The read-only calls linking a client to Stripe makes (./link-history), on the client from STRIPE_COACH_KEY. Search by name
  * quotes the name, so it matches it exactly and cannot add terms to the query.
  */
 export function coachStripe(): CoachStripe {
@@ -84,12 +86,7 @@ export function coachStripe(): CoachStripe {
 export function billingStripe(): StripeCalls {
   return {
     async retrieveSubscription(id) {
-      try {
-        return await getStripe().subscriptions.retrieve(id);
-      } catch (err) {
-        if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") return null;
-        throw err;
-      }
+      return orNull(getStripe().subscriptions.retrieve(id));
     },
     async cancelSubscription(id) {
       await getStripe().subscriptions.cancel(id);
@@ -118,14 +115,10 @@ export function offerStripe(): OfferStripe {
   return {
     create: (params, options) => getStripe().checkout.sessions.create(params, options),
     async retrieve(id) {
-      try {
-        const s = await getStripe().checkout.sessions.retrieve(id);
-        return { status: s.status, url: s.url };
-      } catch (err) {
-        if (err instanceof Stripe.errors.StripeError && err.code === "resource_missing") return null;
-        throw err;
-      }
+      const s = await orNull(getStripe().checkout.sessions.retrieve(id));
+      return s && { status: s.status, url: s.url, mode: s.mode, amountCents: s.amount_subtotal, currency: s.currency };
     },
+    expire: expireSession,
   };
 }
 

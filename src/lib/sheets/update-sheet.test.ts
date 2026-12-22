@@ -6,18 +6,18 @@ import { seedDemo } from "../../db/seed-demo";
 import * as schema from "../../db/schema";
 import { DEMO_NOW } from "../demo";
 import { type Plan, WEEKDAYS, blankSupplements, blankTraining, withDefaults } from "../plan/types";
+import { gridRange } from "./a1";
 import type { GoogleApi } from "./google-api-type";
-import { clientFileWritesFor } from "./make-draft";
+import { clientFileWritesFor } from "./client-writes";
 import { CLIENT_PROTECTION, type ClientTab, type ProtectedRange, protectionProblems } from "./protection";
-import { gridRange } from "./sheet-write";
 import { type FakeCell, type FakeTab, appProtectionRule, applyCellWrites, applyProtectionRequest, asReadBack, fakeTabRules, managedFormulaCells, readGrid, readRowVisibility, renderCell, rowKey } from "./test-grid";
 import { type ConditionalFormatRule, HIGHLIGHT_MARKER } from "./highlight";
 import { updateClientSheet } from "./update-sheet";
 import { testPg } from "../../db/test-pg";
 
 // The real module, with `clientFileWritesFor` wrapped so one test can hand the update writes it must refuse.
-vi.mock("./make-draft", async (importOriginal) => {
-  const real = await importOriginal<typeof import("./make-draft")>();
+vi.mock("./client-writes", async (importOriginal) => {
+  const real = await importOriginal<typeof import("./client-writes")>();
   return { ...real, clientFileWritesFor: vi.fn(real.clientFileWritesFor) };
 });
 
@@ -210,7 +210,7 @@ describe("updateClientSheet", () => {
     vi.mocked(clientFileWritesFor).mockResolvedValueOnce({ "High Day": { A1: "x" } });
     await expect(updateClientSheet(db, connect, clientId, DEMO_NOW)).rejects.toThrow(/High Day!A1 is not a cell the app may write/);
     // Writes that are fine cell by cell but leave a managed formula out, or hold nothing at all.
-    const { clientFileWritesFor: realWrites } = await vi.importActual<typeof import("./make-draft")>("./make-draft");
+    const { clientFileWritesFor: realWrites } = await vi.importActual<typeof import("./client-writes")>("./client-writes");
     vi.mocked(clientFileWritesFor).mockImplementationOnce(async (...args) => {
       const writes = await realWrites(...args);
       delete writes.Dashboard.I5;
@@ -762,6 +762,19 @@ describe("updateClientSheet", () => {
     expect(await update(api, clientId, failing)).toEqual({ ok: false, message: `The sheet now shows plan v${pv.version}, but the app could not record that (connection lost). Press Update again.` });
     expect(calls.filter((c) => c.method !== "GET")).toHaveLength(1);
     expect(destructive(calls)).toEqual([]);
+    await expectNothingRecorded();
+  });
+
+  it("names a failed query by its code only when recording fails, and logs it", async () => {
+    await linkSheet();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const failed = Object.assign(new Error('Failed query: insert into "audit_log" ("action") values ($1)\nparams: sheet.update,made-up value'), { cause: { code: "57P01" } });
+    const failing = Object.create(db, { transaction: { value: async () => { throw failed; } } }) as typeof db;
+    const result = await update(fakeGoogle().api, clientId, failing);
+    expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/could not record that \(a database query failed \(57P01\).*Press Update again\.$/) });
+    expect(JSON.stringify([result, log.mock.calls])).not.toMatch(/audit_log|made-up value/);
+    expect(log.mock.calls).toEqual([["sheet update not recorded", { error: "Error", code: "57P01" }]]);
+    log.mockRestore();
     await expectNothingRecorded();
   });
 

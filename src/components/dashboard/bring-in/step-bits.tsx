@@ -1,7 +1,8 @@
 "use client";
 
-import { type RefObject, useEffect, useRef } from "react";
+import type { RefObject } from "react";
 import type { BringInFormState, BringInMode } from "@/app/app/bring-in-actions";
+import { useOnChange } from "../use-on-change";
 import StepResultView from "./StepResultView";
 
 export const IDLE: BringInFormState = { status: "idle" };
@@ -23,18 +24,18 @@ export const checkedClean = (state: BringInFormState) => state.status === "done"
  * what comes next (`pick`: the Save after a clean Check, say), or to the outcome when there is no button left.
  */
 export function useFocusOnAnswer(state: BringInFormState, pick: () => HTMLElement | null, outcome: RefObject<HTMLElement | null>) {
-  const first = useRef(true);
-  useEffect(() => {
-    if (first.current) {
-      first.current = false;
-      return;
-    }
+  useOnChange(state, () => {
     if (state.status === "idle") return;
     const target = pick();
     (target && !(target as HTMLButtonElement).disabled ? target : outcome.current)?.focus();
-    // Only a new answer moves focus.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [state]);
+  });
+}
+
+/** Once the step is done (`ready` goes false) its buttons go, so focus goes to the outcome rather than being dropped. */
+export function useFocusWhenDone(ready: boolean, outcome: RefObject<HTMLElement | null>) {
+  useOnChange(ready, () => {
+    if (!ready && document.activeElement === document.body) outcome.current?.focus();
+  });
 }
 
 /**

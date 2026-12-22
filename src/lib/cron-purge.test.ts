@@ -12,18 +12,19 @@ const NOW = new Date("2026-11-15T09:00:00Z");
 const DAY = 86_400_000;
 const SECRET = "test-cron-secret-not-real";
 
+let pg: ReturnType<typeof testPg>;
 let db: ReturnType<typeof drizzle<typeof schema>>;
 const getDb = vi.fn(async () => db as unknown as Db);
 
 beforeAll(async () => {
-  const pg = testPg();
+  pg = testPg();
   await applyMigrations((s) => pg.exec(s));
   db = drizzle(pg, { schema });
 });
 
 beforeEach(async () => {
   getDb.mockClear();
-  for (const t of [schema.checkouts, schema.applications, schema.questions, schema.auditLog]) await db.delete(t);
+  for (const t of [schema.checkouts, schema.applications, schema.questions, schema.stripeEvents, schema.auditLog]) await db.delete(t);
 });
 
 afterEach(() => vi.restoreAllMocks());
@@ -115,5 +116,74 @@ describe("cronPurge", () => {
     expect(res.status).toBe(500);
     expect(log).toHaveBeenCalledWith("cron purge failed", { error: "PostgresError", code: "42501" });
     expect(JSON.stringify(log.mock.calls)).not.toMatch(/casey|permission denied|Failed query/);
+  });
+
+  /** Runs `body` with a database function or table renamed away, as a missing grant or migration would leave it. */
+  async function without(what: string, name: string, body: () => Promise<void>) {
+    await pg.exec(`alter ${what} rename to gone_${name}`);
+    try {
+      await body();
+    } finally {
+      await pg.exec(`alter ${what.replace(name, `gone_${name}`)} rename to ${name}`);
+    }
+  }
+  const alerts = async () => (await db.select().from(schema.auditLog)).filter((r) => r.action === "site.failed").map((r) => r.meta);
+
+  it("runs the other purges when one fails, answers null for it with a 500, and records it for the alerts once", async () => {
+    await seed();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await without("function site_purge_checkouts(timestamptz, timestamptz)", "site_purge_checkouts", async () => {
+      const res = await run();
+      expect(res.status).toBe(500);
+      expect(res.headers.get("cache-control")).toBe("no-store");
+      expect(await res.json()).toEqual({ checkouts: null, applications: 1, questions: 2, waitlist: 2 });
+      expect(log.mock.calls).toEqual([["cron purge failed", { purge: "checkouts", error: "PostgresError", code: "42883" }]]);
+      expect(await alerts()).toEqual([{ what: "purge_checkouts", error: "PostgresError", code: "42883" }]);
+      // A second run in the same six hours (check-site.sh, say) adds no second alert.
+      expect((await run()).status).toBe(500);
+      expect(await alerts()).toHaveLength(1);
+    });
+    expect((await db.select().from(schema.applications)).map((a) => a.name)).toEqual(["New"]);
+    expect((await db.select().from(schema.questions)).map((q) => q.name)).toEqual(["New question"]);
+  });
+
+  it("records each of several that failed", async () => {
+    await seed();
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    await without("function site_purge_questions(timestamptz)", "site_purge_questions", () =>
+      without("function site_purge_waitlist(timestamptz, timestamptz)", "site_purge_waitlist", async () => {
+        expect(await (await run()).json()).toEqual({ checkouts: 2, applications: 1, questions: null, waitlist: null });
+      }),
+    );
+    expect((await alerts()).map((m) => (m as { what: string }).what)).toEqual(["purge_questions", "purge_waitlist"]);
+  });
+
+  it("still answers, and says so in the log, when the failure cannot be recorded", async () => {
+    await seed();
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    await without("function site_purge_questions(timestamptz)", "site_purge_questions", () =>
+      without("table stripe_events", "stripe_events", async () => {
+        const res = await run();
+        expect(res.status).toBe(500);
+        expect(await res.json()).toEqual({ checkouts: 2, applications: 1, questions: null, waitlist: 2 });
+      }),
+    );
+    expect(log.mock.calls.map((c) => c[0])).toEqual(["cron purge failed", "cron purge failure not recorded"]);
+    expect(await alerts()).toEqual([]);
+  });
+
+  it("tries every purge and answers 500 when the database is down, with nothing of the query in the log or the answer", async () => {
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    const cause = Object.assign(new Error("connect ECONNREFUSED casey@example.com"), { code: "ECONNREFUSED" });
+    const down = { transaction: async () => { throw new DrizzleQueryError("delete from checkouts where email = $1", ["casey@example.com"], cause); } };
+    const res = await run({ getDb: async () => down as unknown as Db });
+    expect(res.status).toBe(500);
+    const body = await res.text();
+    expect(JSON.parse(body)).toEqual({ checkouts: null, applications: null, questions: null, waitlist: null });
+    const lines = ["checkouts", "applications", "questions", "waitlist"].flatMap((purge) =>
+      ["cron purge failed", "cron purge failure not recorded"].map((line) => [line, { purge, error: "Error", code: "ECONNREFUSED" }]),
+    );
+    expect(log.mock.calls).toEqual(lines);
+    expect(body + JSON.stringify(log.mock.calls)).not.toMatch(/casey|Failed query|delete from/);
   });
 });

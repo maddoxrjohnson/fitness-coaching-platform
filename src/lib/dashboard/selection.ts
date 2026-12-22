@@ -2,7 +2,7 @@ import type { Db } from "../../db/types";
 import { getClientStage } from "../clients/stage";
 import { type ClientDetail, type ClientListItem, getClientDetail } from "./queries";
 
-export type Selection = {
+type Selection = {
   detail: ClientDetail | null;
   /** The list row to highlight; null when the shown client is not on the list. */
   selectedId: string | null;

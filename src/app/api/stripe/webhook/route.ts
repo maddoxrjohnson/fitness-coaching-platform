@@ -1,7 +1,8 @@
 import { getDb } from "@/db/client";
 import { isCoachOnly, isDemo } from "@/lib/demo";
-import { CheckoutNotRecordedError, handleStripeEvent } from "@/lib/billing/events";
+import { handleStripeEvent } from "@/lib/billing/events";
 import { billingStripe, verifyWebhook } from "@/lib/billing/stripe";
+import { CheckoutNotRecordedError } from "@/lib/billing/subscription-events";
 import { errorFields } from "@/lib/log/error-fields";
 import { NotConfiguredError, reportSiteFailure } from "@/lib/log/site-failure";
 

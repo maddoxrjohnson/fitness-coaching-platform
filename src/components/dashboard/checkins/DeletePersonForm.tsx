@@ -1,13 +1,12 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { deleteClientAction } from "@/app/app/actions";
-import type { SettingsFormState } from "@/app/app/checkin-actions";
+import { deleteClientAction } from "@/app/app/pipeline-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import { normalName } from "@/lib/people/confirm-name";
 import type { DeletionCounts } from "@/lib/people/delete";
+import { plural } from "@/lib/plural";
 import { FormMessage, submitWithoutReset } from "./form-bits";
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /** "Delete this person": what goes, what stays, and a type-the-name confirm. Refused states show instead of the form. */
 export default function DeletePersonForm({
@@ -42,6 +41,7 @@ export default function DeletePersonForm({
           {plural(counts.applications, "application")} and {plural(counts.checkouts, "checkout")}
         </li>
         <li>{plural(counts.intakes, "intake and waiver", "intakes and waivers")}</li>
+        <li>{plural(counts.questions, "question")} sent from the site under their email</li>
       </ul>
       <p className="dash-muted m-0 max-w-[60ch] text-[13px]">
         {counts.paymentsKept > 0

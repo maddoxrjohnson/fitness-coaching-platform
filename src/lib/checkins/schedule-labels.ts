@@ -1,8 +1,17 @@
+import { plural } from "../plural";
 import type { ScheduleRule } from "./schedule";
 
 export const WEEKDAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
 /** Weekdays in the order the forms list them, Monday first. */
 export const WEEK_ORDER = [1, 2, 3, 4, 5, 6, 0];
+
+const onDate = (date: string, year?: "numeric") =>
+  new Intl.DateTimeFormat("en-US", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric", year }).format(new Date(`${date}T00:00:00Z`));
+
+/** A calendar date as "Mon, Oct 26"; no time zone moves it. */
+export const dayLabel = (date: string): string => onDate(date);
+/** A calendar date as "Mon, Oct 26, 2026". */
+export const dayYearLabel = (date: string): string => onDate(date, "numeric");
 
 /** An hour of the day as a clock time: 0 -> "12 AM (start of the day)", 12 -> "12 PM (noon)", 17 -> "5 PM". */
 export function hourLabel(h: number): string {
@@ -12,13 +21,12 @@ export function hourLabel(h: number): string {
   return `${h % 12} ${h < 12 ? "AM" : "PM"}`;
 }
 
-const listed = (words: string[]) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`);
+/** Words in a sentence: "a", "a and b", "a, b and c". */
+export const listed = (words: string[]) => (words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`);
 
 const gap = (m: number) => {
   const h = Math.floor(m / 60);
-  const plural = (n: number, unit: string) => (n > 0 ? `${n} ${unit}${n === 1 ? "" : "s"}` : "");
-  const parts = [plural(h, "hour"), plural(m % 60, "minute")].filter(Boolean);
-  return parts.join(" ");
+  return [h > 0 && plural(h, "hour"), m % 60 > 0 && plural(m % 60, "minute")].filter(Boolean).join(" ");
 };
 
 /** One schedule rule in a sentence, e.g. "Mondays and Fridays (main day Monday), once a day, due by 12 PM (noon); photos 3 hours apart start a new check-in." */

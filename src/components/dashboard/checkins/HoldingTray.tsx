@@ -1,11 +1,12 @@
 "use client";
 
 import { type FormEvent, startTransition, useActionState } from "react";
-import { type SettingsFormState, trayAction } from "@/app/app/checkin-actions";
-import { FormMessage } from "./form-bits";
+import { trayAction } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
+import { FormError } from "./form-bits";
 import ReturnToTray from "./ReturnToTray";
 
-export type ShownItem = {
+type ShownItem = {
   id: string;
   kind: "photo" | "questionnaire";
   sent: string;
@@ -17,7 +18,7 @@ export type ShownItem = {
   height: number | null;
 };
 
-export type TrayDay = { date: string; label: string; why: string; items: ShownItem[] };
+type TrayDay = { date: string; label: string; why: string; items: ShownItem[] };
 
 function ItemBody({ item }: { item: ShownItem }) {
   if (item.kind === "questionnaire") return <span className="block max-h-[180px] overflow-y-auto whitespace-pre-line [overflow-wrap:anywhere]">{item.text}</span>;
@@ -80,7 +81,7 @@ function Day({ clientId, day, checkins }: { clientId: string; day: TrayDay; chec
           Dismiss ticked
         </button>
       </div>
-      <FormMessage state={state.status === "error" ? state : { status: "idle" }} />
+      <FormError state={state} />
     </form>
   );
 }

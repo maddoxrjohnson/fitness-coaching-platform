@@ -1,5 +1,6 @@
 import { EXERCISE_FIELDS, MAX_EXERCISES, WEEKDAYS, type ExerciseField, type Plan, type Weekday } from "../plan/types";
 import type { CellValues } from "./coaching-cells";
+import { cellsLeftOut } from "./left-out";
 
 export const TRAINING_TAB = "Training Plan";
 /** The tab the client logs sets on; it fills its exercise rows from the Training Plan tab, block for block. */
@@ -75,17 +76,8 @@ export function planToTrainingTab(plan: Plan): Record<string, CellValues> {
   return { [TRAINING_TAB]: cells };
 }
 
-/**
- * The programme cells a set of writes leaves out, as "Training Plan!A1": empty when the writes hold every programme
- * cell as a plain value, or none of them (a plan whose training is not managed). The read-back only looks at written
- * cells, so a programme written in part would leave the rest of the tab as it was, unseen.
- */
-export function trainingCellsLeftOut(writes: Record<string, Record<string, unknown>>): string[] {
-  const cells = writes[TRAINING_TAB] ?? {};
-  const plain = (address: string) => typeof cells[address] === "string" || typeof cells[address] === "number";
-  const missing = [...TRAINING_CELL_ADDRESSES].filter((address) => !plain(address));
-  return missing.length === TRAINING_CELL_ADDRESSES.size ? [] : missing.map((address) => `${TRAINING_TAB}!${address}`);
-}
+/** The programme cells a set of writes leaves out when it holds the programme only in part (see `cellsLeftOut`). */
+export const trainingCellsLeftOut = (writes: Record<string, Record<string, unknown>>): string[] => cellsLeftOut(writes, [[TRAINING_TAB, TRAINING_CELL_ADDRESSES]]);
 
 /** Rows `first` to `last` (1-based, inclusive) of a tab. */
 export type RowSpan = { tab: string; first: number; last: number };

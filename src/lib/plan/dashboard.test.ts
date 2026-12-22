@@ -1,10 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { dashboardWarnings, keyDateClearPairs, keyDateSwapPairs } from "./dashboard";
+import { dashboardWarnings } from "./dashboard";
 import { diffPlans } from "./diff";
 import { firstPlan } from "./first-plan";
 import { fieldLabel, valueLabel } from "./labels";
+import { rowClearPairs, rowSwapPairs } from "./rows";
 import { MASTER_STANDARD_TEXTS } from "./standard-texts-master";
-import { MAX_KEY_DATES, blankDashboard, emptyPlan, withDefaults, type Plan } from "./types";
+import { KEY_DATE_FIELDS, MAX_KEY_DATES, blankDashboard, emptyPlan, withDefaults, type Plan } from "./types";
 import { DIVISION_MAX, FREE_MEAL_MAX, KEY_DATE_EVENT_MAX, validatePlan } from "./validate";
 
 /** A plan as stored or posted before Dashboard details existed: no dashboard key at all. */
@@ -290,20 +291,20 @@ describe("Dashboard details in the editor", () => {
       "dashboard.keyDates.2.event": "Test event",
     };
     const get = (path: string) => values[path] ?? "";
-    expect(keyDateSwapPairs(get, 1, 2)).toEqual([
+    expect(rowSwapPairs(get, "dashboard.keyDates", KEY_DATE_FIELDS, 1, 2)).toEqual([
       ["dashboard.keyDates.1.date", ""],
       ["dashboard.keyDates.2.date", "2027-02-14"],
       ["dashboard.keyDates.1.event", "Test event"],
       ["dashboard.keyDates.2.event", "Test check-in"],
     ]);
     // Applying the pairs and swapping back gives the rows as they were.
-    const swapped = Object.fromEntries(keyDateSwapPairs(get, 1, 2));
-    const back = Object.fromEntries(keyDateSwapPairs((p) => swapped[p] ?? values[p] ?? "", 2, 1));
+    const swapped = Object.fromEntries(rowSwapPairs(get, "dashboard.keyDates", KEY_DATE_FIELDS, 1, 2));
+    const back = Object.fromEntries(rowSwapPairs((p) => swapped[p] ?? values[p] ?? "", "dashboard.keyDates", KEY_DATE_FIELDS, 2, 1));
     expect(back).toEqual(Object.fromEntries(Object.entries(values)));
   });
 
   it("clears both boxes of one key-date row and nothing else", () => {
-    expect(keyDateClearPairs(MAX_KEY_DATES - 1)).toEqual([
+    expect(rowClearPairs("dashboard.keyDates", KEY_DATE_FIELDS, MAX_KEY_DATES - 1)).toEqual([
       [`dashboard.keyDates.${MAX_KEY_DATES - 1}.date`, ""],
       [`dashboard.keyDates.${MAX_KEY_DATES - 1}.event`, ""],
     ]);

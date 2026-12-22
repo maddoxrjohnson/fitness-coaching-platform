@@ -19,8 +19,32 @@ export function googleStore(env: Env = process.env): "db" | "disk" {
   return env.COACH_ONLY === "1" || wanted === "db" ? "db" : "disk";
 }
 
+/**
+ * The store for wording only, never for access: with an unknown GOOGLE_STORE, which fails every Google call with its own
+ * message, the best guess.
+ */
+export function googleStoreOrGuess(env: Env = process.env): "db" | "disk" {
+  try {
+    return googleStore(env);
+  } catch {
+    return env.COACH_ONLY === "1" ? "db" : "disk";
+  }
+}
+
+/**
+ * Why something only the server's copy does (Google kept in the database) cannot run on this one, or null when it can:
+ * `onDisk` for a copy that keeps Google on disk, or an unknown GOOGLE_STORE's own message.
+ */
+export function dbStoreRefusal(onDisk: string, env: Env = process.env): string | null {
+  try {
+    return googleStore(env) === "db" ? null : onDisk;
+  } catch (e) {
+    return e instanceof Error ? e.message : "Google is not set up on this server.";
+  }
+}
+
 /** An environment variable that must be set; the error names it, never a value. */
-export function requiredEnv(env: Env, name: string): string {
+function requiredEnv(env: Env, name: string): string {
   const value = env[name]?.trim();
   if (!value) throw new Error(`${name} is not set; Google cannot be used until it is.`);
   return value;

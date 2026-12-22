@@ -2,8 +2,8 @@ import { and, asc, count, eq, inArray, isNull, lt, max, ne, notExists, notInArra
 import { alias } from "drizzle-orm/pg-core";
 import { applications, auditLog, checkins, clients, payments } from "../../db/schema";
 import type { Db } from "../../db/types";
-import { addMonths } from "../billing/events";
-import { localDate } from "../checkins/schedule";
+import { addMonths, localDate } from "../checkins/schedule";
+import { ENDED } from "../clients/stage-labels";
 import { isDemo } from "../demo";
 
 /** The privacy policy's promise: deleted 12 months after coaching ends, or after an application that led nowhere. */
@@ -65,18 +65,22 @@ export async function purgeOldApplications(db: Db, now: Date): Promise<number> {
 }
 
 /**
- * The purge the Pipeline page runs as it loads. Never in the demo (its data is generated and its clock frozen). A
- * failure is logged and the page goes on. Returns the count, or null when it did not run or failed.
+ * A purge a coach page runs as it loads. Never in the demo (its data is generated and its clock frozen). A failure is
+ * logged, by `what` it purges and the error's name only, and the page goes on. Returns the count, or null when it did not
+ * run or failed.
  */
-export async function purgeOnPipelineLoad(db: Db, now: Date): Promise<number | null> {
+export async function purgeOnLoad(what: string, purge: (db: Db, now: Date) => Promise<number>, db: Db, now: Date): Promise<number | null> {
   if (isDemo()) return null;
   try {
-    return await purgeOldApplications(db, now);
+    return await purge(db, now);
   } catch (err) {
-    console.error("application purge failed", { error: err instanceof Error ? err.name : "unknown" });
+    console.error(`${what} purge failed`, { error: err instanceof Error ? err.name : "unknown" });
     return null;
   }
 }
+
+/** The purge the Pipeline page runs as it loads. */
+export const purgeOnPipelineLoad = (db: Db, now: Date) => purgeOnLoad("application", purgeOldApplications, db, now);
 
 export type DueForDeletion = {
   id: string;
@@ -89,8 +93,6 @@ export type DueForDeletion = {
   date: string;
 };
 
-/** Stages where coaching has ended. */
-const ENDED = ["lapsed", "archived"] as const;
 /** Stages where coaching is going, or about to start. */
 const COACHING = ["paid", "plan_in_progress", "active"] as const;
 

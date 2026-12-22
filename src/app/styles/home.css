@@ -1,0 +1,955 @@
+/* The home page, still (brand guide, "Public site"). It is complete like this: home-motion.css only adds to it.
+   The hosted demo's notice, shown above every page, is here too. */
+
+/* The page is black, its content on a 12-column grid; faint lines mark the columns behind the ruled cells. */
+.home {
+  --wrap-max: 1320px;
+  --wrap-pad: max(5vw, 16px);
+  overflow-x: clip;
+  background-image: linear-gradient(90deg, var(--color-rule-faint) 1px, transparent 1px);
+  background-size: calc((min(100vw, var(--wrap-max)) - 2 * var(--wrap-pad)) / 12) 100%;
+  background-position: max(var(--wrap-pad), calc((100vw - var(--wrap-max)) / 2 + var(--wrap-pad))) 0;
+}
+/* In-page links land below the sticky header. */
+html:has(.home) {
+  scroll-padding-top: 84px;
+}
+.wrap {
+  width: 100%;
+  max-width: var(--wrap-max);
+  margin-inline: auto;
+  padding-inline: var(--wrap-pad);
+}
+
+/* Labels: Rubik 600, 13 px capitals. */
+.eyebrow {
+  margin: 0 0 18px;
+  font: var(--font-weight-semibold) 13px/1.2 var(--font-text);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+.lbl {
+  display: flex;
+  gap: 12px;
+  margin: 0 0 clamp(18px, 2.4vw, 32px);
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+
+/* The site's display sizes. */
+.display-hero {
+  font-size: var(--text-display-hero);
+  line-height: var(--leading-display-hero);
+  letter-spacing: var(--tracking-display-site);
+}
+.display-section {
+  font-size: var(--text-display-section);
+  line-height: var(--leading-display-section);
+  letter-spacing: var(--tracking-display-site);
+}
+.display-word {
+  font-size: var(--text-display-word);
+  line-height: var(--leading-display-word);
+  letter-spacing: var(--tracking-display-site);
+}
+.display-step {
+  font-size: var(--text-display-step);
+  line-height: var(--leading-display);
+  letter-spacing: var(--tracking-display-site);
+}
+.display-price {
+  font-size: var(--text-display-price);
+  line-height: var(--leading-display-price);
+  letter-spacing: var(--tracking-display-site);
+}
+
+/* Buttons: 50 px tall, 6 px corners. Primary is the surface's own (green on black, near-black on paper). */
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  min-height: 50px;
+  padding: 0 24px;
+  border: 1.5px solid currentColor;
+  border-radius: var(--radius-button);
+  color: var(--color-text);
+  font: var(--font-weight-semibold) 16px/1 var(--font-text);
+  text-decoration: none;
+  white-space: nowrap;
+}
+.btn-p {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+  border-color: var(--color-primary);
+}
+/* Secondary: the paper's felt green (the receipts' longer length). */
+.btn-s {
+  background: var(--color-secondary);
+  color: var(--color-on-secondary);
+  border-color: var(--color-secondary);
+}
+@media (hover: hover) and (pointer: fine) {
+  .btn-p:hover,
+  .btn-s:hover {
+    filter: brightness(0.9);
+  }
+}
+/* The arrow: the second copy waits outside the box for the hover. */
+.arw {
+  position: relative;
+  display: inline-block;
+  flex: none;
+  width: 14px;
+  height: 14px;
+  overflow: hidden;
+}
+.arw i {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+}
+.arw i + i {
+  transform: translate(-120%, 120%);
+}
+.tick {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--color-primary);
+}
+.text-link {
+  color: var(--color-link);
+  font-weight: var(--font-weight-medium);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+
+/* The hosted demo's notice above every page: one thin line in the site's panel colours (the class sits with
+   .surface-panel) that scrolls away under the sticky header. */
+.demo-banner {
+  padding: 6px 16px;
+  text-align: center;
+  font-size: var(--text-caption);
+  font-weight: var(--font-weight-medium);
+  line-height: var(--leading-body);
+  color: var(--color-text-muted);
+  border-bottom: 1px solid var(--color-border);
+}
+.demo-banner p {
+  margin: 0;
+}
+.demo-banner a {
+  color: var(--color-link);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+/* With the notice above it, a full-height page fills what is left of the screen rather than scrolling by its height. */
+body:has(> .demo-banner) {
+  display: flex;
+  flex-direction: column;
+  min-height: 100svh;
+}
+body:has(> .demo-banner) > :is(.sign-in, .dash) {
+  flex: 1 0 auto;
+  min-height: 0;
+}
+
+/* Header: sticky, black, 76 px, a rule below. */
+.hd {
+  position: sticky;
+  top: 0;
+  z-index: 40;
+  background: var(--color-bg);
+  border-bottom: 1px solid var(--color-border);
+}
+.hd-in {
+  display: flex;
+  flex-wrap: wrap; /* one row normally; wraps rather than scrolling sideways at large text sizes */
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 16px;
+  min-height: 76px;
+}
+.hd-in > a {
+  flex: none;
+}
+.hd-nav {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+}
+.nl {
+  color: var(--color-text);
+  font-weight: var(--font-weight-medium);
+  text-decoration: underline transparent;
+  text-underline-offset: 6px;
+}
+@media (hover: hover) and (pointer: fine) {
+  .nl:hover {
+    text-decoration-color: currentColor;
+  }
+}
+/* Phones: the wordmark and Apply only, the wordmark 40 px tall. */
+@media (max-width: 760px) {
+  .nl {
+    display: none;
+  }
+  .hd .site-logo {
+    height: 40px;
+  }
+}
+/* The card-hand wordmark is 5.1 times as wide as it is tall, so under 380 px it is 36 px tall (184 px; the guide's
+   minimum is 32) and Apply drops its arrow, or the two would wrap at 320 px. */
+@media (max-width: 379.98px) {
+  .hd .site-logo {
+    height: 36px;
+  }
+  .hd .btn {
+    padding-inline: 18px;
+  }
+  .hd .arw {
+    display: none;
+  }
+}
+
+/* The ruled grid: 1 px lines, every cell full width at 900 px and below. */
+.g {
+  display: grid;
+  grid-template-columns: repeat(12, minmax(0, 1fr));
+  border-top: 1px solid var(--color-border);
+  border-left: 1px solid var(--color-border);
+}
+.c {
+  padding: clamp(18px, 2.2vw, 32px);
+  border-right: 1px solid var(--color-border);
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg);
+}
+.s12 {
+  grid-column: span 12;
+}
+.s8 {
+  grid-column: span 8;
+}
+.s4 {
+  grid-column: span 4;
+}
+@media (max-width: 900px) {
+  .g .c {
+    grid-column: 1 / -1;
+  }
+}
+
+/* A photo cell: the photo fills it in full colour (never tinted), text over it under a black gradient. */
+.cin {
+  position: relative;
+  display: grid;
+  align-items: end;
+  padding: 0;
+  overflow: hidden;
+  isolation: isolate;
+}
+.cin > .cimg {
+  position: absolute;
+  inset: 0;
+  z-index: -2;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.cin::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+}
+.cin .lbl {
+  position: absolute;
+  top: clamp(18px, 2.2vw, 32px);
+  left: clamp(18px, 2.2vw, 32px);
+  right: clamp(18px, 2.2vw, 32px);
+  color: var(--color-text-soft);
+  line-height: 1.4;
+}
+.cin-in {
+  padding: clamp(20px, 3vw, 44px);
+}
+
+/* First screen: the training photo right-aligned at 64%, the headline over its dark left side. Its height is in --sv,
+   one svh frozen in px (StableViewport.tsx), so an in-app browser resizing the page mid-scroll never moves what is
+   below; 1svh until the script runs. */
+.hero {
+  padding-top: clamp(16px, 2vw, 28px);
+}
+.hero-cin {
+  min-height: min(86 * var(--sv, 1svh), 840px);
+}
+.hero-cin > .cimg {
+  left: auto;
+  width: 64%;
+  object-position: 50% 18%;
+}
+.hero-cin::after {
+  background:
+    linear-gradient(90deg, var(--color-bg) 36%, color-mix(in srgb, var(--color-bg) 50%, transparent) 48%, transparent 70%),
+    linear-gradient(0deg, color-mix(in srgb, var(--color-bg) 80%, transparent) 0%, transparent 30%);
+}
+.hero-cin h1 {
+  max-width: 6.5ch;
+}
+@media (max-width: 900px) {
+  .hero-cin {
+    /* The screen less the header (76), the gap above (16) and 16 below, so the headline is whole on a phone's first
+       screen; never so low (a phone on its side) that the headline reaches the label. */
+    min-height: clamp(240px, 100 * var(--sv, 1svh) - 108px, 760px);
+  }
+  .hero-cin > .cimg {
+    width: 100%;
+    height: 72%;
+  }
+  .hero-cin::after {
+    background: linear-gradient(
+      0deg,
+      var(--color-bg) 30%,
+      color-mix(in srgb, var(--color-bg) 20%, transparent) 62%,
+      color-mix(in srgb, var(--color-bg) 55%, transparent) 100%
+    );
+  }
+}
+/* Under the photo: the credit line and the buttons in one row, the buttons below it where they don't fit beside it. */
+.hero-go {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px 32px;
+}
+.cred {
+  font-weight: var(--font-weight-semibold);
+}
+.ctas {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+/* Phones: a little less padding, so the two buttons stay side by side down to 360 px. */
+@media (max-width: 399.98px) {
+  .ctas .btn {
+    padding-inline: 16px;
+  }
+}
+.fact {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 17px;
+  font-weight: var(--font-weight-semibold);
+}
+
+/* The tape: what the coaching covers, in one strip between green dots (still; the motion moves it). */
+.tape {
+  overflow: hidden;
+  padding-block: 14px;
+  border-bottom: 1px solid var(--color-border);
+  background: var(--color-bg);
+  font-weight: var(--font-weight-semibold);
+  white-space: nowrap;
+}
+.mq-t {
+  display: flex;
+  width: max-content;
+}
+.mq-s,
+.mq-c {
+  display: flex;
+  align-items: center;
+}
+.mq-i {
+  padding-inline: 22px;
+}
+.mq-dot {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color-primary);
+}
+
+/* The method: four chapters, each a big word, its headline and line, and its own paper slip on a felt spot.
+   Side by side above 900 px, stacked below. */
+.story {
+  overflow: clip;
+}
+.lay8 {
+  padding-block: clamp(56px, 8vw, 110px);
+}
+.bw > li {
+  padding: clamp(28px, 4vw, 48px) 0;
+  border-top: 1px solid var(--color-border);
+}
+.bw-d h3 {
+  margin: 18px 0 12px;
+}
+.bw-d p {
+  max-width: 44ch;
+  font-size: 18px;
+  color: var(--color-text-soft);
+}
+/* Only where the header's links are hidden. Just after the section (outside the phone hold), so it takes over the
+   method's bottom padding. */
+.story-about {
+  display: none;
+  padding-top: clamp(28px, 4vw, 48px);
+  border-top: 1px solid var(--color-border);
+}
+@media (max-width: 760px) {
+  .story .lay8 {
+    padding-bottom: 0;
+  }
+  .story-about {
+    display: block;
+    padding-bottom: clamp(56px, 8vw, 110px);
+  }
+}
+.obj-s {
+  position: relative;
+  margin: 28px 0 0;
+  padding: 28px 0;
+  isolation: isolate;
+}
+/* After .surface-felt, so the gradient replaces its flat paint. */
+.obj-spot {
+  position: absolute;
+  z-index: -1;
+  top: 50%;
+  left: 50%;
+  /* No wider than on a large phone while the slip sits under its text: a bigger circle would cover the text. */
+  width: min(110%, 424px);
+  aspect-ratio: 1;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: radial-gradient(circle at 50% 40%, var(--color-surface), var(--color-bg) 62%, var(--color-spot-edge));
+}
+@media (min-width: 900.02px) {
+  .bw > li {
+    display: grid;
+    grid-template-columns: minmax(0, 1.1fr) minmax(0, 0.9fr);
+    column-gap: clamp(32px, 5vw, 80px);
+    align-items: start;
+  }
+  .bw > li > .obj-s {
+    grid-column: 2;
+    grid-row: 1 / span 2;
+    margin: 0;
+  }
+  .obj-spot {
+    width: min(110%, 560px);
+  }
+}
+
+/* Paper objects: the slips and the receipts, with a zigzag top and bottom edge and a long soft shadow. */
+.pap,
+.rc {
+  position: relative;
+  box-shadow: 0 40px 70px -30px rgb(0 0 0 / 0.7);
+  font-variant-numeric: tabular-nums;
+}
+.pap::before,
+.pap::after,
+.rc::before,
+.rc::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 8px;
+}
+/* Each tile is one paper tooth: a 90-degree wedge from the tile's outer edge, its base on the paper. The strips
+   overlap the paper by 1 px (inside its padding), so no seam shows when the paper is turned. */
+.pap::before,
+.rc::before {
+  top: -7px;
+  background: conic-gradient(from 135deg at 50% 0, var(--color-bg) 90deg, transparent 0) 0 0 / 16px 8px repeat-x;
+}
+.pap::after,
+.rc::after {
+  bottom: -7px;
+  background: conic-gradient(from -45deg at 50% 100%, var(--color-bg) 90deg, transparent 0) 0 0 / 16px 8px repeat-x;
+}
+.pap {
+  width: min(100%, 430px);
+  margin: 0 auto;
+  padding: 26px 28px;
+  transform: rotate(-2deg);
+}
+.o-h,
+.rc-h {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1.5px dashed var(--color-text);
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.ex {
+  padding: 0 9px;
+  border: 1px solid currentColor;
+  border-radius: var(--radius-pill);
+  font: var(--font-weight-medium) 13px/1.6 var(--font-text);
+  white-space: nowrap;
+  opacity: 0.75;
+}
+.o-rows {
+  width: 100%;
+  border-collapse: collapse;
+}
+.o-rows th {
+  padding: 11px 0;
+  font-weight: var(--font-weight-medium);
+  text-align: left;
+}
+.o-rows td {
+  padding: 11px 0;
+  font-weight: var(--font-weight-bold);
+  text-align: right;
+  vertical-align: top;
+  white-space: nowrap;
+}
+.o-rows tr + tr {
+  border-top: 1px solid var(--color-border);
+}
+/* The held slip's meal rows sit closer, so the four of them clear its totals strip. */
+.pap-pin .o-rows tbody th,
+.pap-pin .o-rows tbody td {
+  padding: 5px 0;
+}
+.o-cap {
+  padding: 14px 0 4px;
+  font: var(--font-weight-display) var(--font-style-display) 24px/1 var(--font-display);
+  text-align: left;
+}
+.pcf {
+  display: block;
+  font-size: 13px;
+  font-weight: var(--font-weight-regular);
+  color: var(--color-text-muted);
+}
+.o-dl div {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 11px 0;
+  border-bottom: 1px solid var(--color-border);
+}
+.o-dl dt {
+  color: var(--color-text-muted);
+}
+.o-dl dd {
+  font-weight: var(--font-weight-bold);
+  text-align: right;
+}
+/* The Nutrition slip's "Day targets" line, over its meal; the numbers drop under the label on the narrowest phones. */
+.o-tg {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 4px 10px;
+  margin: 12px 0 0;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--color-border);
+  font-size: 13px;
+}
+.o-tg span {
+  color: var(--color-text-muted);
+}
+.o-tg b {
+  font-weight: var(--font-weight-bold);
+  white-space: nowrap;
+}
+/* The check-in photos as prints on the slip. */
+.o-pr {
+  display: flex;
+  gap: 14px;
+  margin: 16px 0 6px;
+}
+.o-pr .pr {
+  width: calc(50% - 7px);
+  max-width: 150px;
+  height: auto;
+  aspect-ratio: 3 / 4;
+  padding: 8px 8px 26px;
+  /* The prints' white frame: --color-print, set on .surface-paper (brand guide, Colour). */
+  background: var(--color-print);
+  object-fit: cover;
+  box-shadow: 0 20px 40px -20px rgb(0 0 0 / 0.8);
+}
+.o-pr > :first-child {
+  transform: rotate(-3deg);
+}
+.o-pr > :last-child {
+  transform: rotate(2.5deg);
+}
+.chg {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 16px;
+  margin: 14px 0 0;
+  font-weight: var(--font-weight-semibold);
+}
+.chg + .chg {
+  margin-top: 6px;
+}
+.ch {
+  white-space: nowrap;
+}
+.ch del {
+  color: var(--color-text-muted);
+  text-decoration-thickness: 2px;
+}
+.ch ins {
+  color: var(--color-link);
+  font: var(--font-weight-display) var(--font-style-display) 24px/1 var(--font-display);
+  text-decoration: none;
+}
+/* The totals strip. */
+.o-st {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1.5px dashed var(--color-text);
+}
+.o-sl {
+  margin: 0 0 8px;
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-text-muted);
+}
+.o-sv {
+  display: grid;
+  grid-template-columns: repeat(4, auto);
+  justify-content: space-between;
+  gap: 8px;
+}
+.o-sv span {
+  display: grid;
+}
+.o-sv b {
+  font: var(--font-weight-display) var(--font-style-display) clamp(30px, 3vw, 40px)/1 var(--font-display);
+  letter-spacing: -0.02em;
+}
+.o-sv small {
+  font-size: 13px;
+  color: var(--color-text-muted);
+}
+/* Very narrow phones: the four totals in two rows, so the strip never runs past the slip. Stacked slips only: the
+   held slip on phones is a fixed drawing, scaled to fit. */
+@media (max-width: 379.98px) {
+  .obj-s .o-sv {
+    grid-template-columns: repeat(2, auto);
+    row-gap: 10px;
+  }
+}
+/* A small black object on the paper (.surface-panel), so its green is the panel's. */
+.stamp {
+  position: absolute;
+  /* High enough that its low corner clears the Example pill under it. */
+  top: -22px;
+  right: 18px;
+  padding: 9px 12px;
+  color: var(--color-primary);
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  transform: rotate(5deg);
+}
+
+/* The held method's own parts, the one slip that steps through the chapters and the arrow (and on phones the row of
+   step names and the step's measure), show only while held (large screens and phones with motion, home-motion.css). */
+.st-r,
+.bw-ar,
+.bw-row,
+.ph-len {
+  display: none;
+}
+.pcf b {
+  font-weight: inherit;
+}
+
+/* About and the FAQ open with a 2 px line over the grid. */
+.sec {
+  padding-top: clamp(56px, 8vw, 110px);
+}
+.ln-x {
+  position: relative;
+  height: 2px;
+  margin-bottom: -1px;
+  background: var(--color-text);
+}
+.about-cin {
+  display: block;
+}
+.about-cin > .cimg {
+  position: relative;
+  inset: auto;
+  height: auto;
+  max-height: 92vh;
+  aspect-ratio: 3 / 2;
+}
+.about-cin::after {
+  background: linear-gradient(180deg, color-mix(in srgb, var(--color-bg) 75%, transparent) 0%, transparent 42%);
+}
+.about-cin .cin-in {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+@media (max-width: 900px) {
+  .about-cin .cin-in {
+    position: static;
+    background: var(--color-bg);
+  }
+  .about-cin::after {
+    display: none;
+  }
+}
+.bio {
+  max-width: 760px;
+  margin-top: 14px;
+  font-size: 18px;
+  color: var(--color-text-soft);
+}
+
+/* Pricing: a felt field outside the grid, three paper receipts with printed prices (they never count or roll). */
+.price4 {
+  padding-block: clamp(80px, 11vw, 150px);
+}
+.price-full {
+  max-width: 56ch;
+  margin-top: 24px;
+  font-size: 18px;
+}
+.rcpts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: clamp(20px, 3vw, 48px);
+  align-items: start;
+  margin-top: clamp(40px, 6vw, 72px);
+}
+.rc {
+  padding: 26px 28px 30px;
+}
+.rc:first-child {
+  transform: rotate(-1.4deg);
+}
+.rc + .rc {
+  margin-top: 32px;
+  transform: rotate(1.2deg);
+}
+.rc + .rc + .rc {
+  margin-top: 0;
+  transform: rotate(-0.8deg);
+}
+/* Three across, the price is sized to its receipt rather than the screen. */
+.rcpts .display-price {
+  font-size: clamp(64px, 6.2vw, 96px);
+}
+/* In a narrow receipt the header and the footer (below) take two lines: room between them, and no word left alone. */
+.rc-h {
+  line-height: 1.3;
+  text-wrap: balance;
+}
+.rc-h h3 {
+  font: inherit;
+}
+/* Red on black only: the flag is a black pill with red text, even on a receipt. */
+.flag {
+  flex: none;
+  padding: 8px 12px;
+  border-radius: var(--radius-pill);
+  color: var(--color-accent);
+  white-space: nowrap;
+}
+/* The number never breaks; "/ month" drops below it when a large price fills the receipt. */
+.pr-n {
+  margin-top: 20px;
+}
+.pr-num {
+  white-space: nowrap;
+}
+/* "/ month" in Rubik, inside the Exo 2 price. */
+.price-per {
+  font-family: var(--font-text);
+  font-style: normal;
+  font-size: 18px;
+  font-weight: var(--font-weight-medium);
+  letter-spacing: normal;
+  color: var(--color-text-muted);
+}
+.note {
+  max-width: 34ch;
+  text-wrap: balance;
+  margin-top: 14px;
+  color: var(--color-text-muted);
+}
+.btns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 26px;
+}
+.rc-ft {
+  margin-top: 22px;
+  padding-top: 14px;
+  border-top: 1.5px dashed var(--color-text);
+  font: var(--font-weight-semibold) 13px/1.3 var(--font-text);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--color-link);
+  text-wrap: balance;
+}
+.incl {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 14px 24px;
+  margin-top: 56px;
+  padding-top: 28px;
+  border-top: 1px solid var(--color-border);
+  font-weight: var(--font-weight-medium);
+  text-wrap: balance;
+}
+/* Under the receipts: how cancelling works. Below the included list: the free call request for people not ready to pay. */
+.price-cancel,
+.price-call {
+  max-width: 56ch;
+  font-size: 18px;
+}
+.price-cancel {
+  margin-top: 48px;
+}
+.price-call {
+  margin-top: 32px;
+}
+.incl li {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+/* Small ticks on the felt are the brand green (brand guide, Colour). */
+.incl .tick {
+  margin-top: 3px;
+  color: var(--color-brand-green);
+}
+@media (max-width: 900px) {
+  .incl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+/* Below this a third of the row is too narrow for a price and its button: one column, no wider than a receipt reads. */
+@media (max-width: 1060px) {
+  .rcpts {
+    grid-template-columns: minmax(0, 1fr);
+    gap: clamp(28px, 5vw, 48px);
+    max-width: 684px;
+  }
+  .rc + .rc {
+    margin-top: 0;
+  }
+  .rcpts .display-price {
+    font-size: var(--text-display-price);
+  }
+}
+/* The smallest phones: the price is sized so "/ month" stays beside it. */
+@media (max-width: 345px) {
+  .rcpts .display-price {
+    font-size: 60px;
+  }
+}
+
+/* FAQ: native expandable rows, numbered 01 to 05, a chevron at the right. */
+.faq {
+  border-top: 1px solid var(--color-border);
+  counter-reset: q;
+}
+.faq details {
+  border-bottom: 1px solid var(--color-border);
+}
+.faq summary {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  padding: 22px 0;
+  font-size: clamp(18px, 1.6vw, 22px);
+  font-weight: var(--font-weight-semibold);
+  list-style: none;
+  cursor: pointer;
+}
+.faq summary::-webkit-details-marker {
+  display: none;
+}
+/* The number is decoration; the question is the name. */
+.faq summary::before {
+  counter-increment: q;
+  content: counter(q, decimal-leading-zero); /* fallback for browsers without alt text in content */
+  content: counter(q, decimal-leading-zero) / "";
+  flex: none;
+  width: 40px;
+  font: var(--font-weight-semibold) 13px/1 var(--font-text);
+  font-variant-numeric: tabular-nums;
+  color: var(--color-text-muted);
+}
+.faq summary::after {
+  content: "";
+  flex: none;
+  width: 12px;
+  height: 12px;
+  margin-left: auto;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: translateY(-3px) rotate(45deg);
+}
+.faq details[open] summary::after {
+  transform: translateY(3px) rotate(-135deg);
+}
+.faq-a {
+  display: grid;
+  justify-items: start;
+  gap: 12px;
+  max-width: 64ch;
+  padding: 0 0 22px 56px; /* under the question: the number's 40 px and the 16 px gap */
+}
+.faq-photos {
+  display: flex;
+  justify-self: stretch; /* full width, so the photos' 50% has a width to take */
+  gap: 10px;
+}
+.cph {
+  display: block;
+  width: min(120px, calc(50% - 5px));
+  height: auto;
+  aspect-ratio: 3 / 4;
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+/* Footer: the wordmark in a cell (24 px above and below it), then the links. */
+.ft {
+  padding-bottom: 40px;
+}
+.c.ft-logo-c {
+  padding-block: 24px;
+}
+.ft-logo {
+  display: block;
+  width: min(327px, 100%);
+  height: auto;
+}

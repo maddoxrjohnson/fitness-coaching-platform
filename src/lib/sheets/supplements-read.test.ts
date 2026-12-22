@@ -2,11 +2,9 @@ import { describe, expect, it } from "vitest";
 import { diffPlans } from "../plan/diff";
 import { type Plan, emptyPlan } from "../plan/types";
 import { validatePlan } from "../plan/validate";
-import { cellIndex } from "./sheet-write";
+import { cellIndex } from "./a1";
 import { SUPPLEMENT_CELL_ADDRESSES, SUPPLEMENTS_TAB, planToSupplementsTab, supplementCell } from "./supplement-cells";
 import {
-  type SupplementsReadCell,
-  type SupplementsTabRead,
   supplementCellDiffs,
   supplementPathCell,
   supplementsFromSheet,
@@ -14,24 +12,25 @@ import {
   supplementsSaveRefusals,
   supplementsTabFromResponse,
 } from "./supplements-read";
+import type { SheetReadCell, SheetTabRead } from "./sheet-read";
 
 // All data here is made up.
 
 const LABELS = { A1: "SUPPLEMENT PROTOCOL", A3: "Supplement", B3: "Daily dosage", C3: "Timing", D3: "With / without food", E3: "Notes", F3: "Link" };
 
-const text = (value: string): SupplementsReadCell => ({ userEnteredValue: { stringValue: value }, effectiveValue: { stringValue: value } });
-const number = (value: number, format?: string, shown = String(value)): SupplementsReadCell => ({
+const text = (value: string): SheetReadCell => ({ userEnteredValue: { stringValue: value }, effectiveValue: { stringValue: value } });
+const number = (value: number, format?: string, shown = String(value)): SheetReadCell => ({
   userEnteredValue: { numberValue: value },
   effectiveValue: { numberValue: value },
   formattedValue: shown,
   ...(format ? { effectiveFormat: { numberFormat: { type: format } } } : {}),
 });
-const formula = (source: string, shown: string): SupplementsReadCell => ({ userEnteredValue: { formulaValue: source }, effectiveValue: { stringValue: shown } });
+const formula = (source: string, shown: string): SheetReadCell => ({ userEnteredValue: { formulaValue: source }, effectiveValue: { stringValue: shown } });
 
 /** A Supplements tab as Google returns it: the template's labels, plus `cells` (A1 address to cell). */
-function fakeTab(cells: Record<string, SupplementsReadCell> = {}): SupplementsTabRead {
-  const all: Record<string, SupplementsReadCell> = { ...Object.fromEntries(Object.entries(LABELS).map(([a1, label]) => [a1, text(label)])), ...cells };
-  const rows: SupplementsReadCell[][] = [];
+function fakeTab(cells: Record<string, SheetReadCell> = {}): SheetTabRead {
+  const all: Record<string, SheetReadCell> = { ...Object.fromEntries(Object.entries(LABELS).map(([a1, label]) => [a1, text(label)])), ...cells };
+  const rows: SheetReadCell[][] = [];
   for (const [a1, cell] of Object.entries(all)) {
     const { row, column } = cellIndex(a1);
     (rows[row] ??= [])[column] = cell;
@@ -50,7 +49,7 @@ function list(): Plan {
 }
 
 /** The tab holding exactly what the app would write for `plan`. */
-const tabOf = (plan: Plan, over: Record<string, SupplementsReadCell> = {}) =>
+const tabOf = (plan: Plan, over: Record<string, SheetReadCell> = {}) =>
   fakeTab({
     ...Object.fromEntries(
       Object.entries(planToSupplementsTab(plan)[SUPPLEMENTS_TAB])
@@ -242,7 +241,7 @@ describe("validation of a read list", () => {
 
 describe("supplementCellDiffs", () => {
   /** The plan as the script builds it: the read list through validatePlan. */
-  const validated = (tab: SupplementsTabRead) => {
+  const validated = (tab: SheetTabRead) => {
     const read = supplementsFromSheet(tab);
     const checked = validatePlan({ ...emptyPlan(), supplements: read.supplements });
     if (!checked.ok) throw new Error(JSON.stringify(checked.errors));

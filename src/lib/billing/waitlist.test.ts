@@ -1,4 +1,4 @@
-import { eq } from "drizzle-orm";
+import { eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import * as schema from "../../db/schema";
@@ -145,7 +145,7 @@ describe("the waitlist on the Questions page", () => {
       .values({ name: "Open Test", email: "open@example.com", phone: "555", timezone: "UTC", plan: "monthly", months: 1, amountCents: 100, currency: "USD", status: "open" });
     const list = await listUnfinished(db);
     expect(list.map((e) => e.id)).toEqual([later, earlier]);
-    expect(list[0]).toMatchObject({ name: "Later Test", email: "later@example.com", phone: "(555) 555-0100", plan: "upfront", months: 3 });
+    expect(list[0]).toMatchObject({ name: "Later Test", email: "later@example.com", phone: "(555) 555-0100", months: 3 });
     expect((await listWaitlist(db, new Date())).map((e) => e.name)).toEqual(["Offered Test", "Queued Test"]);
   });
 
@@ -187,6 +187,19 @@ describe("the waitlist on the Questions page", () => {
     expect(await countNewWaitlistEntries(db)).toBe(1);
     expect((await db.select().from(schema.intakes)).find((i) => i.checkoutId === paid.id)?.seenAt).toBeNull();
     expect(await db.select({ action: schema.auditLog.action, meta: schema.auditLog.meta }).from(schema.auditLog)).toEqual([{ action: "waitlist.seen", meta: { count: 2 } }]);
+  });
+
+  it("marks entries seen together with the audit row, or not at all", async () => {
+    await entry("Queued Test", 1);
+    const [shown] = await listWaitlist(db, new Date());
+    const upTo = shown.intake.submittedAt.toISOString();
+    await db.execute(sql`create function no_audit() returns trigger language plpgsql as $$ begin raise exception 'audit refused'; end $$`);
+    await db.execute(sql`create trigger no_audit before insert on audit_log for each row execute function no_audit()`);
+    await expect(markWaitlistSeen(db, upTo, new Date())).rejects.toThrow();
+    await db.execute(sql`drop function no_audit() cascade`);
+    expect(await countNewWaitlistEntries(db)).toBe(1);
+    expect(await markWaitlistSeen(db, upTo, new Date())).toBe(1);
+    expect(await countNewWaitlistEntries(db)).toBe(0);
   });
 
   it("deletes an entry whose name nobody can type with the word delete", async () => {

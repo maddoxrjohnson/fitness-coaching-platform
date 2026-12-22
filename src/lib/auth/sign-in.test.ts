@@ -287,14 +287,12 @@ describe("session epoch", () => {
 
   it("signs out a token from an earlier epoch in every server-side check", async () => {
     await signInNow();
-    const { coachAccess, getCoachSession, requireCoach } = await freshAuth();
+    const { coachAccess, requireCoach } = await freshAuth();
     expect(await coachAccess()).toBe("signed-in");
-    expect(await getCoachSession()).not.toBeNull();
     await requireCoach();
     await bumpSessionEpoch(db, new Date());
     // Pages and the photo route ask coachAccess; server actions call requireCoach.
     expect(await coachAccess()).toBe("needs-sign-in");
-    expect(await getCoachSession()).toBeNull();
     await expect(requireCoach()).rejects.toThrow("redirect:/sign-in");
     const { servePhoto } = await import("../photos/serve");
     const res = await servePhoto("a".repeat(64), null, { access: coachAccess, db: getDbForTest, store: () => { throw new Error("not reached"); } });

@@ -13,8 +13,11 @@ import { openDiskPhotoStore } from "../photos/disk-store";
 import type { PhotoStore } from "../photos/store";
 import { GoogleNotConnected, GoogleTokenExpired } from "../sheets/google-api";
 import type { DriveClient, DriveFile, DrivePermission } from "./drive-client";
-import { CUT_OFF, DONE_STAMP, LEASE_MS, MAX_CUT_OFFS, getInboxStatus, loadInboxFolders, pollInbox, retryWaitMs, takeLease, zipTimeNeededMs, type PollDeps } from "./drive-inbox";
+import { DONE_STAMP, loadInboxFolders, pollInbox, zipTimeNeededMs, type PollDeps } from "./drive-inbox";
 import { setImportSettings } from "./import-settings";
+import { CUT_OFF, MAX_CUT_OFFS, retryWaitMs } from "./inbox-attempts";
+import { LEASE_MS, takeLease } from "./inbox-lease";
+import { getInboxStatus } from "./inbox-status";
 import { makeZip } from "./zip-test-helpers";
 import { testPg } from "../../db/test-pg";
 
@@ -282,6 +285,19 @@ describe("pollInbox", () => {
     expect(s).toMatchObject({ state: "error", imported: 1, waiting: 1 });
     expect(s!.message).toBe("network down for <id>");
     expect(drive.inFolder(DONE)).toContain(second);
+  });
+
+  it("never puts a failed query's text, which holds its values, in the saved status", async () => {
+    const failedQuery = () => Object.assign(new Error(`Failed query: select "name" from "checkin_imports"\nparams: ${CLIENT}`), { cause: { code: "57P01" } });
+    const s = await pollInbox(deps({ connect: async () => { throw failedQuery(); } }));
+    expect(s!.message).toMatch(/^Could not sign in to Google: a database query failed \(57P01\)/);
+
+    const id = drive.add("a.zip", exportZip(" failed query"));
+    drive.client.download = async () => { throw failedQuery(); };
+    const t = await pollInbox(deps());
+    expect(t).toMatchObject({ state: "error", waiting: 1, message: expect.stringMatching(/^a database query failed \(57P01\)/) });
+    expect(t!.retries[id].problem).toBe(t!.message);
+    expect(JSON.stringify(await getInboxStatus(db))).not.toContain(CLIENT);
   });
 
   it("does not import a download that does not match Drive's checksum", async () => {
@@ -623,7 +639,7 @@ describe("pollInbox", () => {
     expect(drive.inFolder(DONE)).toContain(id);
     vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db"); // not the demo
     try {
-      const files = { photoStore: async () => store, backupDir: path.join(base, "backups") };
+      const files = { photoStore: async () => store };
       expect(await deleteClient(db, clientId, CLIENT, files, now)).toMatchObject({ ok: true });
     } finally {
       vi.unstubAllEnvs();

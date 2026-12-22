@@ -12,16 +12,16 @@ import type { Db } from "../../db/types";
  * the threshold; one at or past it stays until it goes quiet, so its alert is not lost.
  */
 
-export const WRONG_CODE_KEY = "wrong_code";
+const WRONG_CODE_KEY = "wrong_code";
 export const WRONG_CODE_ALERT_AT = 3;
 /** A day without an attempt ends the episode; the next attempt starts a new one (and a new alert at the threshold). */
 export const WRONG_CODE_QUIET_MS = 86_400_000;
 
-export type WrongCode = { count: number; since: string; lastAt: string };
+type WrongCode = { count: number; since: string; lastAt: string };
 
 const isIso = (v: unknown): v is string => typeof v === "string" && !Number.isNaN(Date.parse(v));
 
-export function parseWrongCode(value: unknown): WrongCode | null {
+function parseWrongCode(value: unknown): WrongCode | null {
   const v = typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
   const { count, since, lastAt } = v;
   if (typeof count !== "number" || !Number.isSafeInteger(count) || count < 1 || !isIso(since) || !isIso(lastAt)) return null;

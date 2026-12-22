@@ -200,6 +200,14 @@ describe("makeDraftForClient", () => {
     expect((await db.select().from(schema.clients).where(eq(schema.clients.id, clientId)))[0].sheetFileId).toBeNull();
   });
 
+  it("deletes the draft when recording it fails, naming the database's code and quoting nothing of the query", async () => {
+    const failed = Object.assign(new Error('Failed query: update "clients" set "sheet_file_id" = $1 params: draft1'), { cause: { code: "40001" } });
+    const failing = new Proxy(db, { get: (target, key, receiver) => (key === "transaction" ? async () => { throw failed; } : Reflect.get(target, key, receiver)) });
+    const result = await makeDraftForClient(failing, fakeGoogle().api, google, clientId, DEMO_NOW);
+    expect(result).toMatchObject({ ok: false, message: expect.stringMatching(/could not be checked or recorded \(a database query failed \(40001\).*The draft was deleted\./) });
+    expect(JSON.stringify(result)).not.toMatch(/sheet_file_id|params|draft1/);
+  });
+
   it("deletes its copy and keeps the winner when another draft claimed the client first", async () => {
     const { api, calls } = fakeGoogle();
     const racing: GoogleApi = async (method, url, body) => {

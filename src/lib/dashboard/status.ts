@@ -18,7 +18,7 @@ export type DisplayStatus =
 export type CheckinStamp = { receivedAt: Date; reviewedAt: Date | null };
 
 /** The due day a status is about. */
-export type StatusDay = { date: string; deadline: Date; count: number; expected: number };
+type StatusDay = { date: string; deadline: Date; count: number; expected: number };
 
 export type ClientStatus = {
   display: DisplayStatus;

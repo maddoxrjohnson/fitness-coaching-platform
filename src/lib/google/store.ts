@@ -11,14 +11,14 @@ import type { SealedToken } from "./token-crypto";
  * Audit rows never hold an address, id or token.
  */
 
-export const OAUTH_KEY = "google_oauth";
+const OAUTH_KEY = "google_oauth";
 export const FILES_KEY = "google_files";
 
 /**
  * `permissionId` is the account's stable Drive id: an account is "the same one" by it, so a renamed address still
  * matches (and the stored address is updated), while another account never does.
  */
-export type GoogleOAuthRow = { v: 1; email: string; permissionId: string; scopes: string[]; connectedAt: string; token: SealedToken };
+type GoogleOAuthRow = { v: 1; email: string; permissionId: string; scopes: string[]; connectedAt: string; token: SealedToken };
 
 /** The connection as Settings shows it; the token stays out. */
 export type GoogleConnection = { email: string; connectedAt: string; scopes: string[] };

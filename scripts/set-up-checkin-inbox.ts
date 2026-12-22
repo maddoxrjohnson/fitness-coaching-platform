@@ -13,6 +13,7 @@ import { join } from "node:path";
 import { createFolder, findFolders } from "../src/lib/checkins/drive-client";
 import { inboxFolderFiles } from "../src/lib/checkins/drive-inbox";
 import { accessToken, googleConfigDir } from "../src/lib/sheets/google-api";
+import { run } from "./cli";
 
 const INBOX_NAME = "Check-in inbox";
 const DONE_NAME = "Done";
@@ -57,7 +58,4 @@ async function main() {
   if (done) console.log("Ready. Start the importer with: npm run checkins:inbox");
 }
 
-main().catch((e) => {
-  console.error(e instanceof Error ? e.message : e);
-  process.exit(1);
-});
+run(main);

@@ -20,28 +20,16 @@ vi.mock("next/cache", () => ({ revalidatePath: () => {} }));
 vi.mock("next/navigation", async (importOriginal) => ({ ...(await importOriginal<typeof import("next/navigation")>()), redirect: () => {} }));
 
 const {
-  convertApplicationAction,
-  deleteApplicationAction,
-  deleteClientAction,
-  sweepLeftoversAction,
-  linkApplicationAction,
-  markIntakeReadAction,
   markReviewedAction,
-  newIntakeLinkAction,
   moveCheckinAction,
-  offerSpotAction,
   removeExceptionAction,
-  reopenClientAction,
-  saveApplicationNoteAction,
-  savePlanAction,
   saveStandardTextDefaultsAction,
   saveWeekNotesAction,
-  setApplicationStatusAction,
-  setClientStageAction,
 } = await import("./actions");
-const { linkSheetAction, saveContactAction, saveImportSettingsAction, saveScheduleAction, saveShowDateAction, saveTemplateChoiceAction, saveWhatsappNameAction } = await import("./checkin-actions");
+const { saveContactAction, saveImportSettingsAction, saveScheduleAction, saveShowDateAction, saveTemplateChoiceAction, saveWhatsappNameAction } = await import("./checkin-actions");
 const { checkInboxNowAction } = await import("./inbox-actions");
 const { saveAlertsAction, sendTestAlertAction } = await import("./alert-actions");
+const { disconnectGoogleAction, startGoogleConnectAction } = await import("./google-actions");
 
 function form(fields: Record<string, string>): FormData {
   const f = new FormData();
@@ -56,13 +44,20 @@ beforeEach(() => {
   vi.stubEnv("DATABASE_URL", ""); // no database URL is what makes it the demo
 });
 
+/** Every test of a group of refusals ends with the database never asked for. */
+const neverTouchesTheDatabase = () => afterEach(() => expect(getDb).not.toHaveBeenCalled());
+
+it("reaches the database outside the demo", async () => {
+  vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+  // The failure is passed on as a plain error, logged by name only (src/lib/log/safe-action.ts).
+  const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+  await expect(markReviewedAction(form(CLIENT))).rejects.toThrow(/^markReviewedAction failed$/);
+  expect(spy.mock.calls).toEqual([["markReviewedAction failed", { error: "Error" }]]);
+  spy.mockRestore();
+});
+
 describe("demo refusals", () => {
-  it("refuses to save a plan", async () => {
-    expect(await savePlanAction({ status: "idle" }, form(CLIENT))).toEqual({
-      status: "error",
-      message: "Plans cannot be changed in the shared demo.",
-    });
-  });
+  neverTouchesTheDatabase();
 
   it("refuses to move a check-in day", async () => {
     const result = await moveCheckinAction({ status: "idle" }, form({ ...CLIENT, originalDate: "2026-10-26", newDate: "2026-10-27" }));
@@ -110,87 +105,6 @@ describe("demo refusals", () => {
     });
   });
 
-  it("refuses to link a sheet", async () => {
-    expect(await linkSheetAction({ status: "idle" }, form({ ...CLIENT, sheetLink: "https://docs.google.com/spreadsheets/d/fakeSheetFileId_000000000000001/edit" }))).toEqual({
-      status: "error",
-      message: "Sheets cannot be linked in the shared demo.",
-    });
-  });
-
-  it("does nothing when asked to change an application's status", async () => {
-    const id = "00000000-0000-4000-8000-000000000003";
-    await expect(setApplicationStatusAction(form({ id, status: "reviewed" }))).resolves.toBeUndefined();
-  });
-
-  it("refuses to convert, link, decline or note an application, or change a client's stage", async () => {
-    const id = "00000000-0000-4000-8000-000000000003";
-    expect(await convertApplicationAction({ status: "idle" }, form({ id }))).toEqual({
-      status: "error",
-      message: "Applications cannot be converted in the shared demo.",
-    });
-    expect(await linkApplicationAction({ status: "idle" }, form({ id, ...CLIENT }))).toEqual({
-      status: "error",
-      message: "Applications cannot be linked in the shared demo.",
-    });
-    await expect(setApplicationStatusAction(form({ id, status: "declined" }))).resolves.toBeUndefined();
-    expect(await saveApplicationNoteAction({ status: "idle" }, form({ id, note: "Fake note" }))).toEqual({
-      status: "error",
-      message: "Notes cannot be changed in the shared demo.",
-    });
-    expect(await setClientStageAction({ status: "idle" }, form({ ...CLIENT, stage: "paid" }))).toEqual({
-      status: "error",
-      message: "Stages cannot be changed in the shared demo.",
-    });
-    await expect(reopenClientAction(form(CLIENT))).resolves.toBeUndefined();
-  });
-
-  it("refuses to delete a person or an application", async () => {
-    const refused = { status: "error", message: "Nobody can be deleted in the shared demo." };
-    expect(await deleteClientAction({ status: "idle" }, form({ ...CLIENT, confirmName: "Avery Test" }))).toEqual(refused);
-    expect(await deleteApplicationAction({ status: "idle" }, form({ id: "00000000-0000-4000-8000-000000000003", confirmName: "Avery Test" }))).toEqual(refused);
-    expect(await sweepLeftoversAction()).toEqual({ status: "error", message: "Files cannot be removed in the shared demo." });
-  });
-
-  it("refuses to make an intake link or mark an intake read", async () => {
-    expect(await newIntakeLinkAction(CLIENT.clientId)).toEqual({ status: "error", message: "Intake links cannot be made in the shared demo." });
-    expect(await markIntakeReadAction(CLIENT.clientId, "2026-11-15T03:00:00.000Z")).toEqual({
-      status: "error",
-      message: "Intakes cannot be marked read in the shared demo.",
-    });
-  });
-
-  it("stops both intake actions at a refused sign-in, before the database", async () => {
-    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
-    vi.stubEnv("SITE_URL", "https://site.example.com");
-    requireCoach.mockRejectedValueOnce(signedOut()).mockRejectedValueOnce(signedOut());
-    await expect(newIntakeLinkAction(CLIENT.clientId)).rejects.toThrow("signed out");
-    await expect(markIntakeReadAction(CLIENT.clientId, "2026-11-15T03:00:00.000Z")).rejects.toThrow("signed out");
-  });
-
-  it("makes no intake link without the public site's address, or for a bad client id", async () => {
-    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
-    const refused = { status: "error", message: "SITE_URL is not set to the public site's https address, so no link can be made." };
-    for (const url of ["", "http://site.example.com", "not a url"]) {
-      vi.stubEnv("SITE_URL", url);
-      expect(await newIntakeLinkAction(CLIENT.clientId)).toEqual(refused);
-    }
-    vi.stubEnv("SITE_URL", "https://site.example.com");
-    expect(await newIntakeLinkAction("not-an-id")).toEqual({ status: "error", message: "That client no longer exists." });
-    expect(await markIntakeReadAction("not-an-id", "2026-11-15T03:00:00.000Z")).toEqual({ status: "error", message: "That client no longer exists." });
-  });
-
-  it("refuses to offer a spot in the demo, without the public site's address, or for a bad id", async () => {
-    expect(await offerSpotAction(CLIENT.clientId)).toEqual({ status: "error", message: "Spots cannot be offered in the shared demo." });
-    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
-    vi.stubEnv("SITE_URL", "http://site.example.com");
-    expect(await offerSpotAction(CLIENT.clientId)).toEqual({ status: "error", message: "SITE_URL is not set to the public site's https address, so no link can be made." });
-    vi.stubEnv("SITE_URL", "https://site.example.com");
-    expect(await offerSpotAction("not-an-id")).toEqual({ status: "error", message: "That waitlist entry no longer exists." });
-    requireCoach.mockRejectedValueOnce(signedOut());
-    await expect(offerSpotAction(CLIENT.clientId)).rejects.toThrow("signed out");
-    expect(getDb).not.toHaveBeenCalled();
-  });
-
   it("refuses to change the standard-text defaults", async () => {
     expect(await saveStandardTextDefaultsAction({ status: "idle" }, form({ texts: JSON.stringify({ disclaimer: "Test" }) }))).toEqual({
       status: "error",
@@ -213,19 +127,6 @@ describe("demo refusals", () => {
     vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
     requireCoach.mockRejectedValueOnce(signedOut());
     await expect(saveStandardTextDefaultsAction({ status: "idle" }, form({ texts: JSON.stringify(MASTER_STANDARD_TEXTS) }))).rejects.toThrow("signed out");
-  });
-
-  it("reaches the database outside the demo", async () => {
-    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
-    // The failure is passed on as a plain error, logged by name only (src/lib/log/safe-action.ts).
-    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
-    await expect(markReviewedAction(form(CLIENT))).rejects.toThrow(/^markReviewedAction failed$/);
-    expect(spy.mock.calls).toEqual([["markReviewedAction failed", { error: "Error" }]]);
-    spy.mockRestore();
-  });
-
-  it("never touched the database in the demo cases", () => {
-    expect(getDb).not.toHaveBeenCalled();
   });
 });
 
@@ -331,6 +232,7 @@ describe("moving a check-in day outside the demo", () => {
 });
 
 describe("Check inbox now refusals", () => {
+  neverTouchesTheDatabase();
   beforeEach(() => {
     getDb.mockClear();
     vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
@@ -368,13 +270,10 @@ describe("Check inbox now refusals", () => {
     vi.stubEnv("INBOX_ENABLED", "");
     expect(await checkInboxNowAction()).toEqual(off);
   });
-
-  it("never touched the database in these cases", () => {
-    expect(getDb).not.toHaveBeenCalled();
-  });
 });
 
 describe("alert action refusals", () => {
+  neverTouchesTheDatabase();
   beforeEach(() => {
     getDb.mockClear();
     vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
@@ -407,37 +306,42 @@ describe("alert action refusals", () => {
   it("refuses an on/off value that is not the checkbox's", async () => {
     expect(await saveAlertsAction({ status: "idle" }, form({ enabled: "yes" }))).toEqual({ status: "error", message: "Tick or untick Email me alerts, then save." });
   });
-
-  it("never touched the database in these cases", () => {
-    expect(getDb).not.toHaveBeenCalled();
-  });
 });
 
-describe("the plan editor's save during Bring in sheet", () => {
-  let pg: ReturnType<typeof testPg> | undefined;
-  afterEach(async () => {
-    vi.unstubAllEnvs();
-    await pg?.close();
-    pg = undefined;
+describe("Connect Google and Disconnect Google refusals", () => {
+  neverTouchesTheDatabase();
+  beforeEach(() => {
+    getDb.mockClear();
+    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+    vi.stubEnv("COACH_ONLY", "");
+    vi.stubEnv("GOOGLE_STORE", "db");
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("stop at a refused sign-in, before anything else", async () => {
+    requireCoach.mockRejectedValueOnce(signedOut()).mockRejectedValueOnce(signedOut());
+    await expect(startGoogleConnectAction()).rejects.toThrow("signed out");
+    await expect(disconnectGoogleAction()).rejects.toThrow("signed out");
   });
 
-  it("refuses a new version between the plan read and the history import, and saves once the sheet is converted", async () => {
+  it("refuse in the demo, on a copy that keeps Google on disk, and with an unknown GOOGLE_STORE", async () => {
+    vi.stubEnv("DATABASE_URL", "");
+    expect(await startGoogleConnectAction()).toEqual({ status: "error", message: "The demo has no Google account to connect." });
+    expect(await disconnectGoogleAction()).toEqual({ status: "error", message: "The demo has no Google account to disconnect." });
     vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
-    pg = testPg();
-    const p = pg;
-    await applyMigrations((q) => p.exec(q));
-    const db = drizzle(p, { schema });
-    const [{ id }] = await db.insert(schema.clients).values({ displayName: "Sam Fiction", timezone: "America/New_York", sheetFileId: "client-file-1" }).returning({ id: schema.clients.id });
-    await db.insert(schema.planVersions).values({ clientId: id, version: 1, data: {} });
+    for (const [store, message] of [
+      ["disk", "This copy uses the Google sign-in saved on this computer."],
+      ["nope", 'GOOGLE_STORE must be "db", "disk" or unset.'],
+    ]) {
+      vi.stubEnv("GOOGLE_STORE", store);
+      expect(await startGoogleConnectAction()).toEqual({ status: "error", message });
+      expect(await disconnectGoogleAction()).toEqual({ status: "error", message });
+    }
+  });
 
-    getDb.mockImplementationOnce(async () => db as never);
-    expect(await savePlanAction({ status: "idle" }, form({ clientId: id }))).toEqual({ status: "error", message: "Finish Bring in sheet first: import the coaching history before changing the plan." });
-    expect(await db.select().from(schema.planVersions)).toHaveLength(1);
-
-    // Converted: the save goes on to validation (this empty form fails it), past the Bring in refusal.
-    await db.update(schema.clients).set({ sheetPlanVersion: 1 });
-    getDb.mockImplementationOnce(async () => db as never);
-    expect(await savePlanAction({ status: "idle" }, form({ clientId: id }))).toMatchObject({ status: "error", message: "Fix the highlighted fields." });
+  it("refuse to connect without the server's settings, naming the one missing", async () => {
+    vi.stubEnv("GOOGLE_CLIENT_ID", "");
+    expect(await startGoogleConnectAction()).toEqual({ status: "error", message: "GOOGLE_CLIENT_ID is not set; Google cannot be used until it is." });
   });
 });
 

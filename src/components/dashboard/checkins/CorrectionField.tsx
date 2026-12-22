@@ -1,7 +1,8 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { type SettingsFormState, saveCorrectionAction } from "@/app/app/checkin-actions";
+import { saveCorrectionAction } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import { FieldError, FormMessage, fieldProps, submitWithoutReset } from "./form-bits";
 
 /** The coach's typed answer to one question. Saved empty, it removes the answer and the imported one shows again. */

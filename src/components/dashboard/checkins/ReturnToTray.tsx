@@ -2,7 +2,9 @@
 
 import { type KeyboardEvent, useActionState, useId, useRef, useState } from "react";
 import { flushSync } from "react-dom";
-import { type SettingsFormState, returnToTrayAction } from "@/app/app/checkin-actions";
+import { returnToTrayAction } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
+import { FormError } from "./form-bits";
 
 /**
  * Takes a message out of its check-in, or undoes a dismiss. `what` tells this button from the others on the page. When
@@ -52,11 +54,7 @@ export default function ReturnToTray({ clientId, messageId, label = "Back to tra
           {label}
         </button>
       )}
-      {state.status === "error" ? (
-        <p role="alert" className="dash-err m-0">
-          {state.message}
-        </p>
-      ) : null}
+      <FormError state={state} />
     </form>
   );
 }

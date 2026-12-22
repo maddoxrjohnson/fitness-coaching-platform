@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
+import { gridRange } from "./a1";
 import { CLIENT_TABS } from "./client-file";
 import type { GoogleApi } from "./google-api-type";
 import { CLIENT_PROTECTION, CLIENT_PROTECTION_DESCRIPTION, type ClientTab, NotFileOwner, type ProtectedRange, type TabProtection, fileOwnerEmail, gridRangeA1, protectionProblems, protectionRequests, withoutOwner } from "./protection";
-import { gridRange } from "./sheet-write";
 import { appProtectionRule, asReadBack } from "./test-grid";
 
 const OWNER = "coach@example.com";

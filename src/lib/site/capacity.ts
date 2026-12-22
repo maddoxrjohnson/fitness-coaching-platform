@@ -1,10 +1,10 @@
 /** The most clients the max can be set to on the Pricing page. */
-export const MAX_CLIENTS_LIMIT = 200;
+const MAX_CLIENTS_LIMIT = 200;
 
-/** How long an "Offer a spot" pay link lives, as site_capacity (drizzle/0032_waitlist.sql) counts a live offer. */
+/** How long an "Offer a spot" pay link lives, as site_capacity (drizzle/0033_offer_spot.sql) counts a live offer. */
 export const OFFER_TTL_MS = 14 * 86_400_000;
 
-export type MaxClientsResult = { ok: true; value: number | null } | { ok: false; error: string };
+type MaxClientsResult = { ok: true; value: number | null } | { ok: false; error: string };
 
 /** A whole number from 1 to MAX_CLIENTS_LIMIT, or empty for no limit. */
 export function validateMaxClients(raw: unknown): MaxClientsResult {

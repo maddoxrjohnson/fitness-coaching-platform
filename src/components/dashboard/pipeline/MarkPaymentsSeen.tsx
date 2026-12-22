@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { markPaymentsSeenAction } from "@/app/app/actions";
+import { markPaymentsSeenAction } from "@/app/app/pipeline-actions";
 
 /**
  * Renders nothing. Once the Pipeline page is on screen, marks the payments it showed as seen, which clears the "new

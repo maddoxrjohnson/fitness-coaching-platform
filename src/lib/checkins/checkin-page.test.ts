@@ -36,7 +36,8 @@ const SECRET = "tired legs, private note";
 
 describe("the check-in page", () => {
   const pg = testPg();
-  const db = drizzle(pg, { schema });
+  const queries: string[] = [];
+  const db = drizzle(pg, { schema, logger: { logQuery: (q) => void queries.push(q) } });
   let base = "";
   let store: PhotoStore;
   const img: Buffer[] = [];
@@ -276,6 +277,15 @@ describe("the check-in page", () => {
       await Promise.all([relabel(rows[0].id, 2, id.week2), relabel(rows[1].id, 3, id.week2), relabel(rows[2].id, 1, id.week2)]);
       const stored = (await photoRows(id.week2)).map((p) => p.pose);
       expect(new Set(stored).size).toBe(3);
+    });
+
+    it("locks the client before the check-in, the order an import takes them in, so the two cannot deadlock", async () => {
+      const [a] = await photoRows(id.week1);
+      queries.length = 0;
+      await relabel(a.id, 1);
+      const locked = queries.filter((q) => q.endsWith("for update")).map((q) => /from "(\w+)"/.exec(q)?.[1]);
+      expect(locked).toEqual(["clients", "checkins"]);
+      await relabel(a.id, 2);
     });
 
     it("refuses another client's check-in and a photo from another check-in", async () => {

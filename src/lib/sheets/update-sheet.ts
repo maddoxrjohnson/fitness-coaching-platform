@@ -1,27 +1,28 @@
 import { and, eq } from "drizzle-orm";
 import type { Db } from "../../db/types";
 import { auditLog, clients } from "../../db/schema";
-import { getClientDetail } from "../dashboard/queries";
-import { type ClientFileMeta, MANAGED_CELL_PROBLEM, checkClientFile, clientFileMeta, errorCells, fileStateProblems } from "./draft";
+import { errorFields } from "../log/error-fields";
+import { plural } from "../plural";
+import { clientFileWritesFor, clientForSheet, setupCellsLeftOut } from "./client-writes";
 import type { GoogleApi } from "./google-api-type";
-import { redact } from "./google-api";
+import { errorReason, redact } from "./google-api";
 import { DAY_TAB } from "./day-tab-cells";
 import { type ConditionalFormatRule, changedFoodRows, highlightProblems, highlightRequests } from "./highlight";
 import { highlightBaseline } from "./highlight-baseline";
-import { clientFileWritesFor, setupCellsLeftOut } from "./make-draft";
 import { NotFileOwner, fileOwnerEmail, protectionRequests, withoutOwner } from "./protection";
+import { type ClientFileMeta, MANAGED_CELL_PROBLEM, checkClientFile, clientFileMeta, errorCells, fileStateProblems, problemList } from "./sheet-check";
 import { type SheetsRequest, assertClientFileWrites, assertManagedFormulasComplete, buildCellWrites } from "./sheet-write";
 import { trainingRowsToShow } from "./training-cells";
 import { checkinLocalDate } from "./tracker-store";
 
-export type UpdateResult = { ok: true; fileId: string; planVersion: number; message: string } | { ok: false; message: string };
+type UpdateResult = { ok: true; fileId: string; planVersion: number; message: string } | { ok: false; message: string };
 
 const SHEETS = "https://sheets.googleapis.com/v4/spreadsheets";
 
 /** A client-local date ("2026-12-05") as "5 Dec". */
 const dayLabel = (date: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short" }).format(new Date(`${date}T12:00:00Z`));
 
-const listed = (problems: string[]) => `${problems.length} problem${problems.length === 1 ? "" : "s"}: ${problems.slice(0, 3).join("; ")}`;
+const listed = (problems: string[]) => problemList(problems, 3);
 
 /**
  * Clients with a sheet write (an update or a conversion) running, in this process's memory only, like the sign-in
@@ -65,15 +66,13 @@ export async function updateClientSheet(db: Db, connect: () => Promise<GoogleApi
 }
 
 async function update(db: Db, connect: () => Promise<GoogleApi>, clientId: string, now: Date): Promise<UpdateResult> {
-  const detail = await getClientDetail(db, clientId, now);
-  if (!detail) return { ok: false, message: "That client no longer exists." };
-  const [row] = await db.select({ sheetFileId: clients.sheetFileId, startDate: clients.startDate, showDate: clients.showDate, displayName: clients.displayName, email: clients.email, phone: clients.phone }).from(clients).where(eq(clients.id, clientId)).limit(1);
-  const fileId = row?.sheetFileId;
+  const client = await clientForSheet(db, clientId, now);
+  if (!client) return { ok: false, message: "That client no longer exists." };
+  const { detail, fileId, setup } = client;
   if (!fileId) return { ok: false, message: "This client has no sheet yet. Make the draft first." };
   if (!detail.plan || detail.planVersion === null) return { ok: false, message: "Save a plan first; the sheet is written from it." };
   const planVersion = detail.planVersion;
 
-  const setup = { ...detail.schedule, startDate: row.startDate ?? null, showDate: row.showDate ?? null, contact: { name: row.displayName, email: row.email ?? null, phone: row.phone ?? null } };
   const writes = await clientFileWritesFor(db, detail.plan, setup, now);
   // Refuses writes to coach-only tabs or cells the app may not fill, before anything is sent. `buildCellWrites` checks
   // again below; this call stays so that a bad write is refused before any Google sign-in.
@@ -153,12 +152,13 @@ async function update(db: Db, connect: () => Promise<GoogleApi>, clientId: strin
       return rows.length > 0;
     });
   } catch (e) {
-    return { ok: false, message: `The sheet now shows plan v${planVersion}, but the app could not record that (${why(e)}). Press Update again.` };
+    console.error("sheet update not recorded", errorFields(e));
+    return { ok: false, message: `The sheet now shows plan v${planVersion}, but the app could not record that (${errorReason(e)}). Press Update again.` };
   }
   if (!recorded) return { ok: false, message: "The client's sheet changed while this ran, so the update was not recorded. Reload the page and check which sheet is linked." };
 
   const notes = setupCellsLeftOut(setup, now);
-  const reset = protectionTabs > 0 ? ` Protection reset on ${protectionTabs} tab${protectionTabs === 1 ? "" : "s"}.` : "";
+  const reset = protectionTabs > 0 ? ` Protection reset on ${plural(protectionTabs, "tab")}.` : "";
   const message = `Sheet updated to plan v${planVersion}.${reset}${highlightNote(base, highlightRows, detail.timezone)}${notes.length > 0 ? ` Note: ${notes.join("; ")}.` : ""}`;
   return { ok: true, fileId, planVersion, message };
 }
@@ -168,5 +168,5 @@ function highlightNote(base: Awaited<ReturnType<typeof highlightBaseline>>, rows
   if ("none" in base) return ` No highlights: ${base.none}.`;
   const day = dayLabel(checkinLocalDate(base.checkin, timeZone));
   if (rows === 0) return ` No food rows changed since the check-in on ${day}; highlights cleared.`;
-  return ` ${rows} food row${rows === 1 ? "" : "s"} highlighted as changed since the check-in on ${day}.`;
+  return ` ${plural(rows, "food row")} highlighted as changed since the check-in on ${day}.`;
 }

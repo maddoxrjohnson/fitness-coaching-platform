@@ -6,18 +6,19 @@
 import type { Db } from "../../db/types";
 import { GOOGLE_SCOPES } from "../google/oauth-state";
 import { getGoogleConnection } from "../google/store";
+import { plural } from "../plural";
 import { GoogleNotConnected, GoogleTokenExpired, accessToken, callSignal, printableError } from "../sheets/google-api";
 import type { AlertItem } from "./collect";
 
 export const GMAIL_SEND_URL = "https://gmail.googleapis.com/gmail/v1/users/me/messages/send";
 /** The longest one send may take. */
-export const SEND_CALL_MS = 30_000;
+const SEND_CALL_MS = 30_000;
 
-export const TEST_SUBJECT = "777 coach: test alert";
-export const TEST_BODY = "This is a test alert from the 777 coach dashboard. Alerts reach you here.";
-export const FOOTER = "Sent by the 777 coach dashboard to itself, from the connected Google account.";
+const TEST_SUBJECT = "777 coach: test alert";
+const TEST_BODY = "This is a test alert from the 777 coach dashboard. Alerts reach you here.";
+const FOOTER = "Sent by the 777 coach dashboard to itself, from the connected Google account.";
 /** The fixed message for a send that failed because Google is not connected or the connection expired. */
-export const RECONNECT_MESSAGE = "Google needs reconnecting";
+const RECONNECT_MESSAGE = "Google needs reconnecting";
 /** The fixed message when the alerts pass itself failed (a database error, say) before or around a send. */
 export const ALERTS_CHECK_FAILED = "the alerts check failed";
 
@@ -65,13 +66,12 @@ function fmtAt(at: Date, timeZone: string, time = false): string {
  * `timeZone`, with the time for a sign-in), the client's name, what happened and a link into the coach app at `origin`.
  */
 export function alertEmail(items: readonly AlertItem[], origin: string, timeZone: string): AlertEmail {
-  const n = items.length;
   const lines = items.map((i) => {
     const date = i.day ? fmtDay(i.day) : i.at ? fmtAt(i.at, timeZone, i.time) : "";
     const who = i.name ? `${oneLine(i.name)}: ` : "";
     return `${date}  ${who}${i.what}  ${origin}${i.link}`;
   });
-  return { subject: `777 coach: ${n} new thing${n === 1 ? "" : "s"}`, body: [...lines, "", "--", FOOTER, `Settings: ${origin}/app/settings`].join("\n") };
+  return { subject: `777 coach: ${plural(items.length, "new thing")}`, body: [...lines, "", "--", FOOTER, `Settings: ${origin}/app/settings`].join("\n") };
 }
 
 /** The RFC 2822 date, e.g. "Tue, 24 Nov 2026 12:00:00 +0000". */

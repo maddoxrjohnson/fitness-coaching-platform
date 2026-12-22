@@ -2,7 +2,7 @@
 
 import { getDb } from "@/db/client";
 import { isCoachOnly, isDemo } from "@/lib/demo";
-import { FORM_CHANGED } from "@/lib/intake/form-data";
+import { FIX_ANSWERS, FORM_CHANGED } from "@/lib/intake/form-data";
 import { fieldNames, INTAKE_FORM_VERSION, QUESTIONS } from "@/lib/intake/questions";
 import { type IntakeLinkState, submitIntake } from "@/lib/intake/submit";
 import type { IntakeErrors } from "@/lib/intake/validate";
@@ -38,7 +38,7 @@ export async function submitIntakeAction(_prev: IntakeState, formData: FormData)
     // The form shows "Received" in place of itself; a reload finds the intake and shows the page's own "Received".
     if (result.ok) return result.waitlisted ? { status: "sent", waitlisted: true } : { status: "sent" };
     if ("waiverChanged" in result) return { status: "error", message: WAIVER_CHANGED, errors: {} };
-    if ("errors" in result) return { status: "error", message: "Fix the highlighted answers.", errors: result.errors };
+    if ("errors" in result) return { status: "error", message: FIX_ANSWERS, errors: result.errors };
     return { status: "closed", state: result.state };
   } catch (err) {
     // The error name and code only: messages can repeat what was typed.

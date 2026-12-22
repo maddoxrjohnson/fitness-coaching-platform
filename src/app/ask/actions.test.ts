@@ -1,3 +1,4 @@
+import { DrizzleQueryError } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../../db/schema";
@@ -70,6 +71,25 @@ describe("askQuestionAction", () => {
     expect(await saved()).toEqual([{ name: "Riley Test", email: "riley@example.com", body: "Do you coach people who train at home?", answeredAt: null }]);
   });
 
+  it("saves when the asker is free with a call asked for, requires the times then, and drops them when the box is unticked", async () => {
+    expect(await askQuestionAction({ status: "idle" }, form({ call: "1" }))).toEqual({ status: "error", message: "Fix the highlighted fields.", errors: { callTimes: "Say when you are free." } });
+    expect(await askQuestionAction({ status: "idle" }, form({ call: "1", callTimes: "a".repeat(2001) }))).toMatchObject({ status: "error", errors: { callTimes: expect.stringMatching(/2000/) } });
+    expect(checkBotId).not.toHaveBeenCalled();
+    expect(await askQuestionAction({ status: "idle" }, form({ name: "Sam Test", call: "1", callTimes: " Weekday evenings, EST " }))).toEqual({ status: "sent" });
+    expect(await askQuestionAction({ status: "idle" }, form({ callTimes: "Mornings" }))).toEqual({ status: "sent" });
+    // A refused request is named as one.
+    expect(await askQuestionAction({ status: "idle" }, form({ call: "1", callTimes: "Mornings", company_url_2: "x" }))).toEqual({
+      status: "error",
+      message: "Requests cannot be sent right now. Try again later.",
+      errors: {},
+    });
+    const rows = await db.select({ name: schema.questions.name, callTimes: schema.questions.callTimes }).from(schema.questions).orderBy(schema.questions.name);
+    expect(rows).toEqual([
+      { name: "Riley Test", callTimes: null },
+      { name: "Sam Test", callTimes: "Weekday evenings, EST" },
+    ]);
+  });
+
   it("in the demo, keeps nothing and makes no bot check", async () => {
     vi.stubEnv("DATABASE_URL", "");
     expect(await askQuestionAction({ status: "idle" }, form())).toEqual({ status: "demo" });
@@ -113,6 +133,14 @@ describe("askQuestionAction", () => {
     expect(await askQuestionAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
     expect(log.mock.calls).toEqual([["question failed", { error: "PostgresError", code: "42501" }]]);
     expect(await reported()).toEqual([{ what: "question", error: "PostgresError", code: "42501" }]);
+  });
+
+  it("logs the database's own error for a failed query, which drizzle wraps", async () => {
+    const refused = Object.assign(new Error("permission denied for table questions"), { name: "PostgresError", code: "42501" });
+    getDb.mockRejectedValueOnce(new DrizzleQueryError("insert into questions", ["riley@example.com"], refused));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await askQuestionAction({ status: "idle" }, form())).toEqual(UNAVAILABLE);
+    expect(log.mock.calls).toEqual([["question failed", { error: "PostgresError", code: "42501" }]]);
   });
 
   it("refuses on the coach-only copy before anything else", async () => {

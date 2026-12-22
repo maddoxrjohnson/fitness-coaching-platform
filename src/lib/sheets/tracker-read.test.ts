@@ -1,6 +1,6 @@
-import { asc, eq } from "drizzle-orm";
+import { asc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { applyMigrations } from "../../db/migrate-sql";
 import * as schema from "../../db/schema";
 import { testPg } from "../../db/test-pg";
@@ -158,6 +158,19 @@ describe("refreshTracker", () => {
     expect(rows[0]).toMatchObject({ entity: "client", entityId: clientId, meta: { days: 7, ignored: 0 } });
   });
 
+  it("saves the read together with its audit row, or not at all", async () => {
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    await db.execute(sql`create function no_audit() returns trigger language plpgsql as $$ begin raise exception 'audit refused'; end $$`);
+    await db.execute(sql`create trigger no_audit before insert on audit_log for each row execute function no_audit()`);
+    try {
+      expect(await refreshTracker(db, async () => fake(sheet([180.4])).api, clientId, NOW)).toMatchObject({ ok: false, message: expect.stringContaining("could not be saved") });
+    } finally {
+      logged.mockRestore();
+    }
+    expect(await stored()).toHaveLength(0);
+    expect((await clientRow()).trackerReadAt).toBeNull();
+  });
+
   it("does not audit a read that failed", async () => {
     await refreshTracker(db, async () => fake(new Error("503")).api, clientId, NOW);
     expect(await audits()).toHaveLength(0);
@@ -203,6 +216,21 @@ describe("readAllTrackers", () => {
     expect(signIns).toBe(1);
   });
 
+  it("logs why Google refused a read, by its status only", async () => {
+    await addClient("Broken Sheet", "bad-file");
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    const api: GoogleApi = async () => {
+      throw new Error("GET https://sheets.googleapis.com/v4/spreadsheets/… -> 403 made.up.owner may not share this");
+    };
+    try {
+      expect(await readAllTrackers(db, async () => api, () => NOW)).toMatchObject({ read: 0, failed: 0 });
+      expect(logged.mock.calls.length).toBeGreaterThan(0);
+      for (const call of logged.mock.calls) expect(call).toEqual(["tracker not read from Google", { error: "Error", status: "403" }]);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+
   it("counts a tracker with no dates yet as not started, not refused", async () => {
     await addClient("Unstarted Draft", "blank-file");
     await addClient("Broken Sheet", "bad-file");
@@ -221,7 +249,13 @@ describe("readAllTrackers", () => {
       if (tries++ === 0) throw new Error("no network");
       return byFile("none");
     };
-    expect(await readAllTrackers(db, connect, () => NOW)).toEqual({ read: 1, notStarted: 0, refused: 0, failed: 1, notTried: 0, signInExpired: false });
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(await readAllTrackers(db, connect, () => NOW)).toEqual({ read: 1, notStarted: 0, refused: 0, failed: 1, notTried: 0, signInExpired: false });
+      expect(logged.mock.calls).toEqual([["tracker read failed", { error: "Error" }]]);
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("stops at an expired sign-in", async () => {

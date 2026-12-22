@@ -11,6 +11,17 @@ export const ACTION_FAILED = "Something went wrong. Try again.";
  * and code only (errorFields).
  */
 
+const logFailure = (label: string, err: unknown) => console.error(`${label} failed`, errorFields(err));
+
+/**
+ * For an action that answers a failed step in its own words, `await step().catch(loggedNull("saveThingAction"))`: the
+ * failure is logged as the wrappers below log theirs, and the result is null.
+ */
+export const loggedNull = (label: string) => (err: unknown): null => {
+  logFailure(label, err);
+  return null;
+};
+
 /**
  * For an action that returns a form state: a failure comes back as `{ status: "error", message: ACTION_FAILED }`. The
  * last parameter is only a type check: a state with no "error" status needs a third argument, which nothing can pass.
@@ -26,7 +37,7 @@ export function safeAction<A extends unknown[], S extends { status: string; mess
       return await action(...args);
     } catch (err) {
       unstable_rethrow(err);
-      console.error(`${label} failed`, errorFields(err));
+      logFailure(label, err);
       // S has an "error" status (checked above) and an optional message.
       return { status: "error", message: ACTION_FAILED } as S;
     }
@@ -40,7 +51,7 @@ export function safeVoidAction<A extends unknown[]>(label: string, action: (...a
       await action(...args);
     } catch (err) {
       unstable_rethrow(err);
-      console.error(`${label} failed`, errorFields(err));
+      logFailure(label, err);
       throw new Error(`${label} failed`);
     }
   };

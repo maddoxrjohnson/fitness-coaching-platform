@@ -5,15 +5,10 @@ import { type WeekNotesFormState, saveWeekNotesAction } from "@/app/app/actions"
 import type { WeeklyHistoryRow } from "@/lib/dashboard/weekly-history";
 import type { PlanInForce } from "@/lib/plan/in-force";
 import { DEFAULT_DAY_NAMES, DIETS, type DietKey } from "@/lib/plan/types";
+import { shortDate } from "@/lib/sheets/tracker";
+import { signed, whole } from "./format";
 
-const whole = (v: number) => Math.round(v).toLocaleString("en-US");
 const yesNo = (v: boolean | null) => (v === null ? "" : v ? "Yes" : "No");
-const shortDate = (d: string) => new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric" }).format(new Date(`${d}T00:00:00Z`));
-
-function signed(v: number): string {
-  const r = Math.round(v * 10) / 10;
-  return `${r > 0 ? "+" : r < 0 ? "−" : ""}${Math.abs(r).toFixed(1)}`;
-}
 
 /** The plan in force in a few short lines: calories by day type, average, steps and cardio. */
 function PlanCell({ plan, names }: { plan: PlanInForce | null; names: Record<DietKey, string> }) {
@@ -150,7 +145,7 @@ export default function WeeklyHistory({ clientId, rows, names }: { clientId: str
                 </th>
                 <td className="whitespace-nowrap">{r.firstDate ? shortDate(r.firstDate) : ""}</td>
                 <td className="dash-num">{r.avgWeight !== null ? `${r.avgWeight.toFixed(1)} lb` : ""}</td>
-                <td className="dash-num">{r.change !== null ? signed(r.change) : ""}</td>
+                <td className="dash-num">{r.change !== null ? signed(r.change, 1) : ""}</td>
                 <td className="min-w-[220px]">
                   <PlanCell plan={r.plan} names={dayNames} />
                 </td>

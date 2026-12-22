@@ -6,6 +6,7 @@
  * Sections without a "Food" header are skipped and reported, except the seasoning and TSP blocks,
  * which seasoning.ts reads.
  */
+import { type Cell, num, text } from "./cells";
 
 export type ParsedFood = {
   name: string;
@@ -21,25 +22,13 @@ export type ParsedFood = {
   source: string | null;
 };
 
-export type ParseResult = {
+type ParseResult = {
   foods: ParsedFood[];
   /** Names dropped because an earlier row had the same name ignoring case (Excel MATCH takes the first). */
   duplicates: string[];
   /** Section titles that had no "Food" table and were not imported. */
   skippedSections: string[];
 };
-
-type Cell = string | number | null | undefined;
-
-const text = (v: Cell): string => (v === null || v === undefined ? "" : String(v).trim());
-
-function num(v: Cell): number | null {
-  if (typeof v === "number") return Number.isFinite(v) ? v : null;
-  const t = text(v);
-  if (t === "") return null;
-  const n = Number(t);
-  return Number.isFinite(n) ? n : null;
-}
 
 const isBlank = (row: readonly Cell[], from: number, to: number) =>
   row.slice(from, to).every((c) => text(c) === "");

@@ -1,3 +1,4 @@
+import { asc, eq, sql } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import { beforeAll, describe, expect, it } from "vitest";
 import * as schema from "../../db/schema";
@@ -81,8 +82,32 @@ describe("exceptions in the database", () => {
     expect(list[0]).toMatchObject({ originalDate: "2026-10-26", newDate: "2026-10-28", deadlineHour: 18 });
     expect(await removeException(db, b, list[0].id)).toBe(false);
     expect(await removeException(db, a, "nope")).toBe(false);
+    // As long as an id and made of its characters, but not one: Postgres would refuse it with an error.
+    expect(await removeException(db, a, "-".repeat(36))).toBe(false);
+    expect(await removeException(db, "nope", list[0].id)).toBe(false);
     expect(await removeException(db, a, list[0].id)).toBe(true);
     expect(await listExceptions(db, a, "2026-10-01")).toEqual([]);
+  });
+
+  it("saves and removes a move together with its audit row, or not at all", async () => {
+    const [{ id: c }] = await db.insert(schema.clients).values({ displayName: "C", timezone: "America/New_York" }).returning({ id: schema.clients.id });
+    const move = { originalDate: "2026-10-26", newDate: "2026-10-27", deadlineHour: null };
+    const listed = async () => (await listExceptions(db, c, "2026-10-01")).map((e) => e.newDate);
+    const failing = async (what: () => Promise<unknown>) => {
+      await db.execute(sql`create function no_audit() returns trigger language plpgsql as $$ begin raise exception 'audit refused'; end $$`);
+      await db.execute(sql`create trigger no_audit before insert on audit_log for each row execute function no_audit()`);
+      await expect(what()).rejects.toThrow();
+      await db.execute(sql`drop function no_audit() cascade`);
+    };
+    await failing(() => setException(db, c, move));
+    expect(await listed()).toEqual([]);
+    expect(await setException(db, c, move)).toBe(true);
+    const [{ id }] = await listExceptions(db, c, "2026-10-01");
+    await failing(() => removeException(db, c, id));
+    expect(await listed()).toEqual(["2026-10-27"]);
+    expect(await removeException(db, c, id)).toBe(true);
+    const audit = await db.select().from(schema.auditLog).where(eq(schema.auditLog.entityId, c)).orderBy(asc(schema.auditLog.at));
+    expect(audit.map((r) => r.action)).toEqual(["schedule.exception.set", "schedule.exception.remove"]);
   });
 
   it("refuses a second move onto the same new day, even without validation", async () => {

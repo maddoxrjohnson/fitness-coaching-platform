@@ -71,9 +71,7 @@ export function authConfigured(): boolean {
   );
 }
 
-export const authRequired = (): boolean => authConfigured() || !isDemo();
-
-export function isValidSession(token: string | undefined): boolean {
+function isValidSession(token: string | undefined): boolean {
   // Read the clock only when there is a token, so the env-only check in the /app layout stays prerenderable.
   if (!token) return false;
   const secret = authSecret();

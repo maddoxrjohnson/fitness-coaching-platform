@@ -14,7 +14,7 @@ vi.mock("@/lib/auth", () => ({ requireCoach: () => requireCoach() }));
 const revalidatePath = vi.fn();
 vi.mock("next/cache", () => ({ revalidatePath: (...a: unknown[]) => revalidatePath(...a) }));
 
-const { deleteQuestionAction, deleteQuestionsAction, deleteWaitlistEntriesAction, setQuestionAnsweredAction } = await import("./question-actions");
+const { deleteQuestionAction, deleteQuestionsAction, deleteWaitlistEntriesAction, offerSpotAction, setQuestionAnsweredAction } = await import("./question-actions");
 
 function form(fields: Record<string, string>): FormData {
   const f = new FormData();
@@ -93,6 +93,20 @@ describe("question actions", () => {
     expect((await db.select({ action: schema.auditLog.action, meta: schema.auditLog.meta }).from(schema.auditLog))).toEqual([{ action: "question.delete", meta: null }]);
   });
 
+  it("log a delete that fails by its code, with nothing of the asker, and answer in the action's own words", async () => {
+    const id = await question();
+    const bare = testPg(); // no migrations, so every query fails
+    getDb.mockImplementationOnce(async () => drizzle(bare, { schema }));
+    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    expect(await deleteQuestionAction({ status: "idle" }, form({ id, confirmName: "Riley Test" }))).toEqual({
+      status: "error",
+      message: "The question could not be deleted. Try again.",
+    });
+    expect(log.mock.calls).toEqual([["deleteQuestionAction failed", { error: expect.any(String), code: "42P01" }]]);
+    log.mockRestore();
+    await bare.close();
+  });
+
   it("delete a question with the word delete, as its name may be one nobody can type", async () => {
     const id = await question();
     expect(await deleteQuestionAction({ status: "idle" }, form({ id, confirmName: " " }))).toMatchObject({ status: "error" });
@@ -164,5 +178,19 @@ describe("question actions", () => {
     unfinished.append("id", await waiter(4));
     expect(await deleteWaitlistEntriesAction({ status: "idle" }, unfinished)).toEqual({ status: "saved", message: "Deleted 1 unfinished entry." });
     expect(await deleteWaitlistEntriesAction({ status: "idle" }, unfinished)).toEqual({ status: "error", message: "Those unfinished entries no longer exist." });
+  });
+
+  it("refuses to offer a spot in the demo, without the public site's address, or for a bad id", async () => {
+    const id = "00000000-0000-4000-8000-000000000001";
+    vi.stubEnv("DATABASE_URL", "");
+    expect(await offerSpotAction(id)).toEqual({ status: "error", message: "Spots cannot be offered in the shared demo." });
+    vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db");
+    vi.stubEnv("SITE_URL", "http://site.example.com");
+    expect(await offerSpotAction(id)).toEqual({ status: "error", message: "SITE_URL is not set to the public site's https address, so no link can be made." });
+    vi.stubEnv("SITE_URL", "https://site.example.com");
+    expect(await offerSpotAction("not-an-id")).toEqual({ status: "error", message: "That waitlist entry no longer exists." });
+    requireCoach.mockRejectedValueOnce(signedOut());
+    await expect(offerSpotAction(id)).rejects.toThrow("signed out");
+    expect(getDb).not.toHaveBeenCalled();
   });
 });

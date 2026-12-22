@@ -1,14 +1,22 @@
 "use client";
 
-import { useActionState, useState } from "react";
-import { type SettingsFormState, saveWhatsappNameAction } from "@/app/app/checkin-actions";
+import { useActionState } from "react";
+import { saveWhatsappNameAction } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
+import { useSavedValue } from "../use-saved-value";
 import { FieldError, FormMessage, fieldProps, submitWithoutReset } from "./form-bits";
+
+/**
+ * A name without what the server drops from it: the invisible marks a name copied from WhatsApp carries, and extra spaces
+ * (cleanWhatsappName in src/lib/checkins/settings-forms.ts, whose module needs Node). Only compared, never sent.
+ */
+const visible = (name: string) => name.normalize("NFKC").replace(/\p{Cf}/gu, "").replace(/\s+/g, " ").trim();
 
 /** `heading` false leaves out its own heading, where the page gives one (Bring in sheet's step). */
 export default function WhatsappNameForm({ clientId, current, heading = true }: { clientId: string; current: string | null; heading?: boolean }) {
   const [state, formAction, pending] = useActionState(saveWhatsappNameAction, { status: "idle" } as SettingsFormState);
   // Controlled and submitted without a form reset (see submitWithoutReset), so what was typed or picked stays.
-  const [name, setName] = useState(current ?? "");
+  const [name, setName] = useSavedValue(current ?? "", pending, visible);
 
   return (
     <form onSubmit={submitWithoutReset(formAction)} className="flex flex-col gap-3">

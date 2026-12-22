@@ -1,7 +1,8 @@
 "use client";
 
 import { useActionState } from "react";
-import { type DraftFormState, type RefreshTrackerFormState, type UpdateSheetFormState, makeDraftAction, refreshTrackerAction, updateSheetAction } from "@/app/app/actions";
+import { type DraftFormState, type RefreshTrackerFormState, type UpdateSheetFormState, makeDraftAction, refreshTrackerAction, updateSheetAction } from "@/app/app/sheet-actions";
+import { plural } from "@/lib/plural";
 
 /** The client's sheet: make the private draft once, then push later plan and setup changes into that same file. */
 export default function ClientSheet({
@@ -71,7 +72,7 @@ export default function ClientSheet({
             <span className="dash-muted text-[13px]">{trackerRead ? `Tracker read ${trackerRead}.` : "Tracker not read yet."}</span>
           </form>
           {trackerIgnored > 0 ? (
-            <p className="dash-muted m-0 mt-2 text-[13px]">{trackerIgnored === 1 ? "1 entry could not be used." : `${trackerIgnored} entries could not be used.`}</p>
+            <p className="dash-muted m-0 mt-2 text-[13px]">{`${plural(trackerIgnored, "entry", "entries")} could not be used.`}</p>
           ) : null}
           {tracker.message ? (
             <p className="dash-err" role="status">

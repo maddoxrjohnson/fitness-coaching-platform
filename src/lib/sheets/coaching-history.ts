@@ -7,6 +7,8 @@ import { planInForce } from "../plan/in-force";
 import { MAX_PHASE, MAX_WEEK_NOTES } from "../clients/client-weeks";
 import { DIETS } from "../plan/types";
 import { WATER_MAX } from "../plan/validate";
+import { LAST_SERIAL, serialDate } from "./setup-cells";
+import { ERROR_VALUE } from "./sheet-check";
 import type { Grid } from "./sheet-plan-read";
 import { buildWeeks, type TrackerDay } from "./tracker";
 
@@ -16,7 +18,7 @@ export class HistoryImportError extends Error {}
 const blank = (v: unknown) => v === undefined || v === null || v === "";
 function text(v: unknown, cell: string): string | null {
   if (blank(v)) return null;
-  if (typeof v !== "string" || /^#(REF!|N\/A|NAME\?|VALUE!|DIV\/0!|NUM!|NULL!|ERROR!)$/.test(v)) throw new HistoryImportError(`Coaching!${cell}: expected text, not an error or number.`);
+  if (typeof v !== "string" || ERROR_VALUE.test(v)) throw new HistoryImportError(`Coaching!${cell}: expected text, not an error or number.`);
   return v;
 }
 function number(v: unknown, cell: string, whole = false, max = Number.MAX_SAFE_INTEGER): number | null {
@@ -99,13 +101,13 @@ export function parseCoachingHistory(input: HistoryInput) {
     if (w !== null && w > WATER_MAX) throw new HistoryImportError(`Coaching!J${i + 5}: above the app's maximum of ${WATER_MAX}; lower it on the sheet.`);
     return w;
   });
-  const serial = number(input.showDate[0]?.[0], "R11", true, 2958465);
+  const serial = number(input.showDate[0]?.[0], "R11", true, LAST_SERIAL);
   if (serial === 0) throw new HistoryImportError("Coaching!R11: invalid date.");
-  const showDate = serial === null ? null : new Date(Date.UTC(1899, 11, 30) + serial * 86400000).toISOString().slice(0, 10);
+  const showDate = serial === null ? null : serialDate(serial);
   return { weeks: notes, log, water, showDate, effectiveFromWeek, datedBlocks: blocks.size, renumbered };
 }
 
-export type CoachingHistory = ReturnType<typeof parseCoachingHistory>;
+type CoachingHistory = ReturnType<typeof parseCoachingHistory>;
 
 /**
  * Where the change-log row in force in v1's week disagrees with plan v1 on the step goal or the cardio (calories are

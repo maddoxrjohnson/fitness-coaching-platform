@@ -17,7 +17,8 @@ import type { GoogleApi } from "../sheets/google-api-type";
 import { GoogleTokenExpired, NOT_CONNECTED_MESSAGE, accessToken, loadGoogleApi, serviceAccountEmails } from "../sheets/google-api";
 import { type TrackerPass, readAllTrackers, shouldReadTrackers } from "../sheets/tracker-read";
 import { type DriveClient, driveWithToken } from "./drive-client";
-import { type InboxFolders, SERVER_LEASE_MS, SERVER_MAX_ZIP_BYTES, loadInboxFolders, pollInbox, releaseLease, takeLease } from "./drive-inbox";
+import { type InboxFolders, SERVER_MAX_ZIP_BYTES, loadInboxFolders, pollInbox } from "./drive-inbox";
+import { SERVER_LEASE_MS, releaseLease, takeLease } from "./inbox-lease";
 import type { InboxState } from "./inbox-status";
 
 export type CoachPassDeps = {
@@ -110,7 +111,10 @@ export async function runCoachPass(deps: CoachPassDeps): Promise<CoachPassResult
     // Renewed first, so the reads never run after another pass took over a lease this one let expire.
     if (shouldReadTrackers(status, shouldStop()) && (await takeLease(db, holder, clock(), SERVER_LEASE_MS))) {
       // A failure to list the clients counts as not read; the next pass tries again (as the local runner does).
-      trackers = await readAllTrackers(db, deps.connectSheets, clock, shouldStop).catch(() => null);
+      trackers = await readAllTrackers(db, deps.connectSheets, clock, shouldStop).catch((err: unknown) => {
+        console.error("tracker reads failed", errorFields(err));
+        return null;
+      });
     }
     let alerts: AlertsOutcome | null = null;
     if (deps.alerts && !shouldStop()) {

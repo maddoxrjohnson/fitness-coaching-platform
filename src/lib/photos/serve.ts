@@ -6,7 +6,7 @@ import type { PhotoStore } from "./store";
 
 const SHA256 = /^[0-9a-f]{64}$/;
 
-export type PhotoSize = "view" | "full";
+type PhotoSize = "view" | "full";
 
 export type ServePhotoDeps = {
   access: () => Promise<Access>;

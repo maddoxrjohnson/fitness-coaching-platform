@@ -1,16 +1,17 @@
 "use client";
 
 import { type FormEvent, startTransition, useActionState, useEffect, useId, useRef, useState } from "react";
-import type { SettingsFormState } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import { deleteQuestionsAction, deleteWaitlistEntriesAction } from "@/app/app/question-actions";
 import { DELETE_WORD, isDeleteWord } from "@/lib/people/confirm-name";
 import { FormMessage, submitWithoutReset } from "../checkins/form-bits";
+import { useOnChange } from "../use-on-change";
 
 /**
  * One row as the list to tick shows it: `sent` is its time, `start` a line under it to tell it apart (a question's first
  * words, a waitlist entry's email).
  */
-export type SeveralRow = { id: string; name: string; sent: string; start: string };
+type SeveralRow = { id: string; name: string; sent: string; start: string };
 
 type Which = "new" | "answered" | "waitlist" | "unfinished";
 
@@ -88,17 +89,12 @@ export default function DeleteSeveralForm({ rows, which }: { rows: SeveralRow[];
     },
     { status: "idle" } as SettingsFormState,
   );
-  // Next keeps a page it navigates away from (React Activity) and re-runs its effects on the way back, so focus moves
-  // once per delete, never again on a return (as PlanForm does).
-  const focusedFor = useRef(state);
-  useEffect(() => {
-    if (state === focusedFor.current) return;
-    focusedFor.current = state;
+  useOnChange(state, () => {
     if (state.status === "saved") said.current?.focus();
     // The button was disabled while sending, which left focus on the page; the error line takes it instead.
     // With fewer than two rows left, the error shows in the outcome line instead.
     else if (state.status === "error") (failed.current ?? said.current)?.focus();
-  }, [state]);
+  });
   const hidden = hiddenFor === state;
   useEffect(() => {
     shown.current = state;

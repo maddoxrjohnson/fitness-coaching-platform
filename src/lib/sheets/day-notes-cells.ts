@@ -1,6 +1,7 @@
 import { DIETS, MAX_MEALS, type Plan } from "../plan/types";
 import type { CellValues } from "./coaching-cells";
 import { DAY_TAB, mealFirstRow } from "./day-tab-cells";
+import { cellsLeftOut } from "./left-out";
 
 /** The food sensitivities box (merged M11:P17), the same on every day tab. */
 export const SENSITIVITIES_CELL = "M11";
@@ -43,18 +44,5 @@ export function planToDayNotesCells(plan: Plan): Record<string, CellValues> {
   );
 }
 
-/**
- * The day notes cells a set of writes leaves out, as "High Day!M11": empty when the writes hold every day notes cell
- * of the three day tabs as a plain value, or none of them (a plan whose day notes are not managed; the day tabs'
- * other cells do not count). The read-back only looks at written cells, so notes written in part would leave the
- * rest as they were, unseen.
- */
-export function dayNotesCellsLeftOut(writes: Record<string, Record<string, unknown>>): string[] {
-  const all = DIETS.flatMap((diet) => [...DAY_NOTES_CELL_ADDRESSES].map((address) => [DAY_TAB[diet], address] as const));
-  const plain = (tab: string, address: string) => {
-    const value = writes[tab]?.[address];
-    return typeof value === "string" || typeof value === "number";
-  };
-  const missing = all.filter(([tab, address]) => !plain(tab, address));
-  return missing.length === all.length ? [] : missing.map(([tab, address]) => `${tab}!${address}`);
-}
+/** The day notes cells of the three day tabs a set of writes leaves out when it holds them only in part (see `cellsLeftOut`). */
+export const dayNotesCellsLeftOut = (writes: Record<string, Record<string, unknown>>): string[] => cellsLeftOut(writes, DIETS.map((diet) => [DAY_TAB[diet], DAY_NOTES_CELL_ADDRESSES] as const));

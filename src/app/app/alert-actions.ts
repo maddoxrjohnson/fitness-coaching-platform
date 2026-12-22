@@ -6,9 +6,9 @@ import { requireCoach } from "@/lib/auth";
 import { alertErrorText, googleAlertSender, testAlertEmail } from "@/lib/alerts/send";
 import { patchAlertsState, setAlertsEnabled } from "@/lib/alerts/state";
 import { isDemo } from "@/lib/demo";
-import { googleStore } from "@/lib/google/env";
+import { dbStoreRefusal } from "@/lib/google/env";
 import { errorFields } from "@/lib/log/error-fields";
-import type { SettingsFormState } from "./checkin-actions";
+import type { SettingsFormState } from "./form-state";
 
 // Server actions are public endpoints: each one re-checks access and re-validates its own input.
 
@@ -21,12 +21,8 @@ const TEST_SEND_MS = 60_000;
  */
 function refused(demoMessage: string): SettingsFormState | null {
   if (isDemo()) return { status: "error", message: demoMessage };
-  try {
-    if (googleStore() !== "db") return { status: "error", message: "Alerts are sent only by the server's copy." };
-  } catch (e) {
-    return { status: "error", message: e instanceof Error ? e.message : "Google is not set up on this server." };
-  }
-  return null;
+  const elsewhere = dbStoreRefusal("Alerts are sent only by the server's copy.");
+  return elsewhere ? { status: "error", message: elsewhere } : null;
 }
 
 /** Alerts on or off (the checkbox `enabled`, "on" when ticked). */

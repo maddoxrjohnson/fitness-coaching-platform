@@ -2,13 +2,14 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { connection } from "next/server";
 import { Suspense } from "react";
-import { savePlanAction } from "@/app/app/actions";
+import { savePlanAction } from "@/app/app/plan-actions";
 import HistoryList from "@/components/dashboard/HistoryList";
-import PlanForm from "@/components/dashboard/PlanForm";
+import PlanForm from "@/components/dashboard/plan/PlanForm";
 import { getDb } from "@/db/client";
 import { requireCoach } from "@/lib/auth";
 import { localDate } from "@/lib/checkins/schedule";
-import { getClientDetail, getSeasoningBlocks, listExerciseNames, listFoods, listSupplementNames } from "@/lib/dashboard/queries";
+import { getClientDetail, listExerciseNames, listSupplementNames } from "@/lib/dashboard/queries";
+import { getSeasoningBlocks, listFoods } from "@/lib/foodbank/store";
 import { getNow } from "@/lib/demo";
 import { intakeBirthDate } from "@/lib/intake/panel";
 import { firstPlan } from "@/lib/plan/first-plan";
@@ -46,7 +47,7 @@ async function Editor({ params }: { params: Promise<{ id: string }> }) {
             {detail.planVersion ? `Current plan is version ${detail.planVersion}.` : "No plan yet."}
           </p>
         </div>
-        <PlanForm clientId={detail.id} initial={plan} foods={foods} seasoning={seasoning} exerciseNames={exerciseNames} supplementNames={supplementNames} contact={{ name: detail.name, email: detail.email, phone: detail.phone }} standardTextDefaults={standardTextDefaults} today={today} intakeDob={intakeDob} action={savePlanAction} />
+        <PlanForm clientId={detail.id} initial={plan} stamp={detail.planStamp} foods={foods} seasoning={seasoning} exerciseNames={exerciseNames} supplementNames={supplementNames} contact={{ name: detail.name, email: detail.email, phone: detail.phone }} standardTextDefaults={standardTextDefaults} today={today} intakeDob={intakeDob} action={savePlanAction} />
       </section>
       <aside className="dash-side">
         <h2 className="dash-group">Plan history</h2>

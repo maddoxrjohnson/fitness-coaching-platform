@@ -1,13 +1,21 @@
+import type { Values } from "./form";
 import { type DietKey, DIETS, MAX_MEALS, SLOTS, type Slot } from "./types";
-
-/** The plan editor's working copy: the same shape as a Plan, with every leaf held as a string. */
-type Values = Record<string, unknown>;
 
 const obj = (v: unknown): Values => (v !== null && typeof v === "object" ? (v as Values) : {});
 /** The editor stringifies arrays into index-keyed objects, so accept either shape. */
 const list = (v: unknown): unknown[] => (v !== null && typeof v === "object" ? Object.values(v) : []);
 
-export type SwapResult = { values: Values; swapped: number; skipped: number };
+/** The meal slots in `scope` that hold a food, ignoring case and surrounding spaces. */
+function slotsWith(values: Values, food: string, scope: DietKey | "all"): { slot: Slot; item: Values }[] {
+  const key = food.trim().toLowerCase();
+  if (key === "") return [];
+  return (scope === "all" ? DIETS : [scope])
+    .flatMap((d) => list(obj(values.meals)[d]))
+    .flatMap((meal) => SLOTS.map((slot) => ({ slot, item: obj(obj(meal)[slot]) })))
+    .filter(({ item }) => typeof item.food === "string" && item.food.trim().toLowerCase() === key);
+}
+
+type SwapResult = { values: Values; swapped: number; skipped: number };
 
 /**
  * Replaces one food with another in every meal slot that uses it, keeping each amount.
@@ -22,40 +30,16 @@ export function swapFood(
   allowed: (slot: Slot, food: string) => boolean = () => true,
 ): SwapResult {
   const next = structuredClone(values);
-  const key = from.trim().toLowerCase();
-  let swapped = 0;
-  let skipped = 0;
-  if (key === "" || to === "" || key === to.trim().toLowerCase()) return { values: next, swapped, skipped };
-  for (const d of scope === "all" ? DIETS : [scope]) {
-    for (const meal of list(obj(next.meals)[d])) {
-      for (const slot of SLOTS) {
-        const item = obj(obj(meal)[slot]);
-        if (typeof item.food !== "string" || item.food.trim().toLowerCase() !== key) continue;
-        if (!allowed(slot, to)) {
-          skipped++;
-          continue;
-        }
-        item.food = to;
-        swapped++;
-      }
-    }
-  }
-  return { values: next, swapped, skipped };
+  if (to === "" || from.trim().toLowerCase() === to.trim().toLowerCase()) return { values: next, swapped: 0, skipped: 0 };
+  const using = slotsWith(next, from, scope);
+  const fitting = using.filter(({ slot }) => allowed(slot, to));
+  for (const { item } of fitting) item.food = to;
+  return { values: next, swapped: fitting.length, skipped: using.length - fitting.length };
 }
 
 /** How many slots currently use a food, for the swap preview. */
 export function countFood(values: Values, food: string, scope: DietKey | "all" = "all"): number {
-  const key = food.trim().toLowerCase();
-  if (key === "") return 0;
-  let n = 0;
-  for (const d of scope === "all" ? DIETS : [scope]) {
-    for (const meal of list(obj(values.meals)[d]))
-      for (const slot of SLOTS) {
-        const f = obj(obj(meal)[slot]).food;
-        if (typeof f === "string" && f.trim().toLowerCase() === key) n++;
-      }
-  }
-  return n;
+  return slotsWith(values, food, scope).length;
 }
 
 /**

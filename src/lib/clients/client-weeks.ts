@@ -1,8 +1,8 @@
 import { and, asc, desc, eq } from "drizzle-orm";
 import { auditLog, clientWeeks, clients, importedPlanLog } from "../../db/schema";
 import type { Db } from "../../db/types";
+import { isUuid } from "../../db/uuid";
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const MAX_PHASE = 60;
 export const MAX_WEEK_NOTES = 2000;
 
@@ -37,7 +37,7 @@ const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
  * never what they say.
  */
 export async function saveClientWeek(db: Db, clientId: string, raw: { week: unknown; phase: unknown; notes: unknown }): Promise<SaveResult> {
-  if (!UUID.test(clientId)) return { ok: false, message: "That client no longer exists." };
+  if (!isUuid(clientId)) return { ok: false, message: "That client no longer exists." };
   const week = Number(raw.week);
   // Any app week: they run on past the sheet's 52 blocks. The cap only keeps the number in a Postgres integer.
   if (!Number.isInteger(week) || week < 1 || week > 2_147_483_647) return { ok: false, message: "That week is not one of the client's weeks." };

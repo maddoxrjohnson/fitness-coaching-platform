@@ -1,7 +1,7 @@
 import { and, asc, desc, eq, inArray } from "drizzle-orm";
 import { auditLog, clients, planVersions } from "../../db/schema";
 import type { Db } from "../../db/types";
-import { isUuid } from "../checkins/checkin-view";
+import { isUuid } from "../../db/uuid";
 import { type Plan, withDefaults } from "../plan/types";
 
 /**

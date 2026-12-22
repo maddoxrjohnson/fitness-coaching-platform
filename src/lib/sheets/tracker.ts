@@ -3,7 +3,8 @@
  * check-in schedule, and the sheet's weekly maths over those weeks. Header row 5; 52 blocks of 8 rows, week n starting
  * at row 6 + 8(n - 1) with seven day rows and a "Weekly Average" row. The app stores and shows these numbers only.
  */
-import { addDays, type ClientSchedule, ruleOn, weekdayOf, weekStartWeekday } from "../checkins/schedule";
+import { addDays, type ClientSchedule, daysBetween, ruleOn, weekdayOf, weekStartWeekday } from "../checkins/schedule";
+import { LAST_SERIAL, serialDate } from "./setup-cells";
 
 /** The batch read's range; `parseTrackerRows` takes its rows, so row 5 of the sheet is `values[0]`. */
 export const TRACKER_RANGE = "'Daily Tracker'!A5:J421";
@@ -13,11 +14,6 @@ const DAYS_PER_WEEK = 7;
 const ROWS_PER_WEEK = 8;
 const COL = { week: 0, date: 1, weight: 2, steps: 3, cardio: 7 };
 const HEADERS: [number, string][] = [[COL.weight, "Bodyweight"], [COL.steps, "Steps"], [COL.cardio, "Cardio (min)"]];
-const DAY_MS = 86_400_000;
-/** Google's day 0 for date serials. */
-const SERIAL_EPOCH = Date.UTC(1899, 11, 30);
-/** 9999-12-31, the last date a sheet can show. */
-const LAST_SERIAL = 2_958_465;
 
 /** One dated day of the tracker; `week` is the sheet's block. */
 export type TrackerDay = { date: string; week: number; weightLb: number | null; steps: number | null; cardioMin: number | null };
@@ -49,7 +45,7 @@ export type WeekSummary = {
 };
 
 /** Null means not set: no goal, and so no comparison or Met word. */
-export type TrackerTargets = { cardioMinutes: number | null; stepGoal: number | null };
+type TrackerTargets = { cardioMinutes: number | null; stepGoal: number | null };
 
 const isBlank = (v: unknown) => v === undefined || v === null || (typeof v === "string" && v.trim() === "");
 
@@ -65,9 +61,9 @@ function layoutProblem(values: unknown[][]): string | null {
 }
 
 /** The ISO date of a sheet date serial; null unless it is a whole number a sheet could show. */
-function serialDate(v: unknown): string | null {
+function rowDate(v: unknown): string | null {
   if (typeof v !== "number" || !Number.isInteger(v) || v < 1 || v > LAST_SERIAL) return null;
-  return new Date(SERIAL_EPOCH + v * DAY_MS).toISOString().slice(0, 10);
+  return serialDate(v);
 }
 
 /**
@@ -91,7 +87,7 @@ export function parseTrackerRows(values: unknown[][]): { days: TrackerDay[]; ign
   for (let week = 1; week <= WEEKS; week++) {
     for (let offset = 0; offset < DAYS_PER_WEEK; offset++) {
       const row = values[1 + ROWS_PER_WEEK * (week - 1) + offset] ?? [];
-      const date = serialDate(row[COL.date]);
+      const date = rowDate(row[COL.date]);
       if (date === null || seen.has(date)) {
         ignored += [COL.weight, COL.steps, COL.cardio].filter((col) => !isBlank(row[col])).length;
         continue;
@@ -110,7 +106,7 @@ const entered = (xs: (number | null)[]) => xs.filter((x): x is number => x !== n
 const sum = (xs: number[]) => xs.reduce((a, b) => a + b, 0);
 const average = (xs: number[]) => (xs.length > 0 ? sum(xs) / xs.length : null);
 
-export type TrackerWeek = { week: number; firstDate: string; lastDate: string; days: TrackerDay[] };
+type TrackerWeek = { week: number; firstDate: string; lastDate: string; days: TrackerDay[] };
 
 /**
  * The stored days as the app's weeks, with their dates from the calendar. Walking the dates in order, a date opens a
@@ -152,8 +148,6 @@ export function buildWeeks(days: readonly TrackerDay[], schedule: ClientSchedule
   return weeks.map((w, i) => ({ week: i + 1, ...w, lastDate: addDays(weeks[i + 1]?.firstDate ?? next, -1) }));
 }
 
-const dayCount = (from: string, to: string) => (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / DAY_MS;
-
 /**
  * Each app week's numbers, by the sheet's own maths. A partly logged week still gets its averages. `targets` is either
  * one set for every week, or the targets in force for each app week (the plan that week, not the latest one).
@@ -178,7 +172,7 @@ export function weeklySummaries(
       week,
       firstDate,
       lastDate,
-      midDate: addDays(firstDate, Math.floor(dayCount(firstDate, lastDate) / 2)),
+      midDate: addDays(firstDate, Math.floor(daysBetween(firstDate, lastDate) / 2)),
       weighIns: entered(rows.map((d) => d.weightLb)).length,
       avgWeight,
       change,
@@ -208,7 +202,7 @@ const REVIEW_REACH_DAYS = 14;
  */
 export function reviewedWeek(summaries: readonly WeekSummary[], date: string, schedule: ClientSchedule): WeekSummary | null {
   const week = summaries.filter((s) => s.lastDate <= lastReviewableDate(date, schedule)).at(-1);
-  if (!week || dayCount(week.lastDate, date) > REVIEW_REACH_DAYS) return null;
+  if (!week || daysBetween(week.lastDate, date) > REVIEW_REACH_DAYS) return null;
   return week.weighIns > 0 || week.avgSteps !== null || week.cardioMin !== null ? week : null;
 }
 
@@ -228,7 +222,7 @@ export function planStartWeek(
   const last = weeks.at(-1);
   if (!last) return checkin.week + 1;
   const cutoff = lastReviewableDate(checkin.date, schedule);
-  if (cutoff > last.lastDate) return last.week + Math.floor(dayCount(last.lastDate, cutoff) / DAYS_PER_WEEK) + 1;
+  if (cutoff > last.lastDate) return last.week + Math.floor(daysBetween(last.lastDate, cutoff) / DAYS_PER_WEEK) + 1;
   const reviewed = weeks.filter((w) => w.lastDate <= cutoff).at(-1);
   return reviewed ? reviewed.week + 1 : 1;
 }

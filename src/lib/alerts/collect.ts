@@ -1,18 +1,23 @@
 /**
  * What the coach alerts could say this pass (run.ts sends them): check-ins missed, overdue or incomplete, payment
- * events, failures on the public site, new intakes, new questions from the site, new waitlist entries, inbox problems, sign-in events and clients due for deletion, each
+ * events, terms paid once that are about to end, failures on the public site, new intakes, new questions from the site, new waitlist entries, inbox problems, sign-in events and clients due for deletion, each
  * with a stable key so it is sent once. Items already in coach_alerts_sent are left out. Lines hold a client's (or an
  * asker's) name, fixed words and dates only: no health data, amounts, messages, question text, email addresses, file
  * names or reasons text.
  */
-import { and, asc, desc, eq, gt, inArray, isNotNull, isNull } from "drizzle-orm";
+import { and, asc, desc, eq, gt, inArray, isNotNull, isNull, sql } from "drizzle-orm";
 import { auditLog, checkouts, clients, coachAlertsSent, intakes, questions } from "../../db/schema";
 import type { Db } from "../../db/types";
+import { isUuid } from "../../db/uuid";
 import { type InboxStatus, getInboxStatus } from "../checkins/inbox-status";
 import { listClients } from "../dashboard/queries";
+import { CALL } from "../intake/questions";
 import type { ClientStatus } from "../dashboard/status";
 import { WRONG_CODE_ALERT_AT, getWrongCode } from "../auth/wrong-code";
+import { termsEnding } from "../billing/summary";
+import type { SiteFailure } from "../log/site-failure";
 import { type DueForDeletion, clientsDueForDeletion } from "../people/purge";
+import { plural } from "../plural";
 import type { AlertsState, InboxAlertKind, InboxEpisodes } from "./state";
 
 export type AlertItem = {
@@ -33,9 +38,9 @@ export type AlertItem = {
   time?: boolean;
 };
 
-export type Collected = {
+type Collected = {
   /**
-   * New items, not yet sent: check-ins, then payments and sign-ins, intakes, questions, waitlist entries, the inbox,
+   * New items, not yet sent: check-ins, then payments and sign-ins, terms about to end, intakes, questions, waitlist entries, the inbox,
    * wrong codes and deletions due.
    */
   items: AlertItem[];
@@ -46,14 +51,14 @@ export type Collected = {
 };
 
 /** Payment and sign-in audit rows are looked at from this long before the cursor, for rows whose transaction committed late. */
-export const AUDIT_OVERLAP_MS = 3_600_000;
+const AUDIT_OVERLAP_MS = 3_600_000;
 /**
  * Never further back than this, well inside the 180 days sent keys are kept (run.ts), so a row whose key was pruned is
  * never looked at again.
  */
-export const AUDIT_LOOKBACK_MS = 170 * 86_400_000;
+const AUDIT_LOOKBACK_MS = 170 * 86_400_000;
 
-export const REMOVED_CLIENT = "A client (since removed)";
+const REMOVED_CLIENT = "A client (since removed)";
 
 /**
  * The most unanswered questions one pass looks at, the newest first. Anyone can post to /ask, so a flood (from many
@@ -61,10 +66,10 @@ export const REMOVED_CLIENT = "A client (since removed)";
  * bound; older ones past the cap are alerted only once newer ones are answered and they come back into the newest 50,
  * and all of them are on the Questions page and in the nav count.
  */
-export const QUESTION_ALERT_CAP = 50;
+const QUESTION_ALERT_CAP = 50;
 
 /** The most waitlist entries one pass looks at, the newest first, for the same reason as QUESTION_ALERT_CAP. */
-export const WAITLIST_ALERT_CAP = 50;
+const WAITLIST_ALERT_CAP = 50;
 
 const CHECKIN_WHAT: Record<ClientStatus["openDays"][number]["state"], string> = {
   missed: "missed their check-in",
@@ -78,19 +83,24 @@ const LOST_CHECKOUT_WHAT = (session: unknown) =>
   `A sign-up's checkout was already deleted when Stripe reported it paid: look up ${
     typeof session === "string" && /^cs_[A-Za-z0-9_]{1,255}$/.test(session) ? `session ${session}` : "the session"
   } in Stripe`;
-/** Paid a checkout while an earlier monthly plan still renews (sessionPaid, src/lib/billing/events.ts). */
+/** Paid a checkout while an earlier plan still renews (sessionPaid, src/lib/billing/session-events.ts). */
 const ALSO_RENEWING_WHAT = new Map<unknown, string>([
-  [true, "paid again while another monthly plan is still renewing. Billing on their page lists the plans: cancel or refund one in Stripe"],
-  ["archived", "new paid client, but an archived client with the same email has a monthly plan still renewing. Search their email in Stripe and cancel it if they don't want both"],
+  [true, "paid again while another plan is still renewing. Billing on their page lists the plans: cancel or refund one in Stripe"],
+  ["archived", "new paid client, but an archived client with the same email has a plan still renewing. Search their email in Stripe and cancel it if they don't want both"],
 ]);
 /** Something failed on the public site, at most one row per kind in six hours (src/lib/log/site-failure.ts). */
 const SITE_FAILED_ACTION = "site.failed";
-const SITE_FAILED: Record<string, { what: string; link: string }> = {
+const PURGE_FAILED = (what: string) => `Website: the daily clean-up could not delete ${what}. It tries again the next day`;
+const SITE_FAILED: Record<SiteFailure, { what: string; link: string }> = {
   checkout: { what: "Website: a visitor could not start paying. Try the checkout yourself", link: "/app/pipeline" },
   offer: { what: "Website: someone offered a spot could not open their payment page", link: "/app/questions#waitlist" },
   question: { what: "Website: a question could not be sent", link: "/app/questions" },
   intake: { what: "Website: an intake form could not be saved", link: "/app/pipeline" },
   webhook: { what: "Website: a payment update from Stripe could not be saved. Stripe keeps trying for about 3 days", link: "/app/pipeline" },
+  purge_checkouts: { what: PURGE_FAILED("unpaid checkouts"), link: "/app/pipeline" },
+  purge_applications: { what: PURGE_FAILED("applications over 12 months old"), link: "/app/pipeline" },
+  purge_questions: { what: PURGE_FAILED("questions over 12 months old"), link: "/app/questions" },
+  purge_waitlist: { what: PURGE_FAILED("old or unfinished waitlist entries"), link: "/app/questions#waitlist" },
 };
 const SHORT_CODE = /^[A-Za-z0-9_]{1,60}$/;
 /** The error's name and code, in brackets, for finding it in the logs; only in their own short shape. */
@@ -117,7 +127,7 @@ const INBOX_WHAT = (kind: InboxAlertKind, waiting: number): string =>
     ? "Check-in inbox: Google needs reconnecting, so exports are not being imported"
     : kind === "error"
       ? "Check-in inbox: a problem stopped the check (Settings says what)"
-      : `Check-in inbox: ${waiting} export${waiting === 1 ? "" : "s"} did not import yet`;
+      : `Check-in inbox: ${plural(waiting, "export")} did not import yet`;
 
 const fmtDate = (day: string) =>
   new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }).format(new Date(`${day}T12:00:00Z`));
@@ -129,7 +139,6 @@ const RETENTION_WHAT: Record<DueForDeletion["kind"], (date: string) => string> =
 };
 
 const metaOf = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {});
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export async function collectAlerts(db: Db, now: Date, state: AlertsState): Promise<Collected> {
   const items: AlertItem[] = [];
@@ -155,7 +164,7 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
   const clientOf = (r: (typeof rows)[number]): string | null => {
     if (r.action === "checkout.payment_failed" || r.action === "checkout.lost" || r.action === SITE_FAILED_ACTION) return null; // never a client's id
     const id = r.action === "checkout.paid" ? metaOf(r.meta).clientId : r.entityId;
-    return typeof id === "string" && UUID.test(id) ? id : null;
+    return typeof id === "string" && isUuid(id) ? id : null;
   };
   const ids = [...new Set(rows.map(clientOf).filter((id): id is string => id !== null))];
   const names = new Map(
@@ -169,7 +178,7 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
     }
     if (r.action === SITE_FAILED_ACTION) {
       const meta = metaOf(r.meta);
-      const failed = typeof meta.what === "string" && Object.hasOwn(SITE_FAILED, meta.what) ? SITE_FAILED[meta.what] : null;
+      const failed = typeof meta.what === "string" && Object.hasOwn(SITE_FAILED, meta.what) ? SITE_FAILED[meta.what as SiteFailure] : null;
       if (!failed) continue;
       items.push({ key, kind: "site", clientId: null, name: null, what: `${failed.what}${errorText(meta)}`, link: failed.link, day: null, at: r.at, time: true });
       continue;
@@ -205,27 +214,47 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
     });
   }
 
-  // Intakes: linked to a client and not marked read, as the dashboard's notice counts them.
+  // Paid time that ends within a week and does not renew. The date is in the key, so each term alerts once, and the next
+  // one again. The coach writes to the client himself, so it says when to pay: a plan that renews starts the day it is
+  // paid, and paid before the last day it would cover days already paid for (sessionPaid, ../billing/session-events).
+  for (const c of await termsEnding(db, now)) {
+    items.push({
+      key: `ending:${c.id}:${c.paidThrough}`,
+      kind: "payment",
+      clientId: c.id,
+      name: c.name,
+      what:
+        `coaching is paid through ${fmtDate(c.paidThrough)} and does not renew. Message them about what's next. ` +
+        `A term paid once is added to the time left; a plan that renews starts the day they pay, so they should start one on ${fmtDate(c.paidThrough)}, not before`,
+      link: `/app?client=${c.id}#billing`,
+      day: null,
+      at: now,
+    });
+  }
+
+  // Intakes: linked to a client and not marked read, as the dashboard's notice counts them. Of the answers only the
+  // video call one is read, to say a call was asked for; the times and the rest stay in the app.
   const fresh = await db
-    .select({ id: intakes.id, clientId: clients.id, name: clients.displayName, at: intakes.submittedAt })
+    .select({ id: intakes.id, clientId: clients.id, name: clients.displayName, at: intakes.submittedAt, call: sql<string | null>`${intakes.answers}->>${CALL}` })
     .from(intakes)
     .innerJoin(clients, eq(clients.id, intakes.clientId))
     .where(and(isNotNull(intakes.clientId), isNull(intakes.seenAt)))
     .orderBy(asc(intakes.submittedAt), asc(intakes.id));
   for (const i of fresh) {
-    items.push({ key: `intake:${i.id}`, kind: "intake", clientId: i.clientId, name: i.name, what: "new intake", link: `/app?client=${i.clientId}#intake`, day: null, at: i.at });
+    items.push({ key: `intake:${i.id}`, kind: "intake", clientId: i.clientId, name: i.name, what: i.call === "yes" ? "new intake, asks for a video call" : "new intake", link: `/app?client=${i.clientId}#intake`, day: null, at: i.at });
   }
 
   // Questions from the site's /ask page not yet marked answered, at most QUESTION_ALERT_CAP (the newest), listed oldest
-  // first. The line names the asker only: the question and the email address stay on the Questions page.
+  // first. The line names the asker only, and whether they asked for a free call: the question, the call times and the
+  // email address stay on the Questions page.
   const asked = await db
-    .select({ id: questions.id, name: questions.name, at: questions.createdAt })
+    .select({ id: questions.id, name: questions.name, at: questions.createdAt, call: sql<boolean>`${questions.callTimes} is not null` })
     .from(questions)
     .where(isNull(questions.answeredAt))
     .orderBy(desc(questions.createdAt), desc(questions.id))
     .limit(QUESTION_ALERT_CAP);
   for (const q of asked.reverse()) {
-    items.push({ key: `question:${q.id}`, kind: "question", clientId: null, name: q.name, what: "asked a question", link: "/app/questions", day: null, at: q.at });
+    items.push({ key: `question:${q.id}`, kind: "question", clientId: null, name: q.name, what: q.call ? "asked for a free call" : "asked a question", link: "/app/questions", day: null, at: q.at });
   }
 
   // Waitlist entries whose intake is in (the form joined them to the queue), at most WAITLIST_ALERT_CAP (the newest),
@@ -306,7 +335,7 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
  * make the same waiting export alert again. A pass that stopped early (out of time) starts no waiting problem, since
  * the exports it left were not tried, but keeps one already going. No status, or folders not set up, clears them all.
  */
-export function nextInboxEpisodes(prev: InboxEpisodes, status: InboxStatus | null): InboxEpisodes {
+function nextInboxEpisodes(prev: InboxEpisodes, status: InboxStatus | null): InboxEpisodes {
   if (!status || status.state === "not_set_up") return {};
   const next: InboxEpisodes = { ...prev };
   if (status.state === "signin_expired" || status.state === "error") {

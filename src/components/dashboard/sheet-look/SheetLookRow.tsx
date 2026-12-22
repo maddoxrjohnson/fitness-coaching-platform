@@ -1,18 +1,19 @@
 "use client";
 
-import { type RefObject, startTransition, useActionState, useEffect, useId, useRef, useState } from "react";
+import { type RefObject, startTransition, useActionState, useId, useRef, useState } from "react";
 import { type SheetLookFormState, type SheetLookMode, sheetLookAction } from "@/app/app/sheet-look-actions";
 import type { SheetLookRow as Row } from "@/lib/sheet-look/steps";
+import { useOnChange } from "../use-on-change";
 import LookResultView from "./LookResultView";
 
-export const IDLE: SheetLookFormState = { status: "idle" };
+const IDLE: SheetLookFormState = { status: "idle" };
 
 /** A Check that found nothing outside the mapping and something to restyle. */
-export const checkedClean = (state: SheetLookFormState) =>
+const checkedClean = (state: SheetLookFormState) =>
   state.status === "done" && state.mode === "check" && state.outcome?.ok === true && state.outcome.plan?.unmapped.length === 0 && state.outcome.plan.requests > 0;
 
 /** A trial copy made after this Check (`trialOf` is the Check the latest copy came after) that did not pass. */
-export const copyFailedSince = (check: SheetLookFormState, trial: SheetLookFormState, trialOf: SheetLookFormState | null) =>
+const copyFailedSince = (check: SheetLookFormState, trial: SheetLookFormState, trialOf: SheetLookFormState | null) =>
   trialOf === check && (trial.status === "error" || (trial.status === "done" && trial.outcome?.ok === false));
 
 /**
@@ -20,7 +21,7 @@ export const copyFailedSince = (check: SheetLookFormState, trial: SheetLookFormS
  * the Check the latest Restyle came after; a new Check is a new answer, so it no longer matches), and no trial copy made
  * since it failed. A passing copy is not required.
  */
-export const restyleOpen = (check: SheetLookFormState, restyleOf: SheetLookFormState | null, trial: SheetLookFormState = { status: "idle" }, trialOf: SheetLookFormState | null = null) =>
+export const restyleOpen = (check: SheetLookFormState, restyleOf: SheetLookFormState | null, trial: SheetLookFormState = IDLE, trialOf: SheetLookFormState | null = null) =>
   checkedClean(check) && restyleOf !== check && !copyFailedSince(check, trial, trialOf);
 
 function lookForm(row: string, mode: SheetLookMode): FormData {
@@ -103,9 +104,9 @@ export default function SheetLookRow({ row }: { row: Row }) {
     setConfirming(false);
     restyleRef.current?.focus();
   };
-  useEffect(() => {
+  useOnChange(confirming, () => {
     if (confirming) confirmRef.current?.focus();
-  }, [confirming]);
+  });
 
   const nothingToDo = check.status === "done" && check.mode === "check" && check.outcome?.ok === true && check.outcome.plan?.requests === 0;
   const hint = busy

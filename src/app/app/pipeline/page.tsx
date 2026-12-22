@@ -1,6 +1,8 @@
 import Link from "next/link";
 import { Suspense } from "react";
 import { connection } from "next/server";
+import { coachTime } from "@/components/dashboard/coach-time";
+import ApplicationAnswers from "@/components/dashboard/pipeline/ApplicationAnswers";
 import ConvertForm from "@/components/dashboard/pipeline/ConvertForm";
 import DeleteApplicationForm from "@/components/dashboard/pipeline/DeleteApplicationForm";
 import MarkPaymentsSeen from "@/components/dashboard/pipeline/MarkPaymentsSeen";
@@ -8,26 +10,16 @@ import NoteForm from "@/components/dashboard/pipeline/NoteForm";
 import { getDb } from "@/db/client";
 import { type ApplicationRow, listPipeline, type PipelineClient } from "@/lib/applications/store";
 import { requireCoach } from "@/lib/auth";
+import { fmtDate } from "@/lib/billing/format";
 import { STAGE_LABELS, type Stage } from "@/lib/clients/stage-labels";
-import { COACH_TIMEZONE, getNow } from "@/lib/demo";
+import { getNow } from "@/lib/demo";
 import { clientsDueForDeletion, type DueForDeletion, purgeOnPipelineLoad } from "@/lib/people/purge";
-import { reopenClientAction, setApplicationStatusAction } from "../actions";
+import { reopenClientAction, setApplicationStatusAction } from "../pipeline-actions";
 
 const SECTIONS: Stage[] = ["approved", "paid", "plan_in_progress", "active", "lapsed"];
 
-const when = new Intl.DateTimeFormat("en-US", {
-  timeZone: COACH_TIMEZONE,
-  weekday: "short",
-  day: "numeric",
-  month: "short",
-  hour: "numeric",
-  minute: "2-digit",
-});
-
-const fmtDate = (d: string) =>
-  new Intl.DateTimeFormat("en-US", { timeZone: "UTC", month: "short", day: "numeric", year: "numeric" }).format(new Date(`${d}T00:00:00Z`));
-
-const PLAN_LABELS = { monthly: "Monthly", upfront: "Paid upfront" } as const;
+// Whether the plan renews; the Billing panel says how often.
+const PLAN_LABELS = { monthly: "Renews", upfront: "Paid once" } as const;
 
 function StatusButton({ id, status, label }: { id: string; status: string; label: string }) {
   return (
@@ -46,27 +38,14 @@ function ApplicationCard({ a }: { a: ApplicationRow }) {
     <article className="dash-panel flex flex-col gap-3 p-5">
       <div className="flex flex-wrap items-baseline gap-x-4 gap-y-1">
         <h3 className="dash-display m-0 text-[22px]">{a.name}</h3>
-        <span className="dash-muted">{when.format(a.createdAt)}</span>
+        <span className="dash-muted">{coachTime(a.createdAt)}</span>
         {a.status === "new" ? <span className="dash-badge">New</span> : null}
       </div>
       <p className="dash-muted m-0 break-words">
         {a.email}
         {a.phone ? ` · ${a.phone}` : ""} · {a.timezone} · trains {a.trainingDays} {a.trainingDays === 1 ? "day" : "days"} a week
       </p>
-      <div>
-        <div className="dash-muted text-[13px]">Working toward</div>
-        <p className="m-0 whitespace-pre-wrap">{a.goal}</p>
-      </div>
-      <div>
-        <div className="dash-muted text-[13px]">Training so far</div>
-        <p className="m-0 whitespace-pre-wrap">{a.experience}</p>
-      </div>
-      {a.notes ? (
-        <div>
-          <div className="dash-muted text-[13px]">Anything else</div>
-          <p className="m-0 whitespace-pre-wrap">{a.notes}</p>
-        </div>
-      ) : null}
+      <ApplicationAnswers goal={a.goal} experience={a.experience} notes={a.notes} />
       <NoteForm id={a.id} current={a.coachNote} />
       <ConvertForm id={a.id} />
       <div className="flex flex-wrap gap-3">
@@ -182,7 +161,7 @@ async function Pipeline() {
               <li key={a.id} className="flex flex-wrap items-center gap-x-4 gap-y-2">
                 <span>{a.name}</span>
                 <span className="dash-muted text-[13px]">
-                  Application {a.status === "declined" ? "declined" : "archived"} · {when.format(a.createdAt)}
+                  Application {a.status === "declined" ? "declined" : "archived"} · {coachTime(a.createdAt)}
                 </span>
                 <StatusButton id={a.id} status="reviewed" label="Reopen" />
                 {a.clientId ? null : (

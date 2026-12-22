@@ -1,4 +1,4 @@
-import { DIETS, type DietKey, type Plan, WEEKDAYS, emptyPlan, targetCalories } from "../plan/types";
+import { DIETS, type DietKey, type Plan, WEEKDAYS, targetCalories } from "../plan/types";
 
 /** A1 address on the template's Coaching tab, for example "C5". */
 export type CellValues = Record<string, string | number>;
@@ -61,6 +61,3 @@ export function planToCoachingCells(plan: Plan): CellValues {
 
   return cells;
 }
-
-/** The cell addresses `planToCoachingCells` returns (they do not depend on the plan's values). */
-export const COACHING_CELL_ADDRESSES: readonly string[] = Object.keys(planToCoachingCells(emptyPlan()));

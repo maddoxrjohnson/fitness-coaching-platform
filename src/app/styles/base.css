@@ -1,0 +1,89 @@
+/* Every page: the fonts, the page and text defaults, the focus ring, and the error mark the forms share. */
+
+/* Colours, type, space and motion come from brand/tokens.css. See brand/brand-guide.md. */
+:root {
+  --font-display: var(--font-exo2), "Arial Black", system-ui, sans-serif;
+  --font-text: var(--font-rubik), system-ui, -apple-system, "Segoe UI", sans-serif;
+  /* The public site's one content width and side gutter: every section and the footer line up on it. */
+  --site-max: 1152px;
+  --site-gutter: clamp(16px, 5vw, 72px);
+}
+
+@theme inline {
+  --font-sans: var(--font-text);
+}
+
+html {
+  background: var(--color-bg);
+  scrollbar-color: var(--color-border-control) var(--color-bg);
+  scroll-behavior: smooth;
+}
+/* Until the page has loaded, a link's target is jumped to, not scrolled to (MOTION_GATE in motion.ts says why). */
+html.ld {
+  scroll-behavior: auto;
+}
+
+body {
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-text);
+  line-height: var(--leading-body);
+}
+
+::selection {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+input,
+textarea {
+  caret-color: var(--color-text);
+}
+
+:focus-visible {
+  outline: 3px solid var(--color-focus);
+  outline-offset: 3px;
+  border-radius: 4px;
+}
+
+/* ---------- form marks (brand guide, "Plan editor marks") ---------- */
+
+/* The ! shape, cut out of the disc so it reads on every surface. */
+:root {
+  --mark-error-shape: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cmask id='m'%3E%3Ccircle cx='8' cy='8' r='6.2' fill='white'/%3E%3Cpath d='M8 4.6v4.2' stroke='black' stroke-width='1.9' stroke-linecap='round'/%3E%3Ccircle cx='8' cy='11.3' r='1.1' fill='black'/%3E%3C/mask%3E%3Ccircle cx='8' cy='8' r='6.2' mask='url(%23m)'/%3E%3C/svg%3E");
+}
+
+/* Error text: the ! beside it, level with the first line when the message wraps. The dashboard's lists (the plan
+   editor's save-time warnings, a sheet step's problems) are red without it. */
+.dash-err,
+.apply-err {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  font-weight: var(--font-weight-medium);
+}
+.dash-err::before,
+.apply-err::before {
+  content: "";
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: max(0px, calc((1lh - 16px) / 2));
+  background-color: currentColor;
+  -webkit-mask: var(--mark-error-shape) center / contain no-repeat;
+  mask: var(--mark-error-shape) center / contain no-repeat;
+}
+ul.dash-err {
+  display: block;
+  font-weight: inherit;
+}
+ul.dash-err::before {
+  content: none;
+}
+@media (forced-colors: active) {
+  .dash-err::before,
+  .apply-err::before {
+    forced-color-adjust: none;
+    background-color: CanvasText;
+  }
+}

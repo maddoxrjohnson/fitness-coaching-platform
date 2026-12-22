@@ -1,12 +1,13 @@
 "use client";
 
-import { type FormEvent, startTransition, useActionState, useEffect, useRef, useState } from "react";
+import { type FormEvent, startTransition, useActionState, useRef, useState } from "react";
 import { saveStandardTextDefaultsAction } from "@/app/app/actions";
-import type { SettingsFormState } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import { fieldLabel } from "@/lib/plan/labels";
 import { MASTER_STANDARD_TEXTS } from "@/lib/plan/standard-texts-master";
 import type { StandardTextsContent } from "@/lib/plan/types";
 import { FieldError, FormMessage, fieldProps } from "./checkins/form-bits";
+import { useOnChange } from "./use-on-change";
 
 const FORM = "std";
 type TrackerKey = keyof StandardTextsContent["trackerNotes"];
@@ -19,9 +20,9 @@ export default function StandardTextsDefaultsForm({ current }: { current: Standa
   // The Save button is disabled while it saves, which drops focus; the outcome takes it, and is scrolled into view
   // below this long form.
   const result = useRef<HTMLDivElement>(null);
-  useEffect(() => {
+  useOnChange(state, () => {
     if (state.status !== "idle") result.current?.focus();
-  }, [state]);
+  });
 
   const submit = (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();

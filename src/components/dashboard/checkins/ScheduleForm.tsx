@@ -1,7 +1,8 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { type SettingsFormState, saveScheduleAction } from "@/app/app/checkin-actions";
+import { saveScheduleAction } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import type { ScheduleRule, WeekBoundary } from "@/lib/checkins/schedule";
 import { WEEKDAY_NAMES, WEEK_ORDER, formatPhotoGap, hourLabel } from "@/lib/checkins/schedule-labels";
 import { FieldError, FormMessage, fieldProps, submitWithoutReset } from "./form-bits";

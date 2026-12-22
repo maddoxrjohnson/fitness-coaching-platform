@@ -1,10 +1,8 @@
-import type { BillingPanel as Panel } from "@/lib/billing/summary";
+import { fmtDate, money, planLabel, priceLabel } from "@/lib/billing/format";
 import { billingStateLabel } from "@/lib/billing/state";
+import type { BillingPanel as Panel } from "@/lib/billing/summary";
 import { isDemo } from "@/lib/demo";
-import { fmtDate, money, priceLabel } from "./billing/format";
 import StripeLinkFlow from "./billing/StripeLinkFlow";
-
-const PLAN_LABELS = { monthly: "Monthly", upfront: "Paid upfront" } as const;
 
 /**
  * The client's plan, price, paid-through date, billing state, latest payments, a link to the customer in Stripe, and
@@ -20,7 +18,7 @@ export default function BillingPanel({ clientId, billing }: { clientId: string; 
       <h2 className="m-0 text-[14px] font-semibold">Billing</h2>
       <dl className="m-0 grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 text-[14px]">
         <dt className="dash-muted">Plan</dt>
-        <dd className="m-0">{billing.plan ? PLAN_LABELS[billing.plan] : "None recorded"}</dd>
+        <dd className="m-0">{billing.plan ? planLabel(billing.plan, billing.price && "everyMonths" in billing.price ? billing.price.everyMonths : null) : "None recorded"}</dd>
         {billing.price ? (
           <>
             <dt className="dash-muted">Price</dt>
@@ -36,22 +34,22 @@ export default function BillingPanel({ clientId, billing }: { clientId: string; 
         <div className="text-[14px]">
           {onlyPlanLeft ? (
             <p className="m-0 mb-1">
-              The plan above has ended or is set to cancel. They still have this monthly plan
+              The plan above has ended or is set to cancel. They still have this plan
               {billing.renewing[0].failing ? ", but its last renewal payment failed. Check it in Stripe." : ", which Stripe keeps renewing. Nothing to do if they are keeping it."}
             </p>
           ) : (
             <>
               <p className="m-0 mb-1 font-medium text-[var(--color-error)]">
                 {billing.renewing.length === 1
-                  ? "Stripe still renews a monthly plan besides the upfront one."
-                  : `Stripe renews ${billing.renewing.length} monthly plans for this client.`}
+                  ? "Stripe still renews a plan besides the one paid once."
+                  : `Stripe renews ${billing.renewing.length} plans for this client.`}
               </p>
               <p className="dash-muted m-0 mb-1 text-[13px]">Cancel what they don&apos;t want in Stripe, and refund it there if you need to.</p>
             </>
           )}
           <ul className="m-0 flex list-none flex-col gap-1 p-0">
             {billing.renewing.map((p) => {
-              const text = `Monthly plan last paid ${fmtDate(p.paidOn)}${p.shown ? " (shown above)" : ""}${p.failing ? ", last renewal failed" : ""}`;
+              const text = `Plan last paid ${fmtDate(p.paidOn)}${p.shown ? " (shown above)" : ""}${p.failing ? ", last renewal failed" : ""}`;
               return (
                 <li key={p.id}>
                   {p.url ? (
@@ -75,7 +73,7 @@ export default function BillingPanel({ clientId, billing }: { clientId: string; 
             {billing.payments.map((p) => (
               <li key={p.id} className="flex flex-wrap gap-x-4">
                 <span>{fmtDate(p.paidOn)}</span>
-                <span className="dash-muted">{PLAN_LABELS[p.kind]}</span>
+                <span className="dash-muted">{planLabel(p.kind, p.months)}</span>
                 <span>{money(p.amountCents, p.currency)}</span>
               </li>
             ))}

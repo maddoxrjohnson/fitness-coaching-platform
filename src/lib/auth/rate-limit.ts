@@ -15,9 +15,9 @@ import type { Db } from "../../db/types";
  *
  * Keys are stored as an HMAC of the client key (keyed with AUTH_SECRET), so the table holds no IP addresses.
  */
-export type Attempt = "ok" | "pressure" | "locked";
+type Attempt = "ok" | "pressure" | "locked";
 
-export type RateLimiter = {
+type RateLimiter = {
   /** Counts an attempt for this key, unless the key is locked. "pressure" means it counted and the global cap is reached. */
   attempt(key: string): Promise<Attempt>;
   /** Forgets a key's attempts, and their share of the global count when they fall in its current window. */
@@ -144,11 +144,9 @@ export function createRateLimiter(
  * State lives in this server instance's memory only: it resets on restart and is not shared between
  * instances or serverless invocations. It slows one address down; it is not a durable lockout.
  */
-export type MemoryRateLimiter = {
+type MemoryRateLimiter = {
   isLocked(key: string): boolean;
   recordFailure(key: string): void;
-  /** Forgets a key's attempts. */
-  reset(key: string): void;
 };
 
 export function createMemoryRateLimiter({
@@ -185,9 +183,6 @@ export function createMemoryRateLimiter({
       byKey.delete(key);
       byKey.set(key, times);
       if (byKey.size > maxKeys) byKey.delete(byKey.keys().next().value!);
-    },
-    reset(key) {
-      byKey.delete(key);
     },
   };
 }

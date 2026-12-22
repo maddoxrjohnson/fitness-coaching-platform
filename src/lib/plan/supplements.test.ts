@@ -3,7 +3,8 @@ import { diffPlans } from "./diff";
 import { firstPlan } from "./first-plan";
 import { fieldLabel, valueLabel } from "./labels";
 import { MASTER_STANDARD_TEXTS } from "./standard-texts-master";
-import { supplementClearPairs, supplementSwapPairs, supplementsWarnings } from "./supplements";
+import { rowClearPairs, rowSwapPairs } from "./rows";
+import { supplementsWarnings } from "./supplements";
 import { emptyPlan, MAX_SUPPLEMENTS, SUPPLEMENT_FIELDS, withDefaults, type Plan, type Supplement } from "./types";
 import { SUPPLEMENT_MAX, validatePlan } from "./validate";
 
@@ -172,7 +173,7 @@ describe("moving and clearing supplement rows", () => {
     [5, 4],
   ])("swaps all six fields of rows %i and %i and touches nothing else", (i, j) => {
     const before = values();
-    const pairs = supplementSwapPairs((p) => before[p], i, j);
+    const pairs = rowSwapPairs((p) => before[p], "supplements.rows", SUPPLEMENT_FIELDS, i, j);
     expect(pairs).toHaveLength(12);
     const after = apply(before, pairs);
     for (const f of SUPPLEMENT_FIELDS) {
@@ -185,7 +186,7 @@ describe("moving and clearing supplement rows", () => {
 
   it("clears all six fields of one row only", () => {
     const before = values();
-    const after = apply(before, supplementClearPairs(7));
+    const after = apply(before, rowClearPairs("supplements.rows", SUPPLEMENT_FIELDS, 7));
     for (const f of SUPPLEMENT_FIELDS) expect(after[`supplements.rows.7.${f}`]).toBe("");
     expect(Object.keys(after).filter((k) => after[k] !== before[k])).toHaveLength(SUPPLEMENT_FIELDS.length);
   });

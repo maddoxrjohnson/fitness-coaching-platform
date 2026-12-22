@@ -1,7 +1,8 @@
 "use client";
 
 import { useActionState, useState } from "react";
-import { type SettingsFormState, addClientAction } from "@/app/app/checkin-actions";
+import { addClientAction } from "@/app/app/checkin-actions";
+import type { SettingsFormState } from "@/app/app/form-state";
 import { FieldError, FormMessage, fieldProps, submitWithoutReset } from "./checkins/form-bits";
 
 export default function AddClientForm({ zones, defaultZone, demo }: { zones: string[]; defaultZone: string; demo: boolean }) {

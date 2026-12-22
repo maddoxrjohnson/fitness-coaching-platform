@@ -2,20 +2,20 @@ import { and, asc, count, desc, eq, inArray, isNotNull, isNull, lt, or, sql } fr
 import { auditLog, checkouts, intakes } from "../../db/schema";
 import { type Db, rowsOf } from "../../db/types";
 import { lockEmail } from "../applications/convert";
-import { isDemo } from "../demo";
 import { type CheckoutIntake, getIntakesByCheckouts } from "../intake/panel";
 import { newIntakeToken } from "../intake/token";
+import { isIsoInstant } from "../iso-instant";
 import { confirmsDelete, isDeleteWord } from "../people/confirm-name";
-import { RETENTION_MONTHS, monthsBefore } from "../people/purge";
+import { RETENTION_MONTHS, monthsBefore, purgeOnLoad } from "../people/purge";
 import { OFFER_TTL_MS } from "../site/capacity";
-import type { CheckoutInput } from "./checkout";
+import { type CheckoutInput, storedPlan } from "./checkout";
 import { PAYING } from "./offer";
 
 /**
  * A waitlist entry whose intake has not come this long after it joined is deleted. 24 hours, so with the purge running
  * once a day an unfinished entry is gone within the 2 days the privacy policy says.
  */
-export const WAITLIST_UNSTARTED_TTL_MS = 24 * 60 * 60 * 1000;
+const WAITLIST_UNSTARTED_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Whether this email belongs to a client already counted as taking a spot (paid, plan in progress or active), compared
@@ -44,10 +44,10 @@ export const WAITLIST_MAX = 50;
  */
 const JOIN_LOCK = sql`select pg_advisory_xact_lock(777, 1)`;
 
-export type JoinResult = { ok: true; token: string } | { ok: false; already: true } | { ok: false; full: true };
+type JoinResult = { ok: true; token: string } | { ok: false; already: true } | { ok: false; full: true };
 
 /**
- * Saves a waitlist entry while the spots are full: the checkout form's details, the plan and today's price, and its
+ * Saves a waitlist entry while the spots are full: the checkout form's details, the term and today's price, and its
  * intake link's token hash, with no Stripe session; the payer is asked for the intake. Returns the link's token. Plain
  * SQL naming only these columns, as startCheckout does (scripts/site-role.sql); the waitlist time is the database's
  * (its trigger sets it for the hosted site's role whatever is passed).
@@ -57,7 +57,7 @@ export type JoinResult = { ok: true; token: string } | { ok: false; already: tru
  * is returned (the form then says they are on the waitlist; someone trying
  * emails could learn that one is queued, which tells them less than the current-client check already does). An earlier
  * entry with no intake and no offer (someone who went back and sent the form again) is deleted first, through
- * site_drop_unstarted_waitlist (drizzle/0032_waitlist.sql), as the hosted site's role holds no DELETE on checkouts.
+ * site_drop_unstarted_waitlist (drizzle/0033_offer_spot.sql), as the hosted site's role holds no DELETE on checkouts.
  *
  * With WAITLIST_MAX entries already queued, nothing is saved and `full` is returned. Joins take one shared lock
  * (JOIN_LOCK) so that a burst of them cannot pass the cap together.
@@ -88,7 +88,7 @@ export async function joinWaitlist(db: Db, input: CheckoutInput): Promise<JoinRe
     const intake = newIntakeToken();
     await tx.execute(sql`
       insert into checkouts (name, email, phone, timezone, plan, months, amount_cents, currency, intake_token_hash, status, waitlisted_at, intake_needed)
-      values (${input.name}, ${input.email}, ${input.phone}, ${input.timezone}, ${input.plan}, ${input.months}, ${input.amountCents}, ${input.currency}, ${intake.hash}, 'waitlist', now(), true)`);
+      values (${input.name}, ${input.email}, ${input.phone}, ${input.timezone}, ${storedPlan({ months: input.months, billing: null })}, ${input.months}, ${input.amountCents}, ${input.currency}, ${intake.hash}, 'waitlist', now(), true)`);
     return { ok: true, token: intake.token };
   });
 }
@@ -118,9 +118,8 @@ export async function countWaitlistPurge(db: Db, now: Date): Promise<number> {
 /**
  * Deletes waitlist entries whose intake never came within 24 hours, and any still on the waitlist 12 calendar months
  * after joining, with their intakes, as the privacy policy promises, but never one with a live offer or paying through
- * one (drizzle/0033_offer_spot.sql); with one `waitlist.purge` audit row holding the
- * count only (none when nothing was deleted). Returns the count. Through site_purge_waitlist
- * (drizzle/0032_waitlist.sql): the hosted site's role holds no DELETE on checkouts.
+ * one; with one `waitlist.purge` audit row holding the count only (none when nothing was deleted). Returns the count.
+ * Through site_purge_waitlist (drizzle/0033_offer_spot.sql): the hosted site's role holds no DELETE on checkouts.
  *
  * Runs when the Questions page loads (`purgeWaitlistOnLoad`), from the daily cron (`/api/cron/purge`) and from
  * `scripts/purge.ts`.
@@ -135,16 +134,8 @@ export async function purgeWaitlist(db: Db, now: Date): Promise<number> {
   });
 }
 
-/** The purge the Questions page runs as it loads, as purgeOnQuestionsLoad. Returns the count, or null when it did not run or failed. */
-export async function purgeWaitlistOnLoad(db: Db, now: Date): Promise<number | null> {
-  if (isDemo()) return null;
-  try {
-    return await purgeWaitlist(db, now);
-  } catch (err) {
-    console.error("waitlist purge failed", { error: err instanceof Error ? err.name : "unknown" });
-    return null;
-  }
-}
+/** The waitlist purge the Questions page runs as it loads. */
+export const purgeWaitlistOnLoad = (db: Db, now: Date) => purgeOnLoad("waitlist", purgeWaitlist, db, now);
 
 /** The entries listWaitlist shows: on the waitlist, or paying through an offer. */
 const listed = () => and(isNotNull(checkouts.waitlistedAt), inArray(checkouts.status, ["waitlist", "pending"]));
@@ -154,7 +145,6 @@ export type WaitlistEntry = {
   name: string;
   email: string;
   phone: string;
-  plan: "monthly" | "upfront";
   months: number;
   waitlistedAt: Date;
   /**
@@ -178,7 +168,6 @@ export async function listWaitlist(db: Db, now: Date): Promise<WaitlistEntry[]> 
       name: checkouts.name,
       email: checkouts.email,
       phone: checkouts.phone,
-      plan: checkouts.plan,
       months: checkouts.months,
       waitlistedAt: checkouts.waitlistedAt,
       offeredAt: checkouts.offeredAt,
@@ -196,12 +185,12 @@ export async function listWaitlist(db: Db, now: Date): Promise<WaitlistEntry[]> 
     if (!intake || !r.waitlistedAt) continue;
     const offerEnds = r.offeredAt ? new Date(r.offeredAt.getTime() + OFFER_TTL_MS) : null;
     const state = r.status === "pending" || r.sessionId ? "paying" : !offerEnds ? "waiting" : offerEnds > now ? "offered" : "expired";
-    out.push({ id: r.id, name: r.name, email: r.email, phone: r.phone, plan: r.plan, months: r.months, waitlistedAt: r.waitlistedAt, state, offerEnds, intake });
+    out.push({ id: r.id, name: r.name, email: r.email, phone: r.phone, months: r.months, waitlistedAt: r.waitlistedAt, state, offerEnds, intake });
   }
   return out;
 }
 
-export type UnfinishedEntry = Pick<WaitlistEntry, "id" | "name" | "email" | "phone" | "plan" | "months" | "waitlistedAt">;
+export type UnfinishedEntry = Pick<WaitlistEntry, "id" | "name" | "email" | "phone" | "months" | "waitlistedAt">;
 
 /**
  * People who sent the form while the spots were full but not the intake after it, the newest first. They hold no place
@@ -217,7 +206,6 @@ export async function listUnfinished(db: Db): Promise<UnfinishedEntry[]> {
       name: checkouts.name,
       email: checkouts.email,
       phone: checkouts.phone,
-      plan: checkouts.plan,
       months: checkouts.months,
       waitlistedAt: checkouts.waitlistedAt,
     })
@@ -248,32 +236,32 @@ export async function countNewWaitlistEntries(db: Db): Promise<number> {
   return row?.n ?? 0;
 }
 
-const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,3})?Z$/;
-
 /**
  * Marks the waitlist entries' intakes seen up to `upTo` (the sent time of the newest new entry the page showed, as
  * ISO), as markIntakesSeen does for a client's: one that arrived while the page was open stays new. With an audit row
  * holding the count only. Returns how many changed, 0 for a bad time.
  */
 export async function markWaitlistSeen(db: Db, upTo: unknown, now: Date): Promise<number> {
-  if (typeof upTo !== "string" || !ISO.test(upTo) || Number.isNaN(new Date(upTo).getTime())) return 0;
-  // Compared at milliseconds, as the time came through a JS Date; passed as ISO text, as in markIntakesSeen.
-  const updated = await db
-    .update(intakes)
-    .set({ seenAt: now })
-    .where(
-      and(
-        isNull(intakes.seenAt),
-        inArray(intakes.checkoutId, db.select({ id: checkouts.id }).from(checkouts).where(listed())),
-        sql`date_trunc('milliseconds', ${intakes.submittedAt}) <= ${upTo}::timestamptz`,
-      ),
-    )
-    .returning({ id: intakes.id });
-  if (updated.length) await db.insert(auditLog).values({ action: "waitlist.seen", entity: "checkout", entityId: null, meta: { count: updated.length } });
-  return updated.length;
+  if (!isIsoInstant(upTo)) return 0;
+  return db.transaction(async (tx) => {
+    // Compared at milliseconds, as the time came through a JS Date; passed as ISO text, as in markIntakesSeen.
+    const updated = await tx
+      .update(intakes)
+      .set({ seenAt: now })
+      .where(
+        and(
+          isNull(intakes.seenAt),
+          inArray(intakes.checkoutId, tx.select({ id: checkouts.id }).from(checkouts).where(listed())),
+          sql`date_trunc('milliseconds', ${intakes.submittedAt}) <= ${upTo}::timestamptz`,
+        ),
+      )
+      .returning({ id: intakes.id });
+    if (updated.length) await tx.insert(auditLog).values({ action: "waitlist.seen", entity: "checkout", entityId: null, meta: { count: updated.length } });
+    return updated.length;
+  });
 }
 
-export type DeleteWaitlistResult = { ok: true } | { ok: false; message: string };
+type DeleteWaitlistResult = { ok: true } | { ok: false; message: string };
 
 /**
  * Deletes one waitlist entry, and its intake with it (intakes.checkout_id cascades), once its name (or the word delete) is typed to confirm,
@@ -300,7 +288,7 @@ export async function deleteWaitlistEntry(db: Db, id: string, confirmName: strin
 /** The most waitlist entries one "Delete several" deletes, as many as the waitlist holds (WAITLIST_MAX). */
 export const WAITLIST_DELETE_MAX = WAITLIST_MAX;
 
-export type DeleteWaitlistEntriesResult = { ok: true; deleted: number; paying: number } | { ok: false; message: string };
+type DeleteWaitlistEntriesResult = { ok: true; deleted: number; paying: number } | { ok: false; message: string };
 
 /**
  * Deletes the waitlist entries ticked in "Delete several", with their intakes, once the word "delete" is typed, with an

@@ -1,6 +1,5 @@
 import type { ImportedLogRow } from "@/lib/clients/client-weeks";
-
-const whole = (v: number) => Math.round(v).toLocaleString("en-US");
+import { whole } from "./format";
 
 function targets(r: ImportedLogRow): string {
   const days = (

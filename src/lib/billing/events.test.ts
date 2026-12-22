@@ -5,12 +5,17 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import * as schema from "../../db/schema";
 import { applyMigrations } from "../../db/migrate-sql";
 import { testPg } from "../../db/test-pg";
-import { OPEN_CHECKOUT_TTL_MS, PENDING_CHECKOUT_TTL_MS } from "./checkout";
-import { addMonths, CheckoutNotRecordedError, firstPaidThrough, handleStripeEvent as handle, type StripeCalls } from "./events";
+import { PRICING } from "../site/pricing";
+import { type PaidCheckoutInput, startCheckout, validateCheckout } from "./checkout";
+import type { StripeCalls } from "./event-types";
+import { handleStripeEvent as handle } from "./events";
 import { deleteClient } from "../people/delete";
 import { countNewPayments } from "./payment-notice";
 import { billingStateLabel } from "./state";
-import { getBillingPanel } from "./summary";
+import { firstPaidThrough, invoiceMonths } from "./stripe-objects";
+import { CheckoutNotRecordedError } from "./subscription-events";
+import { billingAlerts, getBillingPanel, termsEnding } from "./summary";
+import { OPEN_CHECKOUT_TTL_MS, PENDING_CHECKOUT_TTL_MS } from "./unpaid-checkouts";
 
 // Fictional payers only: example.com addresses and 555 numbers.
 const PAYER = { name: "Avery Test", email: "avery@example.com", phone: "(555) 555-0100", timezone: "America/Chicago" };
@@ -94,25 +99,21 @@ const clientRows = () => db.select().from(schema.clients);
 const paymentRows = () => db.select().from(schema.payments);
 const actions = async () => (await db.select().from(schema.auditLog)).map((a) => a.action).sort();
 
-describe("addMonths and firstPaidThrough", () => {
-  it("adds calendar months, keeping to the month's last day", () => {
-    expect(addMonths("2026-11-14", 3)).toBe("2027-02-14");
-    expect(addMonths("2027-01-31", 1)).toBe("2027-02-28");
-    expect(addMonths("2026-12-15", 1)).toBe("2027-01-15");
-  });
-
+describe("firstPaidThrough", () => {
   it("counts from today in the client's time zone", () => {
     const s = session({ id: "x", stripeSessionId: "cs", plan: "upfront" });
-    expect(firstPaidThrough(s, "upfront", 3, "America/Chicago", NOW)).toBe("2027-02-14");
-    expect(firstPaidThrough(s, "upfront", 3, "UTC", NOW)).toBe("2027-02-15");
-    expect(firstPaidThrough(s, "monthly", 1, "America/Chicago", NOW)).toBe("2026-12-14");
+    expect(firstPaidThrough(s, 3, "America/Chicago", NOW)).toBe("2027-02-14");
+    expect(firstPaidThrough(s, 3, "UTC", NOW)).toBe("2027-02-15");
+    expect(firstPaidThrough(s, 1, "America/Chicago", NOW)).toBe("2026-12-14");
+    // Without a period end, one that renews every 6 months covers 6 too.
+    expect(firstPaidThrough(session({ id: "x", stripeSessionId: "cs", plan: "monthly" }), 6, "America/Chicago", NOW)).toBe("2027-05-14");
   });
 
-  it("uses an expanded subscription's period end for monthly", () => {
+  it("uses an expanded subscription's period end for one that renews", () => {
     const s = session({ id: "x", stripeSessionId: "cs", plan: "monthly" }, {
       subscription: { id: "sub_test", items: { data: [{ current_period_end: Date.parse("2026-12-15T04:00:00Z") / 1000 }] } } as unknown as Stripe.Subscription,
     });
-    expect(firstPaidThrough(s, "monthly", 1, "America/Chicago", NOW)).toBe("2026-12-14");
+    expect(firstPaidThrough(s, 1, "America/Chicago", NOW)).toBe("2026-12-14");
   });
 });
 
@@ -123,8 +124,8 @@ describe("checkout.session.completed", () => {
     const [c] = await clientRows();
     expect(c).toMatchObject({ displayName: "Avery Test", email: "avery@example.com", phone: "(555) 555-0100", timezone: "America/Chicago", status: "paid", paidThrough: "2026-12-14", stripeCustomerId: `cus_${row.id.slice(0, 8)}` });
     const [p] = await paymentRows();
-    // Stripe's amount (after a promotion code), not ours. A monthly payment covers no fixed number of months.
-    expect(p).toMatchObject({ months: null, clientId: c.id, kind: "monthly", amountCents: 12000, currency: "USD", stripeObjectId: `in_${row.id.slice(0, 8)}`, paidThrough: "2026-12-14" });
+    // Stripe's amount (after a promotion code), not ours.
+    expect(p).toMatchObject({ months: 1, clientId: c.id, kind: "monthly", amountCents: 12000, currency: "USD", stripeObjectId: `in_${row.id.slice(0, 8)}`, paidThrough: "2026-12-14" });
     const [after] = await db.select().from(schema.checkouts);
     expect(after).toMatchObject({ status: "paid", clientId: c.id });
     expect(await actions()).toEqual(["checkout.paid", "client.add"]);
@@ -136,7 +137,7 @@ describe("checkout.session.completed", () => {
       .insert(schema.applications)
       .values({ ...PAYER, email: "AVERY@example.com", timezone: "America/Denver", goal: "Get stronger.", experience: "One year.", trainingDays: 4, status: "reviewed" })
       .returning();
-    const row = await checkout({ plan: "upfront", months: 3, amountCents: 37500 });
+    const row = await checkout({ plan: "upfront", months: 3, amountCents: 42000 });
     expect(await handleStripeEvent(db, event(session(row)), NOW)).toBe("paid");
     const [c] = await clientRows();
     expect(c).toMatchObject({ status: "paid", timezone: "America/Denver", paidThrough: "2027-02-14" });
@@ -185,7 +186,7 @@ describe("checkout.session.completed", () => {
 
   it("keeps a client's existing Stripe customer when a later checkout makes a new one", async () => {
     await db.insert(schema.clients).values({ displayName: "Avery T", email: "avery@example.com", timezone: "UTC", status: "active", stripeCustomerId: "cus_first" });
-    const row = await checkout({ plan: "upfront", months: 3, amountCents: 37500 });
+    const row = await checkout({ plan: "upfront", months: 3, amountCents: 42000 });
     await handleStripeEvent(db, event(session(row)), NOW);
     expect((await clientRows())[0].stripeCustomerId).toBe("cus_first");
     // The checkout still records the customer this payment came through, and upfront has no subscription.
@@ -194,7 +195,7 @@ describe("checkout.session.completed", () => {
   });
 
   it("dates the payment by the event's time, and records when it was handled separately", async () => {
-    const row = await checkout({ plan: "upfront", months: 3, amountCents: 37500 });
+    const row = await checkout({ plan: "upfront", months: 3, amountCents: 42000 });
     // Paid on 10 Nov in Chicago, delivered (after retries) on the 15th.
     const paidAt = new Date("2026-11-10T18:00:00Z");
     await handleStripeEvent(db, event(session(row), "checkout.session.completed", "evt_late", paidAt), NOW);
@@ -264,7 +265,7 @@ describe("checkout.session.completed", () => {
 
   it("starts a new upfront block where time already paid for ends", async () => {
     const [c] = await db.insert(schema.clients).values({ displayName: "Avery T", email: "avery@example.com", timezone: "UTC", status: "active", paidThrough: "2027-01-10" }).returning();
-    const row = await checkout({ plan: "upfront", months: 3, amountCents: 37500 });
+    const row = await checkout({ plan: "upfront", months: 3, amountCents: 42000 });
     expect(await handleStripeEvent(db, event(session(row)), NOW)).toBe("paid");
     const [after] = await clientRows();
     expect(after).toMatchObject({ id: c.id, paidThrough: "2027-04-10" });
@@ -273,7 +274,7 @@ describe("checkout.session.completed", () => {
 
   it("counts an upfront block from today when earlier paid time has run out", async () => {
     await db.insert(schema.clients).values({ displayName: "Avery T", email: "avery@example.com", timezone: "UTC", status: "lapsed", paidThrough: "2026-10-01" });
-    const row = await checkout({ plan: "upfront", months: 3, amountCents: 37500 });
+    const row = await checkout({ plan: "upfront", months: 3, amountCents: 42000 });
     await handleStripeEvent(db, event(session(row)), NOW);
     expect((await clientRows())[0].paidThrough).toBe("2027-02-15");
   });
@@ -909,6 +910,45 @@ describe("events that arrive before their checkout is recorded", () => {
     expect((await db.select().from(schema.stripeEvents)).map((e) => e.id).sort()).toEqual(expect.arrayContaining(["evt_early", "evt_first_inv"]));
   });
 
+  it("fail so Stripe retries when the checkout is paid between the look for its client and the look at the checkout", async () => {
+    const row = await checkout();
+    const sub = `sub_${row.id.slice(0, 8)}`;
+    const cancel = event(subscription(sub, `cus_${row.id.slice(0, 8)}`, { cancel_at_period_end: true, metadata: { checkoutId: row.id } }), "customer.subscription.updated", "evt_between");
+    // The tests' Postgres has one connection, so the other delivery's commit is played by paying the checkout just
+    // before the event's own read of it (the only one that asks for sessionStartedAt).
+    const paidInBetween = {
+      transaction: (run: (tx: typeof db) => Promise<unknown>) =>
+        db.transaction((tx) => {
+          const select = (fields: Record<string, never>) => {
+            if (!("sessionStartedAt" in fields)) return tx.select(fields);
+            const where = async (which: ReturnType<typeof eq>) => {
+              const [c] = await tx.insert(schema.clients).values({ displayName: PAYER.name, email: PAYER.email, timezone: PAYER.timezone, status: "paid" }).returning();
+              await tx.update(schema.checkouts).set({ status: "paid", clientId: c.id, stripeSubscriptionId: sub }).where(eq(schema.checkouts.id, row.id));
+              return tx.select(fields).from(schema.checkouts).where(which);
+            };
+            return { from: () => ({ where }) };
+          };
+          return run(new Proxy(tx, { get: (t, key) => (key === "select" ? select : Reflect.get(t, key)) }) as unknown as typeof db);
+        }),
+    } as unknown as typeof db;
+    await expect(handleStripeEvent(paidInBetween, cancel, NOW)).rejects.toBeInstanceOf(CheckoutNotRecordedError);
+    expect(await db.select().from(schema.stripeEvents)).toEqual([]);
+
+    expect(await handleStripeEvent(db, event(session(row)), NOW)).toBe("paid");
+    expect(await handleStripeEvent(db, cancel, NOW)).toBe("subscription");
+    expect((await subRows())[0]).toMatchObject({ stripeSubscriptionId: sub, status: "cancelling" });
+  });
+
+  it("never wait for a paid checkout that cannot lead to their client: one with no client left, or for another subscription", async () => {
+    const [c] = await db.insert(schema.clients).values({ displayName: PAYER.name, email: PAYER.email, timezone: PAYER.timezone, status: "paid" }).returning();
+    const noClient = await checkout({ status: "paid", stripeSubscriptionId: "sub_gone" });
+    const other = await checkout({ status: "paid", clientId: c.id, stripeSubscriptionId: "sub_theirs" });
+    for (const [id, named] of [["sub_gone", noClient.id], ["sub_new", other.id]]) {
+      const e = event(subscription(id, "cus_nobody", { metadata: { checkoutId: named } }), "customer.subscription.updated");
+      expect(await handleStripeEvent(db, e, NOW), id).toBe("ignored");
+    }
+  });
+
   it("are ignored and recorded when the named open checkout is older than the open-checkout window", async () => {
     const eventAt = new Date("2026-11-20T00:00:00Z");
     const row = await checkout({ createdAt: new Date(eventAt.getTime() - OPEN_CHECKOUT_TTL_MS - 1000) });
@@ -1059,7 +1099,7 @@ describe("late events for a person since deleted", () => {
     const ended = subscription(sub, cus, { status: "canceled", ended_at: unix("2026-11-15T02:00:00Z"), metadata: { checkoutId: row.id } });
     expect(await handleStripeEvent(db, event(ended, "customer.subscription.deleted", "evt_end", new Date("2026-11-15T02:00:05Z")), NOW)).toBe("subscription");
     vi.stubEnv("DATABASE_URL", "postgres://example.invalid/db"); // not the demo
-    const files = { photoStore: async () => Promise.reject(new Error("no photos to remove")), backupDir: "/nonexistent/coach-platform-test-backups" };
+    const files = { photoStore: async () => Promise.reject(new Error("no photos to remove")) };
     expect(await deleteClient(db, client.id, "Avery Test", files, NOW)).toMatchObject({ ok: true });
     vi.unstubAllEnvs();
     vi.stubEnv("SITE_URL", "");
@@ -1190,5 +1230,224 @@ describe("a waitlist entry paying through its offer", () => {
     inv.parent!.subscription_details!.metadata = { checkoutId: row.id };
     await expect(handleStripeEvent(db, event(inv, "invoice.paid", "evt_inv", new Date(NOW.getTime() + 3 * 86_400_000)), NOW)).rejects.toBeInstanceOf(CheckoutNotRecordedError);
     expect(PENDING_CHECKOUT_TTL_MS).toBeGreaterThan(3 * 86_400_000);
+  });
+});
+
+describe("the 1, 3 and 6 month terms", () => {
+  const at = (iso: string) => Date.parse(iso) / 1000;
+  /** A 3 month term that renews, as startCheckout stores it (`upfront` in the plan column) and Stripe reports it (a subscription). */
+  async function renewing(months = 3, over: Partial<typeof schema.checkouts.$inferInsert> = {}) {
+    const row = await checkout({ plan: "upfront", months, amountCents: 42000, ...over });
+    const id = row.id.slice(0, 8);
+    const s = (more: Partial<Stripe.Checkout.Session> = {}) =>
+      session(row, { mode: "subscription", subscription: `sub_${id}`, invoice: `in_${id}`, payment_intent: null, amount_total: 42000, ...more });
+    return { row, sub: `sub_${id}`, cus: `cus_${id}`, first: `in_${id}`, session: s };
+  }
+  function renewal(id: string, sub: string, cus: string, period: { start: string; end: string } | null, over: Record<string, unknown> = {}) {
+    return {
+      id,
+      object: "invoice",
+      customer: cus,
+      amount_paid: 42000,
+      currency: "usd",
+      billing_reason: "subscription_cycle",
+      parent: { type: "subscription_details", quote_details: null, subscription_details: { subscription: sub, metadata: null } },
+      lines: { object: "list", data: period ? [{ period: { start: at(period.start), end: at(period.end) }, parent: null }] : [] },
+      ...over,
+    };
+  }
+
+  // The day paid, then the last day paid for by 1, 3 and 6 months: an ordinary day, and a month's last day (June has no 31st).
+  const STARTS = [
+    { paid: "2026-11-14", through: { 1: "2026-12-14", 3: "2027-02-14", 6: "2027-05-14" } },
+    { paid: "2026-12-31", through: { 1: "2027-01-31", 3: "2027-03-31", 6: "2027-06-30" } },
+  ] as const;
+  const TOTALS = { 1: 15000, 3: 42000, 6: 75000 } as const;
+  const combinations = STARTS.flatMap(({ paid, through }) =>
+    ([1, 3, 6] as const).flatMap((months) => (["renew", "once"] as const).map((billing) => ({ months, billing, paid, through: through[months], cents: TOTALS[months] }))),
+  );
+
+  it.each(combinations)("takes $months month(s), $billing, paid on $paid, from the form to Stripe to the client: $cents cents, through $through", async ({ months, billing, paid, through, cents }) => {
+    const now = new Date(`${paid}T18:00:00Z`);
+    // As the form posts it: the term and the way to pay, no price.
+    const form = validateCheckout({ ...PAYER, agree: "on", months: String(months), billing }, PRICING);
+    if (!form.ok) throw new Error(JSON.stringify(form.errors));
+    let asked: Stripe.Checkout.SessionCreateParams | undefined;
+    const createSession = async (params: Stripe.Checkout.SessionCreateParams) => {
+      asked = params;
+      return { id: "cs_test_term", url: "https://pay.example/cs_test_term" };
+    };
+    expect(await startCheckout(db, form.value as PaidCheckoutInput, "https://site.example", createSession, async () => {}, now)).toMatchObject({ ok: true });
+
+    const renews = billing === "renew";
+    expect(asked!.mode).toBe(renews ? "subscription" : "payment");
+    expect(asked!.line_items).toHaveLength(1);
+    const { quantity, price_data: price } = asked!.line_items![0];
+    expect([quantity, price!.unit_amount, price!.currency]).toEqual([1, cents, "usd"]);
+    expect(price!.recurring).toEqual(renews ? { interval: "month", interval_count: months } : undefined);
+
+    // Paid: Stripe's session has the mode and the amount it was made with.
+    const done = {
+      id: "cs_test_term",
+      object: "checkout.session",
+      client_reference_id: asked!.client_reference_id,
+      payment_status: "paid",
+      mode: asked!.mode,
+      customer: "cus_term",
+      subscription: renews ? "sub_term" : null,
+      invoice: renews ? "in_term" : null,
+      payment_intent: renews ? null : "pi_term",
+      amount_total: price!.unit_amount,
+      currency: price!.currency,
+      success_url: asked!.success_url,
+    };
+    expect(await handleStripeEvent(db, event(done, "checkout.session.completed", undefined, now), now)).toBe("paid");
+    expect(await paymentRows()).toEqual([
+      expect.objectContaining({
+        kind: renews ? "monthly" : "upfront",
+        months,
+        amountCents: cents,
+        currency: "USD",
+        stripeObjectId: renews ? "in_term" : "pi_term",
+        stripeSubscriptionId: renews ? "sub_term" : null,
+        paidThrough: through,
+      }),
+    ]);
+    expect(await clientRows()).toEqual([expect.objectContaining({ status: "paid", paidThrough: through })]);
+  });
+
+  it("records a term that renews as a subscription's payment for its months, whatever the plan column says", async () => {
+    const c = await renewing();
+    expect(await handleStripeEvent(db, event(c.session()), NOW)).toBe("paid");
+    expect(await clientRows()).toEqual([expect.objectContaining({ status: "paid", paidThrough: "2027-02-14" })]);
+    expect(await paymentRows()).toEqual([expect.objectContaining({ kind: "monthly", months: 3, amountCents: 42000, stripeObjectId: c.first, stripeSubscriptionId: c.sub, paidThrough: "2027-02-14" })]);
+    const paid = (await db.select().from(schema.auditLog)).find((a) => a.action === "checkout.paid");
+    expect(paid?.meta).toMatchObject({ plan: "monthly", months: 3 });
+    const [client] = await clientRows();
+    expect(await getBillingPanel(db, client.id, NOW)).toMatchObject({ plan: "monthly", price: { amountCents: 42000, everyMonths: 3 }, payments: [{ kind: "monthly", months: 3 }] });
+  });
+
+  it("moves paid-through on by the term at each renewal, once per invoice and never back when they arrive out of order", async () => {
+    const c = await renewing();
+    await handleStripeEvent(db, event(c.session()), NOW);
+    // The first invoice is the checkout's own payment.
+    expect(await handleStripeEvent(db, event(renewal(c.first, c.sub, c.cus, { start: "2026-11-15T03:00:00Z", end: "2027-02-15T03:00:00Z" }, { billing_reason: "subscription_create" }), "invoice.paid"), NOW)).toBe("ignored");
+    const second = renewal("in_second", c.sub, c.cus, { start: "2027-02-15T03:00:00Z", end: "2027-05-15T03:00:00Z" });
+    const third = renewal("in_third", c.sub, c.cus, { start: "2027-05-15T03:00:00Z", end: "2027-08-15T03:00:00Z" });
+    // The later one first.
+    expect(await handleStripeEvent(db, event(third, "invoice.paid", "evt_third", new Date("2027-05-15T04:00:00Z")), NOW)).toBe("renewed");
+    expect((await clientRows())[0].paidThrough).toBe("2027-08-14");
+    expect(await handleStripeEvent(db, event(second, "invoice.paid", "evt_second", new Date("2027-02-15T04:00:00Z")), NOW)).toBe("renewed");
+    expect((await clientRows())[0].paidThrough).toBe("2027-08-14");
+    // Delivered again, and sent again under another event id.
+    expect(await handleStripeEvent(db, event(third, "invoice.paid", "evt_third"), NOW)).toBe("duplicate");
+    expect(await handleStripeEvent(db, event(third, "invoice.paid", "evt_third_again"), NOW)).toBe("ignored");
+    const rows = (await paymentRows()).sort((a, b) => a.paidAt.getTime() - b.paidAt.getTime());
+    expect(rows.map((p) => [p.stripeObjectId, p.kind, p.months, p.source])).toEqual([
+      [c.first, "monthly", 3, "checkout"],
+      ["in_second", "monthly", 3, "renewal"],
+      ["in_third", "monthly", 3, "renewal"],
+    ]);
+  });
+
+  it("falls back to the plan's months for a renewal without lines", async () => {
+    const c = await renewing(6);
+    await handleStripeEvent(db, event(c.session()), NOW);
+    expect(await handleStripeEvent(db, event(renewal("in_bare", c.sub, c.cus, null), "invoice.paid", undefined, new Date("2027-05-15T03:00:00Z")), NOW)).toBe("renewed");
+    expect((await clientRows())[0].paidThrough).toBe("2027-11-14");
+    expect((await paymentRows()).find((p) => p.stripeObjectId === "in_bare")).toMatchObject({ months: 6, paidThrough: "2027-11-14" });
+  });
+
+  it("dates a term's delayed bank payment from when billing started, and reads the subscription's state", async () => {
+    const c = await renewing();
+    expect(await handleStripeEvent(db, event(c.session({ payment_status: "unpaid" })), NOW)).toBe("pending");
+    stripeSubs.set(c.sub, { id: c.sub, object: "subscription", status: "active", cancel_at: null, cancel_at_period_end: false, canceled_at: null, ended_at: null, items: { data: [{ current_period_end: at("2027-02-15T03:00:00Z") }] } } as unknown as Stripe.Subscription);
+    const settled = new Date(NOW.getTime() + 5 * 86_400_000);
+    expect(await handleStripeEvent(db, event(c.session(), "checkout.session.async_payment_succeeded", undefined, settled), settled)).toBe("paid");
+    expect((await clientRows())[0].paidThrough).toBe("2027-02-14");
+  });
+
+  it("cancels the subscription of a term whose bank payment failed", async () => {
+    const c = await renewing();
+    await handleStripeEvent(db, event(c.session({ payment_status: "unpaid" })), NOW);
+    expect(await handleStripeEvent(db, event(c.session({ payment_status: "unpaid" }), "checkout.session.async_payment_failed"), NOW)).toBe("payment_failed");
+    expect(cancelled).toEqual([c.sub]);
+    expect(await db.select().from(schema.checkouts)).toEqual([]);
+  });
+
+  it("records 1 month paid once as a one-time payment, from a waitlist row stored as monthly too", async () => {
+    // A 1 month waitlist entry is stored as monthly before they choose; Stripe's session says they paid once.
+    const row = await checkout({ plan: "monthly", months: 1 });
+    const once = session(row, { mode: "payment", subscription: null, invoice: null, payment_intent: "pi_once" });
+    expect(await handleStripeEvent(db, event(once), NOW)).toBe("paid");
+    expect(await paymentRows()).toEqual([expect.objectContaining({ kind: "upfront", months: 1, stripeObjectId: "pi_once", stripeSubscriptionId: null, paidThrough: "2026-12-14" })]);
+  });
+
+  it("adds a term paid once after the time already paid for, and tells the coach when a plan still renews", async () => {
+    const c = await renewing();
+    await handleStripeEvent(db, event(c.session()), NOW);
+    const more = await checkout({ plan: "upfront", months: 1 });
+    expect(await handleStripeEvent(db, event(session(more)), NOW)).toBe("paid");
+    expect((await clientRows())[0].paidThrough).toBe("2027-03-14");
+    const paid = (await db.select().from(schema.auditLog)).filter((a) => a.action === "checkout.paid");
+    expect(paid.map((a) => (a.meta as { alsoRenewing?: unknown }).alsoRenewing)).toEqual([undefined, true]);
+  });
+
+  it("keeps a newer plan that renews as the plan when the one before it renews once more and is then cancelled", async () => {
+    const day = (iso: string) => new Date(`${iso}T18:00:00Z`);
+    const send = (object: unknown, type: string, on: string) => handleStripeEvent(db, event(object, type, undefined, day(on)), day(on));
+    const monthly = await checkout();
+    const [sub, cus] = [`sub_${monthly.id.slice(0, 8)}`, `cus_${monthly.id.slice(0, 8)}`];
+    await send(session(monthly), "checkout.session.completed", "2026-11-01");
+    const six = await renewing(6);
+    await send(six.session({ amount_total: 75000 }), "checkout.session.completed", "2026-11-29");
+    await send(renewal("in_december", sub, cus, { start: "2026-12-01T18:00:00Z", end: "2027-01-01T18:00:00Z" }, { amount_paid: 15000 }), "invoice.paid", "2026-12-01");
+    await send(subscription(sub, cus, { status: "canceled", ended_at: at("2026-12-02T18:00:00Z") }), "customer.subscription.deleted", "2026-12-02");
+    const [client] = await clientRows();
+    expect(await getBillingPanel(db, client.id, day("2026-12-03"))).toMatchObject({
+      plan: "monthly",
+      state: { kind: "paid", through: "2027-05-29" },
+      price: { amountCents: 75000, everyMonths: 6 },
+      renewing: [],
+    });
+    expect(await billingAlerts(db, day("2026-12-03"))).toEqual({ problems: [], endedOrCancelling: [] });
+    expect(await termsEnding(db, day("2027-05-25"))).toEqual([]);
+  });
+
+  it("keeps a term paid once as the plan when the subscription behind it renews once more and is then cancelled", async () => {
+    const day = (iso: string) => new Date(`${iso}T18:00:00Z`);
+    const send = (object: unknown, type: string, on: string) => handleStripeEvent(db, event(object, type, undefined, day(on)), day(on));
+    const monthly = await checkout();
+    const [sub, cus] = [`sub_${monthly.id.slice(0, 8)}`, `cus_${monthly.id.slice(0, 8)}`];
+    expect(await send(session(monthly), "checkout.session.completed", "2026-11-01")).toBe("paid");
+    const once = await checkout({ plan: "upfront", months: 6, amountCents: 75000 });
+    expect(await send(session(once, { amount_total: 75000 }), "checkout.session.completed", "2026-11-29")).toBe("paid");
+    expect(await send(renewal("in_december", sub, cus, { start: "2026-12-01T18:00:00Z", end: "2027-01-01T18:00:00Z" }, { amount_paid: 15000 }), "invoice.paid", "2026-12-01")).toBe("renewed");
+    await send(subscription(sub, cus, { status: "canceled", ended_at: at("2026-12-02T18:00:00Z") }), "customer.subscription.deleted", "2026-12-02");
+    const [client] = await clientRows();
+    expect(client.paidThrough).toBe("2027-06-01");
+
+    // The coach is told in the last week of May: nothing renews it.
+    const told = async (on: string) => (await termsEnding(db, day(on))).map((c) => [c.id, c.paidThrough]);
+    expect(await told("2027-05-24")).toEqual([]);
+    expect(await told("2027-05-25")).toEqual([[client.id, "2027-06-01"]]);
+    // Billing shows what they have paid for, not the plan that ended.
+    expect(await getBillingPanel(db, client.id, day("2026-12-03"))).toMatchObject({
+      plan: "upfront",
+      state: { kind: "paid", through: "2027-06-01" },
+      price: { amountCents: 75000, months: 6 },
+      renewing: [],
+    });
+  });
+
+  it("reads an invoice's months from its lines", () => {
+    const lines = (...periods: [string, string][]) => ({ lines: { data: periods.map(([start, end]) => ({ period: { start: at(start), end: at(end) } })) } }) as unknown as Stripe.Invoice;
+    expect(invoiceMonths(lines(["2027-02-01T00:00:00Z", "2027-03-01T00:00:00Z"]))).toBe(1);
+    expect(invoiceMonths(lines(["2026-12-31T00:00:00Z", "2027-03-31T00:00:00Z"]))).toBe(3);
+    expect(invoiceMonths(lines(["2026-09-01T00:00:00Z", "2027-03-01T00:00:00Z"]))).toBe(6);
+    // A trial, a proration beside the full line, and no lines.
+    expect(invoiceMonths(lines(["2027-01-01T00:00:00Z", "2027-01-08T00:00:00Z"]))).toBe(1);
+    expect(invoiceMonths(lines(["2027-03-20T00:00:00Z", "2027-04-01T00:00:00Z"], ["2027-01-01T00:00:00Z", "2027-04-01T00:00:00Z"]))).toBe(3);
+    expect(invoiceMonths(lines())).toBeNull();
   });
 });

@@ -3,6 +3,7 @@ import { Exo_2, Rubik } from "next/font/google";
 import SiteAnalytics from "@/components/site/SiteAnalytics";
 import { MOTION_GATE } from "@/components/site/motion";
 import { isCoachOnly, isDemo, isHostedDemo, isSiteOnly } from "@/lib/demo";
+import { SITE_ADDRESS } from "@/lib/site/address";
 import { SITE_OPEN_GRAPH } from "@/lib/site/open-graph";
 import "./globals.css";
 
@@ -23,7 +24,7 @@ const rubik = Rubik({
 });
 
 export const metadata: Metadata = {
-  metadataBase: new URL("https://777training.com"),
+  metadataBase: new URL(SITE_ADDRESS),
   title: { default: "777 Training and Nutrition", template: "%s | 777 Training and Nutrition" },
   description: "Bodybuilding and physique coaching, calculated to the gram. Every plan is built and adjusted by me.",
   // Title and description still come from each page's own (Next fills og:title and og:description from them); og:url
@@ -51,7 +52,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
         {isHostedDemo() ? (
           <aside className="demo-banner surface-panel" aria-label="Demo notice">
             <p>
-              Demo with fictional data. The live site is <a href="https://777training.com">777training.com</a>.
+              Demo with fictional data. The live site is <a href={SITE_ADDRESS}>777training.com</a>.
             </p>
           </aside>
         ) : null}

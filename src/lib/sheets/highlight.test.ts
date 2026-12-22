@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { type Plan, emptyPlan } from "../plan/types";
 import { VEG_PLACEHOLDER, slotRowShown } from "./day-tab-cells";
 import { type ConditionalFormatRule, HIGHLIGHT_FILL, HIGHLIGHT_MARKER, changedFoodRows, highlightProblems, highlightRequests, isAppHighlightRule } from "./highlight";
-import { RESTYLE_MAP } from "./restyle";
+import { RESTYLE_MAP } from "./restyle-rules";
 
 /** Two copies of a blank plan (four meals a day, no foods), the second changed by `change`. */
 function pair(change: (plan: Plan) => void, setUp: (plan: Plan) => void = () => {}): [Plan, Plan] {

@@ -4,10 +4,11 @@ import path from "node:path";
 import { and, asc, eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
 import sharp from "sharp";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyMigrations } from "../../db/migrate-sql";
 import * as schema from "../../db/schema";
 import { testPg } from "../../db/test-pg";
+import type { Db } from "../../db/types";
 import { getClientDetail, listClients, markReviewed } from "../dashboard/queries";
 import { openDiskPhotoStore } from "../photos/disk-store";
 import type { PhotoStore } from "../photos/store";
@@ -90,6 +91,23 @@ describe("the holding tray and needs-review items", () => {
     }
     for (const m of (await listTray(db, riley)).dismissed) await returnToTray(db, { clientId: riley, messageId: m.id });
     await db.update(schema.checkins).set({ reviewedAt: null });
+  });
+
+  it("logs a move or a dismissal that could not be saved by its code, never the query's values", async () => {
+    const failedQuery = () => Object.assign(new Error("Failed query: select 1\nparams: Riley Example"), { cause: { code: "57P01" } });
+    const fails = () => { throw failedQuery(); };
+    const broken = { select: fails, transaction: async () => fails() } as unknown as Db;
+    const logged = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const failed = { ok: false, message: "Could not save that. Try again." };
+      expect(await dismissHeld(broken, { clientId: riley, messageIds: await heldIds() })).toEqual(failed);
+      expect(await dismissReviewItem(broken, riley, "unknown_sender:Riley Example")).toEqual(failed);
+      expect(await correctField(broken, { clientId: riley, messageId: (await heldIds())[0], key: "w", value: "180" })).toMatchObject({ ok: false });
+      expect(logged.mock.calls.map(([, fields]) => fields)).toEqual(Array(3).fill({ error: "Error", code: "57P01" }));
+      expect(JSON.stringify(logged.mock.calls)).not.toContain("Riley");
+    } finally {
+      logged.mockRestore();
+    }
   });
 
   it("holds off-day photos and lists them oldest first", async () => {
