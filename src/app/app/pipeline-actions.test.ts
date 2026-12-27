@@ -153,6 +153,21 @@ describe("pipeline actions outside the demo", () => {
     expect(await reopened(date(30), "robin@example.com")).toBe("paid");
   });
 
+  it("says when Stripe still renews the plan of a client set to Lapsed or Archived", async () => {
+    const save = (clientId: string, stage: string) => setClientStageAction({ status: "idle" }, form({ clientId, stage }));
+    const warning = "Stripe still renews their plan and will charge them again: cancel it in Stripe. Billing on their page has the link.";
+    const [c] = await db.insert(schema.clients).values({ displayName: "Kit Test", timezone: "UTC", status: "active" }).returning();
+    expect(await save(c.id, "lapsed")).toEqual({ status: "saved", message: "Stage saved." });
+    const plan = { clientId: c.id, stripeSubscriptionId: "sub_kit", amountCents: 15000, currency: "USD", paidAt: new Date(), paidThrough: "2027-01-14" };
+    await db.insert(schema.payments).values({ ...plan, stripeObjectId: "in_kit", kind: "monthly" });
+    expect(await save(c.id, "archived")).toEqual({ status: "saved", message: `Stage saved. ${warning}` });
+    expect(await save(c.id, "archived")).toEqual({ status: "saved", message: `No changes to save. ${warning}` });
+    expect(await save(c.id, "active")).toEqual({ status: "saved", message: "Stage saved." });
+    // Set to cancel, it charges no more.
+    await db.insert(schema.subscriptions).values({ stripeSubscriptionId: "sub_kit", clientId: c.id, status: "cancelling", eventAt: new Date() });
+    expect(await save(c.id, "archived")).toEqual({ status: "saved", message: "Stage saved." });
+  });
+
   it("ignores new and converted posted as an application's status", async () => {
     const [a] = await db
       .insert(schema.applications)

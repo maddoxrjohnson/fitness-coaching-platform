@@ -209,8 +209,8 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <ThemeScript />
       <div className="dash-top">
         <Link href="/app" aria-label="777 Training and Nutrition, coach home">
-          <Image src="/brand/logo-wordmark-on-dark.svg" alt="" width={225} height={44} className="site-logo logo-on-dark" loading="eager" />
-          <Image src="/brand/logo-wordmark-colour.svg" alt="" width={225} height={44} className="site-logo logo-on-light" loading="eager" />
+          <Image src="/brand/logo-wordmark-on-dark.svg" alt="" width={216} height={44} className="site-logo logo-on-dark" loading="eager" />
+          <Image src="/brand/logo-wordmark-colour.svg" alt="" width={216} height={44} className="site-logo logo-on-light" loading="eager" />
         </Link>
         <span className="grow" />
         <Suspense

@@ -4,7 +4,7 @@
 the coach's back office: client CRM, plan editor, Google Sheets sync and check-in tracking.
 
 [![CI](https://github.com/maddoxrjohnson/fitness-coaching-platform/actions/workflows/ci.yml/badge.svg)](https://github.com/maddoxrjohnson/fitness-coaching-platform/actions/workflows/ci.yml)
-![Tests](https://img.shields.io/badge/tests-2904%20passing-brightgreen)
+![Tests](https://img.shields.io/badge/tests-3067%20passing-brightgreen)
 
 Next.js 16 · React 19 · TypeScript · Postgres (Drizzle) · Stripe · Google Drive and Sheets APIs · Vercel
 
@@ -56,10 +56,9 @@ Each side has a dev copy and a production copy, built by Vercel from the `dev` a
 behind Vercel's login and use a separate Neon branch and Stripe's test mode. This is how the private repository this
 snapshot comes from works; this copy runs its own CI on GitHub's runners.
 
-![From commit to production: every push to dev runs CI on self-hosted runners and builds the dev copies; a release fast-forwards main after a checklist, and Vercel builds production](docs/images/release-flow.svg)
+![From commit to production: every push to dev runs CI on a self-hosted runner and builds the dev copies; a release fast-forwards main after a checklist, and Vercel builds production](docs/images/release-flow.svg)
 
-- **Dev** gets every commit. CI runs on two self-hosted runners, a Mac mini and a gaming PC: a secret scan, lint,
-  types and every test.
+- **Dev** gets every commit. CI runs on a self-hosted Mac mini: a secret scan, lint, types and every test.
 - **Production** moves only on a release: a checklist (CI green, both dev copies checked by script, migrations applied
   to production first), then a fast-forward of `main`. A pre-push hook refuses `main` without a green run.
 - A failed build never goes live, and a failed check after a release is rolled back at once. The database is never
@@ -75,7 +74,7 @@ snapshot comes from works; this copy runs its own CI on GitHub's runners.
 
 ## Testing
 
-**<!-- tests -->2,904<!-- /tests --> tests**, run with Vitest on every push.
+**<!-- tests -->3,067<!-- /tests --> tests**, run with Vitest on every push.
 
 - **Real Postgres, not mocks.** Database tests run on PGlite with the real migrations applied. Each instance starts
   from a snapshot taken once per run, so it skips initdb, and an ESLint rule stops a test from opening a cold one.

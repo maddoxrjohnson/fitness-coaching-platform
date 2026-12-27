@@ -68,6 +68,7 @@ const webhookStripe: StripeCalls = {
     return null;
   },
   async cancelSubscription() {},
+  async setTrialEnd() {},
 };
 
 function customer(id: string, name: string | null, email: string | null, created: string): Stripe.Customer {
@@ -418,7 +419,7 @@ describe("planLink and guessMonths", () => {
   });
 
   it("records the months a 3 month subscription's invoice covers, and guesses a one-off by its price per month", () => {
-    const invoice = { id: "in_x", amountCents: 42000, currency: "USD", subscriptionId: "sub_x", lineEnds: [unix("2027-03-01T16:00:00Z")], months: 3, paidAt: new Date("2026-12-01T16:00:00Z") };
+    const invoice = { id: "in_x", amountCents: 42000, currency: "USD", subscriptionId: "sub_x", lineEnds: [unix("2027-03-01T16:00:00Z")], months: 3, paidAt: new Date("2026-12-01T16:00:00Z"), movedRenewal: false };
     const h = { customerId: "cus_x", invoices: [invoice], subscriptions: [{ id: "sub_x" } as Stripe.Subscription], oneOffs: [] };
     expect(monthlyGuessCents(h, PRICING)).toBe(14000);
     const plan = planLink(h, RECORDED_NONE, { timezone: TZ, paidThrough: null }, [], {}, null);
@@ -672,6 +673,52 @@ describe("applyLink: dating, alerts and the lapsed flag", () => {
     expect(isCustomerConflict({ message: "Failed query", cause: { code: "23505", constraint: "clients_stripe_customer_id_uq" } })).toBe(true);
     expect(isCustomerConflict({ code: "23505", constraint_name: "payments_stripe_object_id_uq" })).toBe(false);
     expect(isCustomerConflict(new Error("boom"))).toBe(false);
+  });
+});
+
+describe("a Refresh after a renewal was moved in Stripe", () => {
+  const moved = () => paidInvoice("in_moved", "sub_A1", "cus_A1", "2026-12-10T15:00:00Z", "2027-01-20T18:00:00Z", 0, { billing_reason: "subscription_update" });
+
+  it("leaves out its $0 invoice, in the preview too, but not a $0 renewal", async () => {
+    const c = await shapeA();
+    await link(c.id, "cus_A1");
+    const co = { name: "Morgan Sample", email: "morgan@example.com", phone: "(555) 555-0100", timezone: TZ, plan: "monthly" as const, months: 1, amountCents: 16000, currency: "USD" };
+    const [row] = await db.insert(schema.checkouts).values({ ...co, status: "paid", clientId: c.id, paidAt: NOW, stripeSubscriptionId: "sub_A1", startsOn: "2026-12-20", renewalMovedAt: NOW }).returning();
+    try {
+      moved();
+      const history = await readStripeHistory(fake, { customerId: "cus_A1", guestSessionIds: [] });
+      expect((await previewLink(db, c.id, history, {}, 16000))!.plan.add).toEqual([]);
+      expect(await link(c.id, "cus_A1")).toMatchObject({ added: 0, alreadyRecorded: 4, paidThrough: "2027-01-03" });
+      paidInvoice("in_free", "sub_A1", "cus_A1", "2027-01-03T15:00:00Z", "2027-02-03T15:00:00Z", 0);
+      expect(await link(c.id, "cus_A1")).toMatchObject({ added: 1, paidThrough: "2027-02-03" });
+    } finally {
+      await db.delete(schema.checkouts).where(eq(schema.checkouts.id, row.id));
+    }
+  });
+
+  it("counts a renewal from the start date while Stripe does not follow it yet, in the preview too", async () => {
+    const c = await shapeA();
+    await link(c.id, "cus_A1");
+    const co = { name: "Morgan Sample", email: "morgan@example.com", phone: "(555) 555-0100", timezone: TZ, plan: "monthly" as const, months: 1, amountCents: 16000, currency: "USD" };
+    const [row] = await db.insert(schema.checkouts).values({ ...co, status: "paid", clientId: c.id, paidAt: NOW, stripeSubscriptionId: "sub_A1", startsOn: "2026-09-20" }).returning();
+    try {
+      const fifth = paidInvoice("in_A5", "sub_A1", "cus_A1", "2027-01-03T15:00:00Z", "2027-02-03T15:00:00Z");
+      const history = await readStripeHistory(fake, { customerId: "cus_A1", guestSessionIds: [] });
+      // Four months are recorded, so the fifth ends five months after the date: not on Stripe's 3 Feb.
+      expect((await previewLink(db, c.id, history, {}, 16000))!.plan).toMatchObject({ add: [{ stripeObjectId: "in_A5", paidThrough: "2027-02-20" }], paidThrough: "2027-02-20" });
+      expect(await link(c.id, "cus_A1")).toMatchObject({ added: 1, paidThrough: "2027-02-20" });
+      // Its own event, delivered late, changes nothing.
+      expect(await handleStripeEvent(db, invoiceEvent(fifth, "evt_late"), webhookStripe, NOW)).toBe("ignored");
+      expect((await clientRow(c.id)).paidThrough).toBe("2027-02-20");
+    } finally {
+      await db.delete(schema.checkouts).where(eq(schema.checkouts.id, row.id));
+    }
+  });
+
+  it("still records one for a client with no start date, as before", async () => {
+    const c = await shapeA();
+    moved();
+    expect(await link(c.id, "cus_A1")).toMatchObject({ added: 5, paidThrough: "2027-01-20" });
   });
 });
 

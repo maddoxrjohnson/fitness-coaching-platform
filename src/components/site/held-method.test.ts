@@ -12,8 +12,8 @@ function fakePage(o: { held: boolean; top: number; ownTop?: number; reduced?: bo
   const page = {
     held: o.held,
     mode: o.mode ?? ("desk" as Held),
-    // On phones: a section of 100svh + 4 * 75svh on an 844 px screen, in steps of 633 px.
-    step: 633,
+    // On phones: a section of 100svh + 4 * 50svh on an 844 px screen, in steps of 422 px.
+    step: 422,
     pinH: 844,
     pinned: false,
     reduced: o.reduced ?? false,
@@ -90,7 +90,7 @@ function fakePage(o: { held: boolean; top: number; ownTop?: number; reduced?: bo
   };
   if (page.mode === "phone") {
     page.vh = 844;
-    page.height = 844 + 4 * 633;
+    page.height = 844 + 4 * 422;
   }
   const motion = methodMotion(port, values, timing);
   /** Scrolls to a progress through the held section, then lets the frame run. */
@@ -379,16 +379,16 @@ describe("the phone hold", () => {
     f.advance(16);
   };
 
-  it("steps a whole step of 75svh at a time, in both directions, with the same states as on large screens", () => {
+  it("steps a whole step of 50svh at a time, in both directions, with the same states as on large screens", () => {
     const f = fakePage({ held: true, top: 1200, mode: "phone" });
     f.motion.apply();
     expect(f.page.state).toBe(0);
-    const seen = [0, 632, 633, 1265, 1266, 1898, 1899, 2532, 5000].map((px) => {
+    const seen = [0, 421, 422, 843, 844, 1265, 1266, 1688, 5000].map((px) => {
       scrollPast(f, px);
       return f.page.state;
     });
     expect(seen).toEqual([0, 0, 1, 1, 2, 2, 3, 3, 3]);
-    scrollPast(f, 1000);
+    scrollPast(f, 700);
     expect(f.page.state).toBe(1);
     scrollPast(f, -300);
     expect(f.page.state).toBe(0);
@@ -417,11 +417,11 @@ describe("the phone hold", () => {
     expect(f.page.pinned).toBe(false);
     scrollPast(f, 0);
     expect(f.page.pinned).toBe(true);
-    scrollPast(f, 4 * 633);
+    scrollPast(f, 4 * 422);
     expect(f.page.pinned).toBe(true);
-    scrollPast(f, 4 * 633 + 1);
+    scrollPast(f, 4 * 422 + 1);
     expect(f.page.pinned).toBe(false);
-    scrollPast(f, 1000);
+    scrollPast(f, 700);
     expect(f.page.pinned).toBe(true);
     scrollPast(f, -1);
     expect(f.page.pinned).toBe(false);
@@ -440,9 +440,9 @@ describe("the phone hold", () => {
     const f = fakePage({ held: true, top: 300, mode: "phone" });
     f.motion.apply();
     f.page.vh = 930;
-    scrollPast(f, 4 * 633);
+    scrollPast(f, 4 * 422);
     expect(f.page.pinned).toBe(true);
-    scrollPast(f, 4 * 633 + 1);
+    scrollPast(f, 4 * 422 + 1);
     expect(f.page.pinned).toBe(false);
   });
 

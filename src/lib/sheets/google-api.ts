@@ -112,6 +112,9 @@ const isFailedQuery = (message: string) => message.startsWith("Failed query");
 /** Any thrown value's text for a message to the coach, as `printableError` gives it. */
 export const errorReason = (e: unknown): string => (e instanceof Error ? printableError(e) : "unknown error");
 
+/** The HTTP status Google refused a call with (see `apiWithToken`), or undefined when the error is not a refusal. */
+export const googleStatus = (e: unknown): string | undefined => (e instanceof Error ? / -> (\d{3})\b/.exec(e.message)?.[1] : undefined);
+
 /**
  * What a sheet button says when its step throws: an expired connection's own message, any other with long ids replaced.
  * A failed database query is thrown on, for the action's wrapper (safeAction) to log by code and answer.

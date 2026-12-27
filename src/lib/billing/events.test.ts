@@ -38,6 +38,9 @@ const fakeStripe: StripeCalls = {
     cancelled.push(id);
     if (cancelError) throw cancelError;
   },
+  async setTrialEnd() {
+    throw new Error("an event never moves a renewal");
+  },
 };
 const handleStripeEvent = (d: typeof db, e: Stripe.Event, now?: Date) => handle(d, e, fakeStripe, now);
 
@@ -319,6 +322,8 @@ describe("checkout.session.completed", () => {
     expect(await handleStripeEvent(db, completed, NOW)).toBe("duplicate");
     expect(await handleStripeEvent(db, event(session(row, { payment_status: "unpaid" })), NOW)).toBe("ignored");
     expect((await db.select().from(schema.checkouts))[0].status).toBe("pending");
+    const audited = (await db.select().from(schema.auditLog)).filter((a) => a.action === "checkout.pending");
+    expect(audited).toEqual([expect.objectContaining({ entity: "checkout", entityId: row.id, meta: {} })]);
 
     const succeeded = event(session(row), "checkout.session.async_payment_succeeded");
     expect(await handleStripeEvent(db, succeeded, NOW)).toBe("paid");
@@ -535,6 +540,40 @@ describe("invoice.paid", () => {
     const audit = (await db.select().from(schema.auditLog)).find((a) => a.action === "invoice.paid");
     expect(audit).toMatchObject({ entityId: client.id, meta: { amountCents: 15000, paidThrough: "2027-01-14" } });
     expect(JSON.stringify(await db.select().from(schema.auditLog))).not.toMatch(/Avery|avery@|555-0100/);
+  });
+
+  it("audits a renewal with the client's stage only while they are at Lapsed or Archived", async () => {
+    const { client, sub, cus } = await monthlyClient();
+    for (const [i, status] of (["active", "lapsed", "archived"] as const).entries()) {
+      await db.update(schema.clients).set({ status }).where(eq(schema.clients.id, client.id));
+      const paidAt = new Date(`2027-0${i + 1}-15T05:00:00Z`);
+      expect(await handleStripeEvent(db, event(invoice(`in_stage_${i}`, sub, cus, `2027-0${i + 2}-15T04:00:00Z`), "invoice.paid", undefined, paidAt), NOW)).toBe("renewed");
+      expect((await clientRows())[0].status).toBe(status);
+    }
+    const audits = (await db.select().from(schema.auditLog)).filter((a) => a.action === "invoice.paid");
+    expect(audits.map((a) => (a.meta as { stage?: unknown }).stage)).toEqual([undefined, "lapsed", "archived"]);
+    // Nothing taken, as with a promotion code for all of it: nobody was charged.
+    const free = { ...invoice("in_stage_free", sub, cus, "2027-05-15T04:00:00Z"), amount_paid: 0 };
+    expect(await handleStripeEvent(db, event(free, "invoice.paid", undefined, new Date("2027-04-15T05:00:00Z")), NOW)).toBe("renewed");
+    const last = (await db.select().from(schema.auditLog)).filter((a) => a.action === "invoice.paid" && (a.meta as { amountCents: number }).amountCents === 0);
+    expect(last.map((a) => "stage" in (a.meta as object))).toEqual([false]);
+  });
+
+  it("ignores the $0 invoice of a moved renewal only for a sign-up with a start date", async () => {
+    const { client, sub, cus } = await monthlyClient();
+    const over = { amount_paid: 0, billing_reason: "subscription_update" };
+    const paidInvoice = (id: string, end: string, o: Record<string, unknown> = {}) => handleStripeEvent(db, event(invoice(id, sub, cus, end, o), "invoice.paid"), NOW);
+    // With no start date, the coach extended the plan in Stripe himself: paid-through follows, as it always has.
+    expect(await paidInvoice("in_extended", "2027-01-20T18:00:00Z", over)).toBe("renewed");
+    expect((await clientRows())[0].paidThrough).toBe("2027-01-20");
+
+    await db.update(schema.checkouts).set({ startsOn: "2026-11-20", renewalMovedAt: NOW }).where(eq(schema.checkouts.clientId, client.id));
+    const before = [await clientRows(), await paymentRows(), await actions()];
+    expect(await paidInvoice("in_moved", "2027-02-20T18:00:00Z", over)).toBe("ignored");
+    expect([await clientRows(), await paymentRows(), await actions()]).toEqual(before);
+    // A renewal made free by a promotion code, and a plan changed for money, are still payments.
+    expect(await paidInvoice("in_free", "2027-02-21T04:00:00Z", { amount_paid: 0 })).toBe("renewed");
+    expect(await paidInvoice("in_changed", "2027-03-21T04:00:00Z", { billing_reason: "subscription_update" })).toBe("renewed");
   });
 
   it("does not count the first invoice twice", async () => {
@@ -1449,5 +1488,33 @@ describe("the 1, 3 and 6 month terms", () => {
     expect(invoiceMonths(lines(["2027-01-01T00:00:00Z", "2027-01-08T00:00:00Z"]))).toBe(1);
     expect(invoiceMonths(lines(["2027-03-20T00:00:00Z", "2027-04-01T00:00:00Z"], ["2027-01-01T00:00:00Z", "2027-04-01T00:00:00Z"]))).toBe(3);
     expect(invoiceMonths(lines())).toBeNull();
+  });
+});
+
+describe("a dispute or fraud warning on a payment", () => {
+  const dispute = (over: Record<string, unknown> = {}) => ({ id: "du_1", object: "dispute", charge: "ch_1", payment_intent: "pi_1", reason: "fraudulent", amount: 12000, ...over });
+  const warning = { id: "issfr_1", object: "radar.early_fraud_warning", charge: "ch_1", payment_intent: "pi_1", fraud_type: "unauthorized_use_of_card", actionable: true };
+  const audits = () => db.select({ action: schema.auditLog.action, entity: schema.auditLog.entity, entityId: schema.auditLog.entityId, meta: schema.auditLog.meta }).from(schema.auditLog);
+
+  it("is recorded once with Stripe's ids only, and changes nothing about the client", async () => {
+    const row = await checkout({ plan: "upfront", months: 3 });
+    await handleStripeEvent(db, event(session(row, { payment_intent: "pi_1" })), NOW);
+    const before = { clients: await clientRows(), payments: await paymentRows() };
+    await db.delete(schema.auditLog);
+
+    const disputed = event(dispute(), "charge.dispute.created");
+    expect(await handleStripeEvent(db, disputed, NOW)).toBe("reported");
+    expect(await handleStripeEvent(db, disputed, NOW)).toBe("duplicate");
+    expect(await audits()).toEqual([{ action: "payment.disputed", entity: "payment", entityId: null, meta: { report: "du_1", charge: "ch_1", paymentIntent: "pi_1" } }]);
+
+    await db.delete(schema.auditLog);
+    expect(await handleStripeEvent(db, event(warning, "radar.early_fraud_warning.created"), NOW)).toBe("reported");
+    expect(await audits()).toEqual([{ action: "payment.fraud_warning", entity: "payment", entityId: null, meta: { report: "issfr_1", charge: "ch_1", paymentIntent: "pi_1" } }]);
+    expect({ clients: await clientRows(), payments: await paymentRows() }).toEqual(before);
+  });
+
+  it("is recorded for a charge with no payment intent, and for one sent whole", async () => {
+    expect(await handleStripeEvent(db, event(dispute({ charge: { id: "py_2", object: "charge", billing_details: { name: "Avery Test" } }, payment_intent: null }), "charge.dispute.created"), NOW)).toBe("reported");
+    expect((await audits()).map((a) => a.meta)).toEqual([{ report: "du_1", charge: "py_2", paymentIntent: null }]);
   });
 });

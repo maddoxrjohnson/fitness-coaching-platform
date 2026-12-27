@@ -5,6 +5,7 @@ import * as schema from "../db/schema";
 import { applyMigrations } from "../db/migrate-sql";
 import { testPg } from "../db/test-pg";
 import type { Db } from "../db/types";
+import type { StripeCalls } from "./billing/event-types";
 import { cronPurge, type CronPurgeInput } from "./cron-purge";
 
 // Fictional people only: example.com addresses and 555 numbers. A made-up secret; no request leaves the process.
@@ -15,6 +16,8 @@ const SECRET = "test-cron-secret-not-real";
 let pg: ReturnType<typeof testPg>;
 let db: ReturnType<typeof drizzle<typeof schema>>;
 const getDb = vi.fn(async () => db as unknown as Db);
+
+const stripe: StripeCalls = { retrieveSubscription: vi.fn(async () => null), cancelSubscription: vi.fn(), setTrialEnd: vi.fn() };
 
 beforeAll(async () => {
   pg = testPg();
@@ -30,7 +33,7 @@ beforeEach(async () => {
 afterEach(() => vi.restoreAllMocks());
 
 const run = (over: Partial<CronPurgeInput> = {}) =>
-  cronPurge({ secret: SECRET, authorization: `Bearer ${SECRET}`, isDemo: false, coachOnly: false, getDb, now: NOW, ...over });
+  cronPurge({ secret: SECRET, authorization: `Bearer ${SECRET}`, isDemo: false, coachOnly: false, getDb, stripe, now: NOW, ...over });
 
 async function seed() {
   const person = { email: "casey@example.com", phone: "(555) 555-0100", timezone: "UTC" };
@@ -91,12 +94,12 @@ describe("cronPurge", () => {
     const res = await run();
     expect(res.status).toBe(200);
     expect(res.headers.get("cache-control")).toBe("no-store");
-    expect(await res.json()).toEqual({ checkouts: 2, applications: 1, questions: 2, waitlist: 2 });
+    expect(await res.json()).toEqual({ checkouts: 2, applications: 1, questions: 2, waitlist: 2, renewals: 0 });
     expect((await db.select().from(schema.applications)).map((a) => a.name)).toEqual(["New"]);
     expect((await db.select().from(schema.questions)).map((q) => q.name)).toEqual(["New question"]);
     expect((await db.select().from(schema.checkouts)).map((c) => c.status).sort()).toEqual(["open", "paid", "waitlist"]);
     expect((await db.select().from(schema.intakes)).map((i) => i.checkoutId)).toHaveLength(1);
-    expect(await (await run()).json()).toEqual({ checkouts: 0, applications: 0, questions: 0, waitlist: 0 });
+    expect(await (await run()).json()).toEqual({ checkouts: 0, applications: 0, questions: 0, waitlist: 0, renewals: 0 });
   });
 
   it("logs only the error name and answers 500 when the database fails", async () => {
@@ -136,7 +139,7 @@ describe("cronPurge", () => {
       const res = await run();
       expect(res.status).toBe(500);
       expect(res.headers.get("cache-control")).toBe("no-store");
-      expect(await res.json()).toEqual({ checkouts: null, applications: 1, questions: 2, waitlist: 2 });
+      expect(await res.json()).toEqual({ checkouts: null, applications: 1, questions: 2, waitlist: 2, renewals: 0 });
       expect(log.mock.calls).toEqual([["cron purge failed", { purge: "checkouts", error: "PostgresError", code: "42883" }]]);
       expect(await alerts()).toEqual([{ what: "purge_checkouts", error: "PostgresError", code: "42883" }]);
       // A second run in the same six hours (check-site.sh, say) adds no second alert.
@@ -152,10 +155,37 @@ describe("cronPurge", () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     await without("function site_purge_questions(timestamptz)", "site_purge_questions", () =>
       without("function site_purge_waitlist(timestamptz, timestamptz)", "site_purge_waitlist", async () => {
-        expect(await (await run()).json()).toEqual({ checkouts: 2, applications: 1, questions: null, waitlist: null });
+        expect(await (await run()).json()).toEqual({ checkouts: 2, applications: 1, questions: null, waitlist: null, renewals: 0 });
       }),
     );
     expect((await alerts()).map((m) => (m as { what: string }).what)).toEqual(["purge_questions", "purge_waitlist"]);
+  });
+
+  it("tries each renewal still waiting, records a failure under its own kind, and tries again the next day", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const [c] = await db.insert(schema.clients).values({ displayName: "Casey", email: "casey@example.com", timezone: "UTC", status: "paid", paidThrough: "2026-12-10" }).returning();
+    try {
+      for (const n of [1, 2]) {
+        const paidAt = new Date(NOW.getTime() - (5 - n) * DAY);
+        await db.insert(schema.checkouts).values({ name: "Casey", email: "casey@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "monthly", months: 1, amountCents: 15000, currency: "USD", status: "paid", clientId: c.id, paidAt, stripeSessionId: `cs_r${n}`, stripeSubscriptionId: `sub_r${n}`, startsOn: "2026-11-20" });
+        await db.insert(schema.payments).values({ clientId: c.id, stripeObjectId: `in_r${n}`, kind: "monthly", amountCents: 15000, currency: "USD", stripeSubscriptionId: `sub_r${n}`, paidAt, recordedAt: paidAt, paidThrough: "2026-12-10", months: 1, source: "checkout" });
+      }
+      const down = vi.fn(async (id: string) => {
+        if (id === "sub_r1") throw Object.assign(new Error("down for casey@example.com"), { type: "StripeConnectionError" });
+        return null;
+      });
+      const res = await run({ stripe: { ...stripe, retrieveSubscription: down } });
+      expect(res.status).toBe(500);
+      expect(await res.json()).toMatchObject({ checkouts: 0, renewals: null });
+      expect(down.mock.calls).toEqual([["sub_r1"], ["sub_r2"]]);
+      expect(await alerts()).toEqual([{ what: "renewal_date", error: "StripeConnectionError" }]);
+      // The one that failed is the only one left.
+      expect(await (await run({ now: new Date(NOW.getTime() + DAY) })).json()).toMatchObject({ renewals: 1 });
+    } finally {
+      await db.delete(schema.payments);
+      await db.delete(schema.checkouts);
+      await db.delete(schema.clients);
+    }
   });
 
   it("still answers, and says so in the log, when the failure cannot be recorded", async () => {
@@ -165,7 +195,7 @@ describe("cronPurge", () => {
       without("table stripe_events", "stripe_events", async () => {
         const res = await run();
         expect(res.status).toBe(500);
-        expect(await res.json()).toEqual({ checkouts: 2, applications: 1, questions: null, waitlist: 2 });
+        expect(await res.json()).toEqual({ checkouts: 2, applications: 1, questions: null, waitlist: 2, renewals: 0 });
       }),
     );
     expect(log.mock.calls.map((c) => c[0])).toEqual(["cron purge failed", "cron purge failure not recorded"]);
@@ -175,12 +205,13 @@ describe("cronPurge", () => {
   it("tries every purge and answers 500 when the database is down, with nothing of the query in the log or the answer", async () => {
     const log = vi.spyOn(console, "error").mockImplementation(() => {});
     const cause = Object.assign(new Error("connect ECONNREFUSED casey@example.com"), { code: "ECONNREFUSED" });
-    const down = { transaction: async () => { throw new DrizzleQueryError("delete from checkouts where email = $1", ["casey@example.com"], cause); } };
+    const fail = () => { throw new DrizzleQueryError("delete from checkouts where email = $1", ["casey@example.com"], cause); };
+    const down = { transaction: async () => fail(), select: fail };
     const res = await run({ getDb: async () => down as unknown as Db });
     expect(res.status).toBe(500);
     const body = await res.text();
-    expect(JSON.parse(body)).toEqual({ checkouts: null, applications: null, questions: null, waitlist: null });
-    const lines = ["checkouts", "applications", "questions", "waitlist"].flatMap((purge) =>
+    expect(JSON.parse(body)).toEqual({ checkouts: null, applications: null, questions: null, waitlist: null, renewals: null });
+    const lines = ["checkouts", "applications", "questions", "waitlist", "renewals"].flatMap((purge) =>
       ["cron purge failed", "cron purge failure not recorded"].map((line) => [line, { purge, error: "Error", code: "ECONNREFUSED" }]),
     );
     expect(log.mock.calls).toEqual(lines);

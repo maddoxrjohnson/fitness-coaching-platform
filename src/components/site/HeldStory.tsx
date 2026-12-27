@@ -49,7 +49,7 @@ export default function HeldStory({ values, children }: { values: MethodValues; 
       totals: ms(cs, "--duration-totals", 700),
     };
     const lis = [...sec.querySelectorAll<HTMLElement>(".bw > li")];
-    // Phones only: the row of step names, and the element sized 75svh (in --sv, frozen) that gives the step in px.
+    // Phones only: the row of step names, and the element sized 50svh (in --sv, frozen) that gives the step in px.
     const words = [...sec.querySelectorAll<HTMLElement>(".bw-row > li")];
     const len = sec.querySelector<HTMLElement>(".ph-len");
     const pin = sec.querySelector<HTMLElement>(".pin");

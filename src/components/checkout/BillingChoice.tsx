@@ -44,7 +44,7 @@ export default function BillingChoice({
             <span className="font-medium">{BILLING_LABELS[b]}</span>
             <span>
               {billingTerms(b, months, total)}
-              {b === "renew" ? " The first term starts the day you pay. You can cancel online any time." : null}
+              {b === "renew" ? " The first term starts on the day your coaching starts, which I'll message you. If you still have paid time left, it starts the day you pay. You can cancel online any time." : null}
             </span>
           </span>
         </label>

@@ -8,8 +8,10 @@ import { convertApplication, linkApplication } from "@/lib/applications/convert"
 import { saveApplicationNote, setApplicationStatus } from "@/lib/applications/store";
 import { requireCoach } from "@/lib/auth";
 import { markPipelineSeen } from "@/lib/billing/payment-notice";
+import { renewingPlans } from "@/lib/billing/renewing";
 import { reopenStage } from "@/lib/clients/reopen";
 import { setClientStage } from "@/lib/clients/stage";
+import { hasEnded } from "@/lib/clients/stage-labels";
 import { getNow, isDemo } from "@/lib/demo";
 import { loggedNull, safeAction, safeVoidAction } from "@/lib/log/safe-action";
 import { deleteApplication, deleteClient } from "@/lib/people/delete";
@@ -23,6 +25,8 @@ import type { SettingsFormState } from "./form-state";
 // Server actions are public endpoints: each one re-checks access and re-validates its own input.
 // Each is wrapped (src/lib/log/safe-action.ts) so an unhandled failure logs only its error name and code, never a query's
 // parameters.
+
+const STILL_RENEWS = "Stripe still renews their plan and will charge them again: cancel it in Stripe. Billing on their page has the link.";
 
 // The Pipeline page and the nav's new-applications count.
 function revalidatePipeline() {
@@ -94,13 +98,18 @@ export const setClientStageAction = safeAction("setClientStageAction", async (_p
   await requireCoach();
   if (isDemo()) return { status: "error", message: "Stages cannot be changed in the shared demo." };
   const clientId = String(formData.get("clientId") ?? "");
-  const result = await setClientStage(await getDb(), clientId, formData.get("stage"));
+  const db = await getDb();
+  const stage = String(formData.get("stage") ?? "");
+  const result = await setClientStage(db, clientId, stage);
   if (!result.ok) return { status: "error", message: result.message };
   if (result.changed) {
     revalidatePipeline();
     revalidatePath(`/app/clients/${clientId}/checkins/settings`);
   }
-  return { status: "saved", message: result.changed ? "Stage saved." : "No changes to save." };
+  const saved = result.changed ? "Stage saved." : "No changes to save.";
+  // Said even when nothing changed, so saving again is a way to check. The app's Stripe key can only read, so he cancels it there.
+  const renews = hasEnded(stage) && (await renewingPlans(db, clientId)).length > 0;
+  return { status: "saved", message: renews ? `${saved} ${STILL_RENEWS}` : saved };
 });
 
 /** Reopens an archived client, at "paid" while their plan still runs, else at "approved" (see reopenStage). */

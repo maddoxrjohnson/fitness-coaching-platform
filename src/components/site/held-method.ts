@@ -13,7 +13,7 @@ import {
 /** The slip a count runs on: the held slip, or the Nutrition step's own slip in the stacked layout. */
 export type Target = "held" | "stacked";
 
-/** Which held layout is in force: large screens (progress in quarters) or phones (whole steps of 75svh). */
+/** Which held layout is in force: large screens (progress in quarters) or phones (whole steps of 50svh). */
 export type Held = "desk" | "phone";
 
 export type MethodValues = { rows: Quad[]; totals: Quad; after: Quad };
@@ -33,7 +33,7 @@ export interface MethodPort {
   ownTop(): number;
   /** Follow the held layout's size changes (the arrow's places; on phones the slip's scale and the step), or stop. */
   trackLayout(held: Held | null): void;
-  /** On phones: the step's height in px, last measured from an element sized 75svh (in --sv, frozen at load). */
+  /** On phones: the step's height in px, last measured from an element sized 50svh (in --sv, frozen at load). */
   step(): number;
   /** On phones: the pinned content's height in px (100svh in --sv, not innerHeight), last measured on resize. */
   pinHeight(): number;

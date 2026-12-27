@@ -9,7 +9,7 @@ import { errorReason, redact } from "./google-api";
 import { DAY_TAB } from "./day-tab-cells";
 import { type ConditionalFormatRule, changedFoodRows, highlightProblems, highlightRequests } from "./highlight";
 import { highlightBaseline } from "./highlight-baseline";
-import { NotFileOwner, fileOwnerEmail, protectionRequests, withoutOwner } from "./protection";
+import { FileInTrash, NotFileOwner, fileOwnerEmail, protectionRequests, withoutOwner } from "./protection";
 import { type ClientFileMeta, MANAGED_CELL_PROBLEM, checkClientFile, clientFileMeta, errorCells, fileStateProblems, problemList } from "./sheet-check";
 import { type SheetsRequest, assertClientFileWrites, assertManagedFormulasComplete, buildCellWrites } from "./sheet-write";
 import { trainingRowsToShow } from "./training-cells";
@@ -52,7 +52,7 @@ export async function oneSheetWritePerClient<T>(clientId: string, busy: T, run: 
  * Before writing it checks everything about the file that can be known without writing (see `fileStateProblems`: the
  * nine client tabs and no other, time zone, locale and a formula in every managed cell; and no `#REF!` already
  * showing), so it cannot write into some other sheet. That reads the file's metadata once, then the file's owner
- * (`fileOwnerEmail`, refused unless it is the coaching account). Protection is not a reason to refuse: the write sets
+ * (`fileOwnerEmail`, refused unless it is the coaching account, or if the file is in the trash). Protection is not a reason to refuse: the write sets
  * it. The write is one batch, which Google applies all or not at all: the cell writes, then each client tab's
  * protection where it differs from the app's (`protectionRequests`: one coach-only rule per tab with only the
  * client's input cells open; none when the tab already matches), then each day tab's change highlight
@@ -122,6 +122,7 @@ async function update(db: Db, connect: () => Promise<GoogleApi>, clientId: strin
     requests = [...buildCellWrites(meta.tabIds, writes, shownRows), ...protection, ...highlightRequests(meta.tabIds, meta.conditionalFormats, changed)];
   } catch (e) {
     if (e instanceof NotFileOwner) return { ok: false, message: "The coaching account does not own this sheet, so the app cannot set its protection and nothing was written." };
+    if (e instanceof FileInTrash) return { ok: false, message: "This sheet is in the coaching Drive's trash, so nothing was written. Restore it first, then press Update sheet again." };
     return { ok: false, message: `The sheet could not be read, so nothing was written (${why(e)}).` };
   }
 

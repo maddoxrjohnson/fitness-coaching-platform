@@ -54,7 +54,7 @@ type Fake = {
   tabs?: string[]; readBack?: "ok" | "wrong"; errorsBefore?: unknown[][]; errorsAfter?: unknown[][]; shared?: boolean;
   timeZone?: string; locale?: string; before?: Record<string, FakeCell>; after?: Record<string, FakeCell>;
   failRead?: boolean; failWrite?: boolean; failMetaRead?: number; hiddenRows?: string[]; ignoreShownRows?: boolean;
-  rules?: (tab: FakeTab) => ProtectedRange[]; afterRules?: (tabs: FakeTab[]) => void; owners?: unknown[]; writeError?: string;
+  rules?: (tab: FakeTab) => ProtectedRange[]; afterRules?: (tabs: FakeTab[]) => void; owners?: unknown[]; trashed?: boolean; writeError?: string;
   highlights?: Record<string, ConditionalFormatRule[]>; beforeHighlights?: (rules: Record<string, ConditionalFormatRule[]>) => void; afterHighlights?: (rules: Record<string, ConditionalFormatRule[]>) => void;
 };
 
@@ -95,7 +95,7 @@ function applyConditionalFormatRequest(rules: Record<string, ConditionalFormatRu
  * the file's metadata reads throw. `hiddenRows` are rows the file hides (by `rowKey`), which a request that shows
  * them unhides unless `ignoreShownRows`. Each tab's protection is the app's rule (see `appProtectionRule`) unless
  * `rules` gives it others; the batch's protection requests change it, and `afterRules` then changes it again. The
- * file's owner is the coaching account, `OWNER`, unless `owners` says otherwise.
+ * file's owner is the coaching account, `OWNER`, unless `owners` says otherwise, and it is in the trash only when `trashed` says so.
  */
 function fakeGoogle(opts: Fake = {}) {
   const calls: { method: string; url: string; body?: unknown }[] = [];
@@ -133,7 +133,7 @@ function fakeGoogle(opts: Fake = {}) {
       return {};
     }
     if (method === "GET" && opts.failRead) throw new Error("GET -> 503");
-    if (url.includes("fields=owners")) return { owners: opts.owners ?? [{ emailAddress: OWNER, me: true }] };
+    if (url.includes("fields=owners")) return { owners: opts.owners ?? [{ emailAddress: OWNER, me: true }], trashed: opts.trashed ?? false };
     if (url.includes("/permissions")) {
       return { permissions: [{ type: "user", role: "owner", emailAddress: "coach@example.com" }, ...(opts.shared ? [{ type: "user", role: "writer", emailAddress: "client@example.com" }] : [])] };
     }
@@ -589,6 +589,14 @@ describe("updateClientSheet", () => {
         expect(await update(api)).toEqual({ ok: false, message: "The coaching account does not own this sheet, so the app cannot set its protection and nothing was written." });
         expect(calls.every((c) => c.method === "GET")).toBe(true);
       }
+      await expectNothingRecorded();
+    });
+
+    it("refuses without writing when the sheet is in the Drive trash", async () => {
+      await linkSheet();
+      const { api, calls } = fakeGoogle({ trashed: true });
+      expect(await update(api)).toEqual({ ok: false, message: "This sheet is in the coaching Drive's trash, so nothing was written. Restore it first, then press Update sheet again." });
+      expect(calls.every((c) => c.method === "GET")).toBe(true);
       await expectNothingRecorded();
     });
   });

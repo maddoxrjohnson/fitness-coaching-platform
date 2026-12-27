@@ -1,11 +1,14 @@
 import { fmtDate, money, planLabel, priceLabel } from "@/lib/billing/format";
 import { billingStateLabel } from "@/lib/billing/state";
 import type { BillingPanel as Panel } from "@/lib/billing/summary";
+import { STAGE_LABELS } from "@/lib/clients/stage-labels";
 import { isDemo } from "@/lib/demo";
+import StartDateForm from "./billing/StartDateForm";
 import StripeLinkFlow from "./billing/StripeLinkFlow";
 
 /**
- * The client's plan, price, paid-through date, billing state, latest payments, a link to the customer in Stripe, and
+ * The client's plan, price, paid-through date, billing state, start date (for a sign-up whose paid time can count from
+ * one), latest payments, a link to the customer in Stripe, and
  * Link to Stripe (or Refresh from Stripe) to record their Stripe history (not in the demo, which has no Stripe behind it).
  * The flow is keyed by the client, so moving to another client's page never carries a half-done link over.
  */
@@ -30,9 +33,17 @@ export default function BillingPanel({ clientId, billing }: { clientId: string; 
         <dt className="dash-muted">Status</dt>
         <dd className={problem ? "m-0 text-[length:var(--text-caption)] font-medium text-[var(--color-error)]" : "m-0"}>{billingStateLabel(billing.state)}</dd>
       </dl>
+      {billing.start ? <StartDateForm key={`start-date-${clientId}`} clientId={clientId} start={billing.start} failing={problem} /> : null}
       {billing.renewing.length > 0 ? (
         <div className="text-[14px]">
-          {onlyPlanLeft ? (
+          {billing.endedStage ? (
+            <>
+              <p className="m-0 mb-1 font-medium text-[var(--color-error)]">
+                They are at {STAGE_LABELS[billing.endedStage]}, but Stripe still renews {billing.renewing.length === 1 ? "their plan" : `${billing.renewing.length} plans for them`}.
+              </p>
+              <p className="dash-muted m-0 mb-1 text-[13px]">Cancel {billing.renewing.length === 1 ? "it" : "them"} in Stripe, or they are charged again. If they are still a client, change their stage instead.</p>
+            </>
+          ) : onlyPlanLeft ? (
             <p className="m-0 mb-1">
               The plan above has ended or is set to cancel. They still have this plan
               {billing.renewing[0].failing ? ", but its last renewal payment failed. Check it in Stripe." : ", which Stripe keeps renewing. Nothing to do if they are keeping it."}

@@ -9,8 +9,8 @@ import type { SheetsRequest } from "./sheet-write";
 /** The PNG the Dashboard's logo bar shows; `=IMAGE()` can show it only once it is live. */
 export const LOGO_URL = "https://777training.com/brand/logo-wordmark-on-dark-675.png";
 /**
- * Dashboard A1's formula in the logo bar: mode 1, fit to the cell keeping its shape. Mode 4 at a set size (the
- * site header's 44 x 225 px) was resized by Google and looked soft on a laptop scaled to 150%.
+ * Dashboard A1's formula in the logo bar: mode 1, fit to the cell keeping its shape. Mode 4 at a set size (44 x
+ * 225 px, the site header's size at the time) was resized by Google and looked soft on a laptop scaled to 150%.
  */
 export const LOGO_FORMULA = `=IMAGE("${LOGO_URL}", 1)`;
 /** The bar's earlier formula: a bar holding it is rewritten to `LOGO_FORMULA` (A1's formula only). */

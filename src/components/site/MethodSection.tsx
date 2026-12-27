@@ -7,7 +7,7 @@ const CHAPTERS = [
   {
     word: "Sign up",
     title: "You sign up",
-    body: "Pick a plan and pay, then tell me about your goals, schedule, preferences, and experience on a short form.",
+    body: "Pick a plan and pay, then tell me about your goals, food, schedule and health on a form. If I can't take you on, you get a full refund.",
   },
   {
     word: "Nutrition",
@@ -22,7 +22,7 @@ const CHAPTERS = [
   {
     word: "Adjust",
     title: "Weekly updates.",
-    body: "You check in with photos and a short update. I read it, decide what changes, and write the changes into your plan. Every change is logged with the old value and the new value.",
+    body: "You check in with photos and a short update. I read it and write every change into your plan. Your photos are never posted without your written permission.",
   },
 ];
 

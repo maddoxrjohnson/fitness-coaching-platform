@@ -1,6 +1,7 @@
 import { and, eq, sql } from "drizzle-orm";
 import { checkouts, clients, intakes } from "../../db/schema";
 import { lockEmail } from "../applications/convert";
+import { canonicalZone } from "../applications/validate";
 import type { Db } from "../../db/types";
 import { INTAKE_FORM_VERSION } from "./questions";
 import { hashIntakeToken } from "./token";
@@ -23,6 +24,9 @@ export type IntakeLinkState = "invalid" | "confirming" | "repeat" | "submitted" 
  */
 export const INTAKE_LINK_TTL_MS = 14 * 86_400_000;
 
+/** What an intake link's form can say about its payment. */
+export type IntakePayment = "waitlist" | "settling" | "paid";
+
 type LinkedCheckout = {
   id: string;
   email: string;
@@ -30,6 +34,7 @@ type LinkedCheckout = {
   createdAt: Date;
   intakeNeeded: boolean | null;
   intakeTokenAt: Date;
+  timezone: string;
 };
 
 /**
@@ -87,17 +92,26 @@ const linked = {
   createdAt: checkouts.createdAt,
   intakeNeeded: checkouts.intakeNeeded,
   intakeTokenAt: checkouts.intakeTokenAt,
+  timezone: checkouts.timezone,
 };
 
+/** The day the checkout's link stops working, as the payer's calendar has it: "January 6". */
+function lastDayOf({ intakeTokenAt, timezone }: Pick<LinkedCheckout, "intakeTokenAt" | "timezone">): string {
+  const end = new Date(intakeTokenAt.getTime() + INTAKE_LINK_TTL_MS);
+  return new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", timeZone: canonicalZone(timezone) ?? "UTC" }).format(end);
+}
+
 /**
- * What the /intake page shows for a link's token at `now`, and whether the link is a waitlist entry's (the form then
- * says no payment was taken). Reads only.
+ * What the /intake page shows for a link's token at `now`, and what its form says about the payment: `waitlist`, none was
+ * taken; `settling`, a bank payment is on its way; `paid`, it went through. `lastDay` is the day the link stops working.
+ * Both are null for a link that is not known or not paid yet. Reads only.
  */
-export async function intakeLink(db: Db, token: unknown, now: Date = new Date()): Promise<{ state: IntakeLinkState; waitlist: boolean }> {
+export async function intakeLink(db: Db, token: unknown, now: Date = new Date()): Promise<{ state: IntakeLinkState; payment: IntakePayment | null; lastDay: string | null }> {
   const hash = hashIntakeToken(token);
-  if (!hash) return { state: "invalid", waitlist: false };
-  const [checkout] = await db.select(linked).from(checkouts).where(eq(checkouts.intakeTokenHash, hash));
-  return { state: await stateOf(db, checkout, now), waitlist: checkout?.status === "waitlist" };
+  const [checkout] = hash ? await db.select(linked).from(checkouts).where(eq(checkouts.intakeTokenHash, hash)) : [];
+  const state = await stateOf(db, checkout, now);
+  if (!checkout || checkout.status === "open") return { state, payment: null, lastDay: null };
+  return { state, payment: checkout.status === "pending" ? "settling" : checkout.status, lastDay: lastDayOf(checkout) };
 }
 
 /** What the /intake page shows for a link's token at `now`. Reads only. */

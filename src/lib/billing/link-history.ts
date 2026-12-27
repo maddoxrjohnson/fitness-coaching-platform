@@ -1,5 +1,5 @@
 import type Stripe from "stripe";
-import { idOf, invoiceMonths, invoiceSubscription } from "./stripe-objects";
+import { idOf, invoiceMonths, invoiceSubscription, isMovedRenewalInvoice } from "./stripe-objects";
 
 // Linking a client to their Stripe history starts here: what it may ask Stripe, and what a customer or a guest has paid.
 // Then ./link-search finds who the client is in Stripe, ./link-plan works out what to record, and ./link records it.
@@ -48,6 +48,8 @@ export type HistoryInvoice = {
   /** The months it covers, from its lines (invoiceMonths, ./stripe-objects); null without lines. */
   months: number | null;
   paidAt: Date;
+  /** Whether it is the $0 one Stripe makes when a renewal is moved; a link leaves out those we caused (./link). */
+  movedRenewal: boolean;
 };
 
 /**
@@ -130,7 +132,7 @@ export async function readStripeHistory(stripe: CoachStripe, opts: { customerId:
       const subscriptionId = invoiceSubscription(inv);
       if (subscriptionId) {
         const lineEnds = (inv.lines?.data ?? []).map((l) => l.period?.end).filter((e): e is number => typeof e === "number");
-        invoices.push({ id: inv.id, amountCents, currency, subscriptionId, lineEnds, months: invoiceMonths(inv), paidAt });
+        invoices.push({ id: inv.id, amountCents, currency, subscriptionId, lineEnds, months: invoiceMonths(inv), paidAt, movedRenewal: isMovedRenewalInvoice(inv) });
       } else if (amountCents > 0) {
         oneOffs.push({ id: inv.id, amountCents, currency, paidAt });
       }

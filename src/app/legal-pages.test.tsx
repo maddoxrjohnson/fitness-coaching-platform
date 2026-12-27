@@ -82,11 +82,12 @@ describe.each([
 describe("the terms page", () => {
   it("names the three terms, both ways to pay, and what renews", () => {
     const html = renderToStaticMarkup(<TermsPage />).replace(/\s+/g, " ");
-    expect(html).toContain("Last updated 21 December 2026");
+    expect(html).toContain("Last updated 22 December 2026");
     // Charged when they pay, not when the term starts: a term paid once early starts later.
     expect(html).toContain("1 month, 3 months or 6 months. The price of the whole term is charged at checkout, where you choose one of two ways to pay:");
     expect(html).toContain("Renew automatically: a subscription. At the end of each term it renews for another term of the same length");
     expect(html).toContain("Pay once: one payment for one term. It does not renew, and you are not charged again.");
+    expect(html).toContain("Your first term starts on the day your coaching starts, not the day you pay. I choose that day by when your plan can be ready, and I message it to you.");
     expect(html.replace(/\s+/g, " ")).toContain(
       "a plan that renews starts the day you pay, and the days you have left are not added to it. A term paid once is added to the time you have left.",
     );
@@ -105,6 +106,7 @@ describe("the privacy page's cookies and tracking section", () => {
     expect(html).toContain("The site sets no cookies for visitors.");
     expect(html).toContain("what you typed is kept in that browser tab");
     expect(html).toContain("your answers, health answers included, are kept in that browser tab");
+    expect(html).toContain("When you continue to payment, your name, email address, phone number and time zone are kept in that browser tab");
     expect(html).toContain("it counts page views with Vercel Web Analytics, run by the company that hosts the website.");
     expect(html).toContain("(without anything after a \u201c?\u201d)");
     expect(html).toContain("your approximate location (country, region and city)");
@@ -112,7 +114,7 @@ describe("the privacy page's cookies and tracking section", () => {
     expect(html).toContain("each visit&#x27;s session is discarded after 24 hours");
     expect(html).toContain("does not identify you personally");
     expect(html).not.toContain("There are no analytics");
-    expect(html).toContain("Last updated 21 December 2026");
+    expect(html).toContain("Last updated 22 December 2026");
     // The page names the host twice: here and in the providers list (the marketing test below keeps Neon and the exports
     // off it).
     expect(html.match(/Vercel/g)).toHaveLength(2);

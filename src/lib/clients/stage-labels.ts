@@ -16,3 +16,4 @@ export const ONBOARDING: readonly Stage[] = ["approved", "paid", "plan_in_progre
 
 /** Stages where coaching has ended; the 12-month deletion clock runs from the move into one of them. */
 export const ENDED: readonly Stage[] = ["lapsed", "archived"];
+export const hasEnded = (stage: string): stage is "lapsed" | "archived" => (ENDED as readonly string[]).includes(stage);

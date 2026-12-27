@@ -11,21 +11,16 @@ describe("the home page", () => {
     expect(html).not.toContain('id="apply"');
     expect(html).not.toContain('href="#apply"');
     expect(html).not.toMatch(/<form/);
-    // One "Apply" button: the header's, which leads to the plans, not to a form. The FAQ's prose ("Before you apply.",
-    // "when you apply") is not a link.
-    expect(html.match(/>Apply</g)).toHaveLength(1);
-    // Every "apply" on the page, so new wording is a deliberate change: the header button, "Before you apply." and
-    // "when you apply" ("application" does not match).
-    expect(html.match(/\bapply\b/gi)).toHaveLength(3);
-    expect(html).not.toMatch(/href="[^"]*apply/i);
-    expect(html).toMatch(/href="#pricing"[^>]*>Apply</);
-    expect(html.match(/href="#pricing"[^>]*>See plans</g)).toHaveLength(1);
+    // Nobody applies: people pick a plan and pay, so no button or sentence says "apply" or "application".
+    expect(html).not.toMatch(/\bappl(y|ication)\b/i);
+    // See plans: in the header, on the first screen, after the process and under the FAQ.
+    expect(html.match(/<a class="btn btn-p" href="#pricing">See plans</g)).toHaveLength(4);
     expect(html).toContain('id="how-it-works"');
     expect(html.match(/href="#how-it-works"/g)).toHaveLength(2);
     expect(html).not.toContain("#method");
     expect(html).toContain('aria-label="Example nutrition plan, training day"');
     expect(html).toContain("You sign up");
-    expect(html).toContain("Pick a plan and pay, then tell me about your goals, schedule, preferences, and experience on a short form.");
+    expect(html).toContain("Pick a plan and pay, then tell me about your goals, food, schedule and health on a form. If I can&#x27;t take you on, you get a full refund.");
     expect(html).not.toContain("I read every one myself");
   });
 });
@@ -42,19 +37,17 @@ describe("the home page's About and FAQ", () => {
     expect(texts("h1")).toEqual(["Hit your goals."]);
     expect(texts("h2")).toContain("Meet the coach");
     expect(texts("h2")).not.toContain("One coach. No assistants.");
-    expect(texts("h2")).toContain("Before you apply.");
-    // The moving tape has a stop button with a name, outside the strip screen readers skip.
-    expect(h).toMatch(/<\/div><button type="button" class="tape-btn">Pause<span class="sr-only"> the moving strip<\/span><\/button>/);
+    expect(texts("h2")).toContain("Before you sign up.");
     expect(h).toContain("guidance I&#x27;ve received from peers, competitors, and coaches.");
     expect(h).toContain("so you can reach your fitness goals as efficiently and sustainably as possible.");
     // One h1 on the page.
     expect(h.match(/<h1/g)).toHaveLength(1);
-    // The first screen's label names the coach; the photo caption, the intro, section numbers and figure label are gone.
-    expect(h).toContain('<p class="lbl"><span>Maddox Johnson, <span class="whitespace-nowrap">Natural Pro Bodybuilder</span></span></p>');
-    expect(h.match(/Natural Pro Bodybuilder/g)).toHaveLength(1);
-    expect(h).toContain('<p class="cred">Every program is tailored to your needs.</p>');
+    // The first screen says what is on sale, in the coach's words. No text on the page says who is in a
+    // photo (the alt texts still do), and the moving banner is gone.
+    expect(h).toContain('<p class="offer">1-on-1 online coaching</p>');
+    expect(h).toContain('<p class="cred">Training and meals written for you, adjusted as your body responds.</p>');
     expect(h).toContain("<span>FAQ</span>");
-    for (const gone of ["Fig. 1", ">02<", ">04<", "<span>About</span>", "<span>Questions</span>", "On stage, second from left", "ph-cap", "Contest prep and fitness coaching", "I coach natural physique"]) {
+    for (const gone of ["Fig. 1", ">02<", ">04<", "<span>About</span>", "<span>Questions</span>", "On stage, second from left", "ph-cap", "Natural Pro Bodybuilder", "Every program is tailored", "Cardio Targets", 'class="tape', "Contest prep and fitness coaching", "I coach natural physique"]) {
       expect(h, gone).not.toContain(gone);
     }
     // About sits between How it works and Pricing, the FAQ after Pricing.
@@ -64,22 +57,22 @@ describe("the home page's About and FAQ", () => {
     expect(at('id="pricing"')).toBeLessThan(at('id="faq"'));
   });
 
-  it("puts the credit above the bio in one full-width cell, Apply first in the header and the wordmark in the footer", () => {
+  it("puts the credit above the bio in one full-width cell, See plans first in the header and the wordmark in the footer", () => {
     const h = html();
     const about = h.slice(h.indexOf('id="about"'), h.indexOf('id="pricing"'));
     expect(about).toMatch(/<div class="c s12"><p class="cred">OCB Pro Bodybuilder<\/p><p class="bio sd">/);
     expect(about).not.toMatch(/class="c s[57]"/);
-    // Apply comes first; the CSS hides only the .nl text links on phones, so it stays the one that shows.
+    // See plans comes first; the CSS hides only the .nl text links on phones, so it stays the one that shows.
     const nav = h.match(/<nav class="hd-nav"[^>]*>(.*?)<\/nav>/)?.[1] ?? "";
     const links = [...nav.matchAll(/<a class="([^"]+)" href="([^"]+)">(.*?)<\/a>/g)].map((m) => [m[1], m[2], m[3].replace(/<[^>]+>/g, "")]);
     expect(links).toEqual([
-      ["btn btn-p", "#pricing", "Apply"],
+      ["btn btn-p", "#pricing", "See plans"],
       ["nl", "#how-it-works", "How it works"],
       ["nl", "#about", "About"],
-      ["nl", "#pricing", "Pricing"],
+      ["nl", "#faq", "FAQ"],
     ]);
     const footer = h.slice(h.indexOf('<footer class="ft sec">'));
-    expect(footer).toMatch(/<div class="c s12 ft-logo-c"><img alt="777 Training and Nutrition"[^>]*width="225" height="44"[^>]*class="ft-logo"[^>]*logo-wordmark-on-dark\.svg/);
+    expect(footer).toMatch(/<div class="c s12 ft-logo-c"><img alt="777 Training and Nutrition"[^>]*width="216" height="44"[^>]*class="ft-logo"[^>]*logo-wordmark-on-dark\.svg/);
     expect(h).not.toContain("logo-full-on-dark");
   });
 
@@ -121,12 +114,18 @@ describe("the home page's About and FAQ", () => {
     expect(h).toContain("I don&#x27;t give PED guidance or advice.");
     expect(h).toContain("fully customized to your goals, needs, and preferences.");
     expect(h).toContain("take your progress photos, and fill out a short questionnaire");
-    expect(h).toContain("I&#x27;ll reach out as soon as a spot opens.");
-    expect(h).toMatch(/To start, pick a plan\.<\/p><a [^>]*href="#pricing"[^>]*>See pricing</);
+    // The waitlist is explained after the checkout form is sent, not here.
+    expect(h).not.toMatch(/waitlist|spots are full|spot opens/i);
+    expect(h).toContain("They are never posted without your written permission.</p>");
+    expect(h).toContain("I&#x27;ll tell you and refund you in full.</p>");
   });
 
-  it("ends How do I reach you? with the approved line and an Ask a question pill to /ask", () => {
-    expect(html()).toMatch(/>See pricing<\/a><p>Still have a question\? Ask me directly\.<\/p><a class="btn" href="\/ask">Ask a question<\/a>/);
+  it("answers How do I reach you? and ends the FAQ with the plans and an Ask a question button, always in view", () => {
+    const h = html();
+    expect(h).toContain("send me a question or request a free 15-minute call, and I&#x27;ll reply by email. Once you&#x27;re a client, message me on WhatsApp.</p>");
+    // After the last question, not inside a closed one.
+    const end = h.slice(h.lastIndexOf("</details>"));
+    expect(end).toMatch(/<p class="cred">Ready, or still not sure\?<\/p><div class="ctas"><a class="btn btn-p" href="#pricing">See plans<.*?<a class="btn" href="\/ask">Ask a question<\/a>/);
   });
 });
 
@@ -222,7 +221,7 @@ describe("the home page's method", () => {
     const intake = chapters.slice(chapters.indexOf('aria-label="Example intake form"'), chapters.indexOf('aria-label="Example nutrition plan'));
     const rows = [...intake.matchAll(/<dt>([^<]*)<\/dt><dd>([^<]*)<\/dd>/g)].map((m) => [m[1], m[2]]);
     expect(rows).toEqual([
-      ["Goal", "Contest prep"],
+      ["Goal", "Fat loss"],
       ["Training", "5 days a week"],
       ["Schedule", "Lifts at 6 am"],
       ["Check-in day", "Monday"],
@@ -241,26 +240,12 @@ describe("the home page's method", () => {
     // there but off, holding Nutrition's label and final numbers for the motion.
     const held = method.slice(method.indexOf('<div class="st-r">'));
     expect(method.indexOf('<div class="st-r">')).toBeGreaterThan(method.indexOf("</ol>", method.indexOf('<ol class="bw"')));
-    // "About your coach" sits just after the section, outside the phone hold.
-    expect(method.indexOf('<p class="story-about">')).toBeGreaterThan(method.indexOf("</section>"));
+    // See plans and "About your coach" sit just after the section, outside the phone hold.
+    expect(method.indexOf('<div class="ctas story-go">')).toBeGreaterThan(method.indexOf("</section>"));
     expect(held.match(/class="pl( on)?"/g)).toEqual(['class="pl on"', 'class="pl"', 'class="pl"', 'class="pl"']);
     expect(held).toMatch(/<div class="o-st off"><p class="o-sl">Meal 2 total<\/p><p class="o-sv" aria-hidden="true"><span><b>62<\/b>.*?<b>88<\/b>.*?<b>17<\/b>.*?<b>753<\/b>/);
     expect(held.match(/class="o-st/g)).toHaveLength(1);
     expect(held.match(/class="stamp/g)).toHaveLength(1);
     expect(method).toMatch(/<svg class="bw-ar"[^>]*aria-hidden="true"/);
-  });
-
-  it("hides the moving tape from screen readers and gives them its seven items once, in a hidden list after it", () => {
-    const h = html();
-    const tape = h.match(/<div class="tape"[^>]*>/)?.[0];
-    expect(tape).toContain('aria-hidden="true"');
-    const items = ["Training Programs", "Meal Plans", "Cardio Targets", "Step Counts", "Form Checks", "Supplementation Guidance", "Tailored To Your Needs"];
-    const strip = h.match(/<div class="mq-t">(.*?)<\/div><\/div><\/div>/)?.[1] ?? "";
-    const shown = [...strip.matchAll(/<span class="mq-i">([^<]*)<\/span>/g)].map((m) => m[1]);
-    expect(shown).toEqual([...items, ...items]);
-    expect(strip.match(/class="mq-dot"/g)).toHaveLength(14);
-    expect(h).toContain(`<ul class="sr-only" role="list">${items.map((i) => `<li>${i}</li>`).join("")}</ul>`);
-    expect(h).not.toContain("Meal total P");
-    expect(h.indexOf('<ul class="sr-only" role="list">')).toBeGreaterThan(h.indexOf('class="tape-btn"'));
   });
 });

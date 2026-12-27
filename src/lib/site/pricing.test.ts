@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { PRICING, TERMS, formatPrice, monthsLabel, termTotal, validatePricing } from "./pricing";
+import { PRICING, TERMS, formatPrice, monthsLabel, termSaving, termTotal, validatePricing } from "./pricing";
 
 describe("pricing", () => {
   it("formats whole dollars", () => {
@@ -7,6 +7,10 @@ describe("pricing", () => {
   });
   it("charges each term in full: $150, $420 and $750", () => {
     expect(TERMS.map((t) => termTotal(PRICING, t))).toEqual([150, 420, 750]);
+  });
+  it("works out what a term saves against the 1 month price, never less than nothing", () => {
+    expect(TERMS.map((t) => termSaving(PRICING, t))).toEqual([0, 30, 150]);
+    expect(TERMS.map((t) => termSaving({ ...PRICING, perMonth: { 1: 100, 3: 100, 6: 110 } }, t))).toEqual([0, 0, 0]);
   });
   it("names a term", () => {
     expect(TERMS.map(monthsLabel)).toEqual(["1 month", "3 months", "6 months"]);

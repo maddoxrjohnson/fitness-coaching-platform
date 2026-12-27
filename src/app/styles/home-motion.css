@@ -1,30 +1,5 @@
 /* The home page's motion (brand guide, "Motion"). */
 
-/* The tape's stop button is there for the keyboard only: unseen, and not in a tap's way, until it has keyboard focus.
-   It sits over the strip's right end, so showing it moves nothing. It exists only with the motion. */
-.tape-row {
-  position: relative;
-}
-.tape-btn {
-  display: none;
-  position: absolute;
-  top: 0;
-  right: 0;
-  bottom: 1px;
-  padding: 0 16px;
-  border-left: 1px solid var(--color-border);
-  background: var(--color-bg);
-  color: var(--color-text-muted);
-  font: var(--font-weight-semibold) 13px/1 var(--font-text);
-  letter-spacing: 0.1em;
-  text-transform: uppercase;
-  opacity: 0;
-  pointer-events: none;
-}
-.tape-btn:focus-visible {
-  opacity: 1;
-  outline-offset: -3px;
-}
 /* The header can hide with reduced motion too, just without the slide. */
 .hd.up {
   transform: translateY(-100%);
@@ -73,10 +48,14 @@ html.lenis {
     animation: m-rise var(--duration-reveal) var(--ease-out) both;
     animation-delay: calc(150ms + var(--i) * var(--stagger-word));
   }
+  .m .hero .offer,
   .m .hero .cred,
   .m .hero .ctas,
   .m .hero .fact {
     animation: m-fade 800ms var(--ease-out) both;
+  }
+  .m .hero .offer {
+    animation-delay: 420ms;
   }
   .m .hero .cred {
     animation-delay: 520ms;
@@ -92,17 +71,6 @@ html.lenis {
   }
   .m .hero .fact:nth-child(3) {
     animation-delay: 1060ms;
-  }
-
-  /* The tape: the strip is doubled, so half its width is one loop. */
-  .m .mq-t {
-    animation: m-tape var(--duration-tape) linear infinite;
-  }
-  .m .tape-row.paused .mq-t {
-    animation-play-state: paused;
-  }
-  .m .tape-btn {
-    display: block;
   }
 
   /* Pricing: once, 8% into the screen. The receipts take their tilt as they land. */
@@ -352,12 +320,12 @@ html.lenis {
     }
   }
 
-  /* The method, held on phones (brand guide, "Held on phones"): the section is a screen plus four steps of 75svh, its
+  /* The method, held on phones (brand guide, "Held on phones"): the section is a screen plus four steps of 50svh, its
      content sticks, the slip on its spot fills the top row and the step names, headline and line sit under it. Every
      height is in --sv, one svh frozen in px before first paint (the head script, MOTION_GATE in motion.ts) and changed
      only on a new width, a lower height or a much taller one (StableViewport.tsx, svAdopt; 1svh if it never ran, the
      same size). svh alone keeps Safari's address bar from moving it, but an in-app browser (Instagram's) resizes the
-     whole page as its bars hide, and the section's 4.75 screens then pushed everything below it back mid-flick. Held
+     whole page as its bars hide, and the section's 3 screens then pushed everything below it back mid-flick. Held
      only on html.sv-tall, a frozen height of at least 600 px, decided again only on a new width or a desktop resize
      (freezeSv): a live min-height would flip a short phone between held and stacked as the bars move. HeldStory.tsx
      runs the states on the same condition (PHONE_MEDIA with svh, html.sv-tall and html.m). */
@@ -365,7 +333,7 @@ html.lenis {
     @media (max-width: 999.98px) {
       .m.sv-tall .story {
         position: relative;
-        height: calc((100 + 4 * 75) * var(--sv, 1svh));
+        height: calc((100 + 4 * 50) * var(--sv, 1svh));
         /* /#how-it-works lands on the hold itself, not 84 px above it. */
         scroll-margin-top: -84px;
       }
@@ -376,7 +344,7 @@ html.lenis {
         top: 0;
         left: 0;
         width: 1px;
-        height: calc(75 * var(--sv, 1svh));
+        height: calc(50 * var(--sv, 1svh));
         visibility: hidden;
       }
       .m.sv-tall .pin {
@@ -578,10 +546,6 @@ html.lenis {
 
 /* Hovers: only with a mouse or trackpad. */
 @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
-  /* A mouse over the strip pauses it (the keyboard has the button). */
-  .m .tape:hover .mq-t {
-    animation-play-state: paused;
-  }
   .m .btn {
     transition:
       color var(--duration-base) ease,
@@ -639,11 +603,6 @@ html.lenis {
   from {
     opacity: 0;
     transform: translateY(14px);
-  }
-}
-@keyframes m-tape {
-  to {
-    transform: translateX(-50%);
   }
 }
 @keyframes m-draw {

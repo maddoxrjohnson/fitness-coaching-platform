@@ -35,6 +35,14 @@ export function invoiceSubscription(invoice: Stripe.Invoice): string | null {
 }
 
 /**
+ * Whether this is the $0 invoice Stripe sends as paid when a plan's next charge is moved: by moveRenewal (./move-renewal), or
+ * by the coach extending a plan in Stripe himself. Only the caller can tell which, by the checkout's start date. A $0
+ * renewal (a 100% promotion code) has another reason, `subscription_cycle`.
+ */
+export const isMovedRenewalInvoice = (invoice: Pick<Stripe.Invoice, "billing_reason" | "amount_paid">): boolean =>
+  invoice.billing_reason === "subscription_update" && invoice.amount_paid === 0;
+
+/**
  * The client-local date a paid subscription invoice covers up to: the latest end of its lines' service periods (the
  * invoice's own period fields are not the service period), as firstPaidThrough dates a subscription's period end.
  * Without lines, `months` (the plan's term) on from the time already paid for (or today).

@@ -25,17 +25,17 @@ export type CapacityStatus = {
   offered: number;
   /** Waitlist entries with their intake in and no live offer. */
   waiting: number;
-  /** What the site shows now (site_capacity); null when it could not be read. */
+  /** Whether new sign-ups join the waitlist now (site_capacity); null when it could not be read. */
   full: boolean | null;
 };
 
 /**
- * The status line, for example "Spots: 9 of 10 taken, 1 offered, 3 waiting. The site shows: full." With more clients
+ * The status line, for example "Spots: 5 of 6 taken, 1 offered, 3 waiting. New sign-ups join the waitlist." With more clients
  * than the max (it was lowered below them), "Spots: 12 taken, 11 over the max of 1, ..." rather than "12 of 1 taken".
  */
 export function capacityLine(s: CapacityStatus): string {
   const taken = s.max === null ? `${s.taken} taken` : s.taken > s.max ? `${s.taken} taken, ${s.taken - s.max} over the max of ${s.max}` : `${s.taken} of ${s.max} taken`;
   const counts = `${taken}, ${s.offered} offered, ${s.waiting} waiting.`;
   if (s.max === null) return `Spots: ${counts} No limit set.`;
-  return `Spots: ${counts} The site shows: ${s.full === null ? "unknown" : s.full ? "full" : "not full"}.`;
+  return `Spots: ${counts} ${s.full === null ? "Could not check whether new sign-ups can pay" : s.full ? "New sign-ups join the waitlist" : "New sign-ups can pay"}.`;
 }

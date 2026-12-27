@@ -5,26 +5,32 @@ import type { CheckoutState } from "@/app/checkout/actions";
 import { failSoft } from "@/components/form/fail-soft";
 import Field from "@/components/form/Field";
 import Honeypot from "@/components/form/Honeypot";
-import { focusFirstError, keepInTab, openedAfresh, pick, takeKept, typedSoFar } from "@/components/form/keep-typed";
+import { focusFirstError, openedAfresh, pick, typedSoFar } from "@/components/form/keep-typed";
 import { useHydrated } from "@/components/form/use-hydrated";
+import { type HeldEmail, pressSend, suggestedEmail } from "@/lib/applications/email-typo";
 import { canonicalZone } from "@/lib/applications/validate";
-import { type Billing, RELOAD_MESSAGE, SPOT_OPENED, isBilling } from "@/lib/billing/checkout-text";
+import { type Billing, RELOAD_MESSAGE, isBilling } from "@/lib/billing/checkout-text";
 import { INTAKE_DONE } from "@/lib/intake/done-text";
 import { HONEYPOT, honeypotOf } from "@/lib/site/honeypot";
 import { type ZoneGroup, unlistedZone } from "@/lib/site/time-zones";
 import BillingChoice from "./BillingChoice";
+import { DETAILS, type Detail, type Details, forgetDetails, keepDetails, takeDetails } from "./kept-details";
+import TickList from "./TickList";
 
-type Name = "name" | "email" | "phone" | "timezone";
-
-const FIELDS: Record<Name, { label: string; hint?: string }> = {
+const FIELDS: Record<Detail, { label: string; hint?: string }> = {
   name: { label: "Name" },
   email: { label: "Email", hint: "Stripe sends your receipt here." },
-  phone: { label: "Phone", hint: "WhatsApp is how coaching runs, so use the number you have WhatsApp on." },
+  phone: { label: "Phone", hint: "WhatsApp is how coaching runs, so use the number you have WhatsApp on. Outside the US and Canada, start with + and your country code." },
   timezone: { label: "Time zone", hint: "Check-ins are due before noon in your time zone." },
 };
 
-const NAMES = ["name", "email", "phone", "timezone"] as const;
-const KEPT = "checkout-form";
+
+/** Said under the payment button, before anyone leaves for Stripe. */
+const BEFORE_PAYING = [
+  "Card details are entered on Stripe's secure page.",
+  "Next: a form about your goals, food and health, where you pick your check-in day and sign a health waiver.",
+  "Full refund if I can't take you on.",
+];
 
 type Action = (prev: CheckoutState, formData: FormData) => Promise<CheckoutState>;
 
@@ -33,15 +39,12 @@ export const NOT_SENT: CheckoutState = { status: "error", message: RELOAD_MESSAG
 
 const legalLink = "underline underline-offset-4 text-[var(--color-link)]";
 
-type Values = Record<Name, string>;
-
 export default function CheckoutForm({
   action,
   months,
   total,
   demo,
   zones,
-  waitlist = false,
 }: {
   action: Action;
   months: number;
@@ -50,16 +53,38 @@ export default function CheckoutForm({
   demo: boolean;
   /** The time zone menu, built on the server (zoneGroups). */
   zones: ZoneGroup[];
-  /** The spots are full: the form joins the waitlist, and says so to the action. */
-  waitlist?: boolean;
 }) {
   const [safeAction] = useState(() => failSoft(action, NOT_SENT));
   const [state, formAction, pending] = useActionState(safeAction, { status: "idle" } as CheckoutState);
   // Every field lives in state and the form is sent from it: React resets form fields after a form action, and
   // what was typed must survive a failed attempt.
-  const [values, setValues] = useState<Values>({ name: "", email: "", phone: "", timezone: "" });
+  const [values, setValues] = useState<Details>({ name: "", email: "", phone: "", timezone: "" });
   const [agree, setAgree] = useState(false);
   const [billing, setBilling] = useState<Billing | null>(null);
+  // Next keeps this form as it is when a link on the site leads to another plan, so the tick and the way to pay are cleared
+  // whenever the plan or its price changes: each is agreed to for the plan on the page.
+  const plan = `${months} ${total}`;
+  const [shownFor, setShownFor] = useState(plan);
+  if (shownFor !== plan) {
+    setShownFor(plan);
+    setAgree(false);
+    setBilling(null);
+  }
+  // An address with a likely slip in it ("gmial.com") gets a suggestion once they leave the field, and holds the first
+  // send: a receipt and every later message go there. It is never refused, as the address may be right.
+  const [emailLeft, setEmailLeft] = useState("");
+  const [emailHeld, setEmailHeld] = useState<HeldEmail | null>(null);
+  const meantEmail = suggestedEmail(values.email);
+  const askEmail = meantEmail !== null && (emailLeft === values.email || emailHeld?.email === values.email);
+  const emailQuestion = useRef<HTMLSpanElement>(null);
+  const emailInput = useRef<HTMLInputElement>(null);
+  const pressing = useRef(false);
+  // To the question, not its button: another press of Enter there would swap an address that may be right.
+  useEffect(() => {
+    if (!emailHeld) return;
+    emailQuestion.current?.focus({ preventScroll: true });
+    emailQuestion.current?.scrollIntoView({ block: "center" });
+  }, [emailHeld]);
   const form = useRef<HTMLFormElement>(null);
   const summary = useRef<HTMLSpanElement>(null);
   const done = useRef<HTMLParagraphElement>(null);
@@ -72,11 +97,12 @@ export default function CheckoutForm({
   // happen (an extension calling form.submit(), say); Next just renders the page again for it.
   const hydrated = useHydrated();
 
-  // Start from what was typed before the page was ready, or before the reload a failed send asked for. The agreement and
-  // the way to pay are never carried over from an earlier load: they are picked on the page that is sent.
+  // Start from what was typed before the page was ready, before the reload a failed send asked for, or before Stripe's
+  // page. The agreement and the way to pay are never carried over from an earlier load: they are picked on the page that
+  // is sent.
   useLayoutEffect(() => {
     const typed = typedSoFar(form.current?.elements ?? []);
-    const before = { ...pick(NAMES, takeKept(KEPT)), ...pick(NAMES, typed.text) };
+    const before = { ...takeDetails(), ...pick(DETAILS, typed.text) };
     if (Object.keys(before).length) setValues((v) => ({ ...v, ...before }));
     if (!openedAfresh()) return;
     if (typed.ticked.agree) setAgree(true);
@@ -84,10 +110,14 @@ export default function CheckoutForm({
     if (isBilling(picked)) setBilling(picked);
   }, []);
 
-  const mustReload = state.status === "error" && (state.message === RELOAD_MESSAGE || state.message === SPOT_OPENED);
+  const mustReload = state.status === "error" && state.message === RELOAD_MESSAGE;
   useEffect(() => {
-    if (mustReload) keepInTab(KEPT, values);
+    if (mustReload) keepDetails(values);
   }, [mustReload, values]);
+  // A send that did not leave for Stripe needs no copy of what it kept (onSubmit): the details are still in the form.
+  useEffect(() => {
+    if (state.status !== "idle" && !mustReload) forgetDetails();
+  }, [state, mustReload]);
 
   // The browser knows the visitor's zone; they can still change it. Only fill it while it is empty, and only with a zone
   // the server takes: a browser that cannot tell may say "Etc/Unknown", and then the visitor chooses.
@@ -112,15 +142,20 @@ export default function CheckoutForm({
   const onSubmit = (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (pending) return;
+    const now = Date.now();
+    const press = pressSend(values.email, emailHeld, now);
+    if (press === "hold") setEmailHeld({ email: values.email, at: now });
+    if (press !== "send") return;
     const data = new FormData();
     for (const [k, v] of Object.entries(values)) data.set(k, v);
     if (agree) data.set("agree", "on");
     data.set("months", String(months));
     // Sent even while empty: the action takes a form without the field for a page from before the choice.
     data.set("billing", billing ?? "");
-    if (waitlist) data.set("waitlist", "1");
     // The honeypot is the one field read from the page: people never see it, and bots fill it there.
     data.set(HONEYPOT, honeypotOf(new FormData(e.currentTarget)));
+    // Kept while they are on Stripe's page, so coming back does not empty the form. The intake page removes it.
+    if (!demo) keepDetails(values);
     startTransition(() => formAction(data));
   };
 
@@ -138,22 +173,59 @@ export default function CheckoutForm({
     );
   }
 
-  const set = (n: Name) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setValues((v) => ({ ...v, [n]: e.target.value }));
+  // Leaving the field by pressing something below it: the question waits for that click, as it would push what is being
+  // pressed away from the pointer and the click would be lost. Every browser sends mousedown before it moves the focus.
+  const onPress = () => {
+    pressing.current = true;
+    setTimeout(() => {
+      pressing.current = false;
+    });
+  };
+  const onEmailLeft = () => {
+    const ask = () => setEmailLeft(emailInput.current?.value ?? "");
+    if (pressing.current) window.addEventListener("click", () => setTimeout(ask), { once: true, capture: true });
+    else ask();
+  };
 
-  // Joining the waitlist charges nothing, so it does not ask how to pay until the action finds a client who can pay now.
-  const askBilling = !waitlist || Boolean(errors.billing) || billing !== null;
+  const set = (n: Detail) => (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement>) => setValues((v) => ({ ...v, [n]: e.target.value }));
+
   const unlisted = unlistedZone(zones, values.timezone);
 
   return (
-    <form ref={form} method="post" onSubmit={onSubmit} className="flex flex-col gap-6" noValidate>
+    <form ref={form} method="post" onSubmit={onSubmit} onMouseDownCapture={onPress} className="flex flex-col gap-6" noValidate>
       <Field name="name" {...FIELDS.name} error={errors.name}>
         {(a) => (
           <input id={a.id} aria-describedby={a.describedBy} className="apply-input" name="name" value={values.name} onChange={set("name")} autoComplete="name" maxLength={80} required aria-invalid={a.invalid} />
         )}
       </Field>
-      <Field name="email" {...FIELDS.email} hint={waitlist ? "So I can reach you when a spot opens." : FIELDS.email.hint} error={errors.email}>
+      <Field name="email" {...FIELDS.email} error={errors.email}>
         {(a) => (
-          <input id={a.id} aria-describedby={a.describedBy} className="apply-input" name="email" type="email" value={values.email} onChange={set("email")} autoComplete="email" maxLength={254} required aria-invalid={a.invalid} />
+          <>
+            <input ref={emailInput} id={a.id} aria-describedby={a.describedBy} className="apply-input" name="email" type="email" value={values.email} onChange={set("email")} onBlur={onEmailLeft} autoComplete="email" maxLength={254} required aria-invalid={a.invalid} />
+            {/* The status is always there, empty and out of the layout until asked, so a screen reader reads it out. */}
+            <span className={askEmail ? "flex flex-wrap items-center gap-x-4 gap-y-1 text-[length:var(--text-body-sm)]" : "absolute"}>
+              <span ref={emailQuestion} id="email-meant" role="status" tabIndex={-1}>
+                {askEmail ? (
+                  <>
+                    Did you mean <b className="break-all">{meantEmail}</b>?{emailHeld?.email === values.email ? ' If yours is right, press "Continue to payment" again.' : null}
+                  </>
+                ) : null}
+              </span>
+              {askEmail ? (
+                <button
+                  type="button"
+                  aria-describedby="email-meant"
+                  className={`${legalLink} min-h-11 cursor-pointer`}
+                  onClick={() => {
+                    setValues((v) => ({ ...v, email: meantEmail }));
+                    emailInput.current?.focus();
+                  }}
+                >
+                  Yes, use that
+                </button>
+              ) : null}
+            </span>
+          </>
         )}
       </Field>
       <Field name="phone" {...FIELDS.phone} error={errors.phone}>
@@ -181,7 +253,7 @@ export default function CheckoutForm({
 
       <Honeypot />
 
-      {askBilling ? <BillingChoice months={months} total={total} value={billing} onChange={setBilling} error={errors.billing} /> : null}
+      <BillingChoice months={months} total={total} value={billing} onChange={setBilling} error={errors.billing} />
 
       <div className="flex flex-col gap-1.5">
         <div className="flex items-start gap-3">
@@ -220,8 +292,8 @@ export default function CheckoutForm({
       ) : null}
 
       <div className="flex flex-wrap items-center gap-5">
-        <button type="submit" className="pill pill-primary" disabled={pending || !hydrated}>
-          {pending ? (demo || !askBilling ? "Sending" : "Opening Stripe") : askBilling ? "Continue to payment" : "Continue to the intake form"}
+        <button type="submit" className="pill pill-primary w-full justify-center !px-4" disabled={pending || !hydrated}>
+          {pending ? (demo ? "Sending" : "Opening Stripe") : "Continue to payment"}
         </button>
         {state.status === "error" ? (
           <span ref={summary} tabIndex={-1} className="apply-err" role="alert">
@@ -229,6 +301,14 @@ export default function CheckoutForm({
           </span>
         ) : null}
       </div>
+      <TickList items={BEFORE_PAYING} />
+      {/* A new tab, as the links above, so a question never costs them what they typed. */}
+      <p className="m-0 text-[length:var(--text-body-sm)]">
+        Question first?{" "}
+        <a className={legalLink} href="/ask" target="_blank" rel="noopener">
+          Ask me<span className="sr-only"> (opens in a new tab)</span>
+        </a>
+      </p>
       {state.status === "demo" ? (
         <p ref={done} tabIndex={-1} role="status" className="m-0 text-[length:var(--text-body)] text-[var(--color-text-muted)]">
           Demo only: your details were not kept and nothing was charged. In the real app this button opens Stripe&apos;s secure payment page.

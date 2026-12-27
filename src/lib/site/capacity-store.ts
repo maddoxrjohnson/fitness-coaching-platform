@@ -7,8 +7,8 @@ const KEY = "capacity";
 
 /**
  * Whether the coach's spots are full, through site_capacity (drizzle/0033_offer_spot.sql), which tells the public site's
- * role that and nothing else. Throws when it cannot be read: the checkout action then refuses (fails closed), and the
- * pricing section shows its normal view.
+ * role that and nothing else. Throws when it cannot be read: the checkout action then refuses (fails closed). No
+ * public page reads it.
  */
 export async function readSiteFull(db: Db): Promise<boolean> {
   const res = await db.execute(sql`select site_capacity() as value`);
@@ -40,7 +40,7 @@ export async function saveMaxClients(db: Db, next: number | null): Promise<boole
 
 /**
  * The counts behind site_capacity (drizzle/0033_offer_spot.sql), for the coach's Questions page, worked out the same way
- * (keep the two in step), and what the site shows from site_capacity itself.
+ * (keep the two in step), and whether new sign-ups join the waitlist from site_capacity itself.
  */
 export async function capacityStatus(db: Db): Promise<CapacityStatus> {
   const res = await db.execute(sql`

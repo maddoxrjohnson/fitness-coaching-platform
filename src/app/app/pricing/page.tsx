@@ -27,8 +27,8 @@ async function Pricing() {
         <h2 className="m-0 text-[18px] font-semibold">Max clients</h2>
         <p className="dash-muted m-0 max-w-[60ch]">
           When clients at Paid, Plan in progress and Active, payments still settling and live offers reach this number, or anyone is
-          waiting, the website says your spots are full and new sign-ups join the waitlist instead of paying. The numbers are never shown
-          on the website. Leave it empty for no limit.
+          waiting, new sign-ups join the waitlist instead of paying. After they send the checkout form they are told so, and that they were
+          not charged. Leave it empty for no limit.
         </p>
         <MaxClientsForm current={maxClients} />
       </div>

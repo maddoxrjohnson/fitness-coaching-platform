@@ -11,6 +11,8 @@ import { type CheckoutInput, type CreateSession, type PaidCheckoutInput, chooseT
 import type { Billing } from "../src/lib/billing/checkout-text";
 import type { StripeCalls } from "../src/lib/billing/event-types";
 import { handleStripeEvent } from "../src/lib/billing/events";
+import { moveRenewals } from "../src/lib/billing/move-renewal";
+import { saveStartDate } from "../src/lib/billing/start-date";
 import { type OfferStripe, offerSpot, payOffer, readOffer } from "../src/lib/billing/offer";
 import { WAITLIST_MAX, isCountedClient, joinWaitlist, purgeWaitlist } from "../src/lib/billing/waitlist";
 import { countUnpaidCheckouts, purgeUnpaidCheckouts } from "../src/lib/billing/unpaid-checkouts";
@@ -69,12 +71,16 @@ async function refusedToOthers(...queries: string[]) {
 // A fake Stripe, as in events.test.ts: subscriptions it knows by id, and every cancel asked of it.
 let stripeSubs: Map<string, Stripe.Subscription>;
 let cancelled: string[];
+let moved: [string, string][];
 const fakeStripe: StripeCalls = {
   async retrieveSubscription(id) {
     return stripeSubs.get(id) ?? null;
   },
   async cancelSubscription(id) {
     cancelled.push(id);
+  },
+  async setTrialEnd(id, at) {
+    moved.push([id, at.toISOString()]);
   },
 };
 
@@ -163,6 +169,7 @@ beforeAll(async () => {
 beforeEach(async () => {
   stripeSubs = new Map();
   cancelled = [];
+  moved = [];
   closed = [];
   for (const t of [schema.subscriptions, schema.payments, schema.checkouts, schema.stripeEvents, schema.applications, schema.questions, schema.auditLog, schema.siteSettings]) {
     await db.delete(t);
@@ -261,6 +268,15 @@ describe("site_public grants", () => {
     expect((await db.select().from(schema.auditLog)).map((a) => a.action)).toEqual(["checkout.lost"]);
   });
 
+  it("records a dispute and a fraud warning on a payment", async () => {
+    const outcomes = await asSite(async () => [
+      await handleStripeEvent(db, event({ id: "du_1", object: "dispute", charge: "ch_1", payment_intent: "pi_1" }, "charge.dispute.created"), fakeStripe, NOW),
+      await handleStripeEvent(db, event({ id: "issfr_1", object: "radar.early_fraud_warning", charge: "ch_1", payment_intent: "pi_1" }, "radar.early_fraud_warning.created"), fakeStripe, NOW),
+    ]);
+    expect(outcomes).toEqual(["reported", "reported"]);
+    expect((await db.select().from(schema.auditLog)).map((a) => a.action).sort()).toEqual(["payment.disputed", "payment.fraud_warning"]);
+  });
+
   it("records a site failure once per kind in six hours, however many there are", async () => {
     const err = Object.assign(new Error("a visitor's details"), { code: "api_key_expired" });
     const at = (h: number) => new Date(Date.parse("2026-11-23T00:00:00Z") + h * 3_600_000);
@@ -299,6 +315,24 @@ describe("site_public grants", () => {
     expect(intakes.every((i) => i.clientId)).toBe(true);
     const schedules = await db.select().from(schema.checkinSchedules);
     expect(schedules.map((r) => r.mainWeekday).sort()).toEqual([1, 4]);
+  });
+
+  it("moves a renewal to follow the start date the coach entered, and records one charged while the move waits", async () => {
+    const card = await start("monthly", 1);
+    const [sub, cus] = [`sub_${card.id.slice(0, 8)}`, `cus_${card.id.slice(0, 8)}`];
+    await asSite(() => handleStripeEvent(db, event(session(card)), fakeStripe, NOW));
+    const [client] = await db.select().from(schema.clients);
+    expect(await saveStartDate(db, client.id, "2026-11-20", NOW)).toMatchObject({ ok: true, paidThrough: "2026-12-20" });
+    const charged = new Date("2026-12-15T04:00:00Z");
+    expect(await asSite(() => handleStripeEvent(db, event(invoice("in_waiting", sub, cus, "2027-01-15T03:00:00Z"), "invoice.paid", undefined, charged), fakeStripe, charged))).toBe("renewed");
+    const items = { object: "list", data: [{ id: "si_1", current_period_start: unix("2026-12-15T03:00:00Z"), current_period_end: unix("2027-01-15T03:00:00Z") }] };
+    stripeSubs.set(sub, subscription(sub, cus, { items }));
+    expect(await asSite(() => moveRenewals(db, fakeStripe, charged))).toBe(1);
+    expect(moved).toEqual([[sub, "2027-01-20T18:00:00.000Z"]]);
+    expect((await db.select().from(schema.checkouts))[0].renewalMovedAt).toEqual(charged);
+    // One that came through the waitlist, on whose row the site may change little else.
+    await db.update(schema.checkouts).set({ waitlistedAt: NOW, renewalMovedAt: null });
+    expect(await asSite(() => moveRenewals(db, fakeStripe, charged))).toBe(1);
   });
 
   it("deletes an intake with its checkout on a failed bank payment and in the unpaid-checkout purge", async () => {
@@ -427,6 +461,11 @@ describe("site_public grants", () => {
       "update subscriptions set client_id = null",
       "delete from clients",
       "update payments set amount_cents = 0",
+      "update payments set paid_through = '2030-01-01'",
+      // A start date is the coach's alone; the site only reads it, and marks the renewal that follows it.
+      "update checkouts set starts_on = '2030-01-01'",
+      "insert into checkouts (name, email, phone, timezone, plan, months, amount_cents, currency, starts_on) values ('A', 'a@example.com', '1', 'UTC', 'upfront', 3, 1, 'USD', '2030-01-01')",
+      "update clients set start_date = '2030-01-01'",
       "delete from payments",
       "update site_settings set value = '{}'",
       "delete from stripe_events",
@@ -716,9 +755,9 @@ describe("site_public and the waitlist", () => {
     expect(await asSite(() => isCountedClient(db, "ACTIVE@example.com"))).toBe(true);
     expect(await asSite(() => isCountedClient(db, WAITER.email))).toBe(false);
     const token = await join();
-    expect(await asSite(() => intakeLink(db, token, new Date()))).toEqual({ state: "form", waitlist: true });
+    expect(await asSite(() => intakeLink(db, token, new Date()))).toEqual({ state: "form", payment: "waitlist", lastDay: expect.any(String) });
     expect(await asSite(() => submitIntake(db, token, ANSWERS, new Date()))).toEqual({ ok: true, waitlisted: true });
-    expect(await asSite(() => intakeLink(db, token, new Date()))).toEqual({ state: "waitlisted", waitlist: true });
+    expect(await asSite(() => intakeLink(db, token, new Date()))).toEqual({ state: "waitlisted", payment: "waitlist", lastDay: expect.any(String) });
     const [row] = await db.select().from(schema.checkouts);
     expect(row).toMatchObject({ status: "waitlist", stripeSessionId: null, clientId: null, intakeNeeded: true, waitlistedAt: expect.any(Date), offeredAt: null });
     const [intake] = await db.select().from(schema.intakes);
@@ -1089,6 +1128,8 @@ describe("site_public and the waitlist", () => {
       const s = { id, sessionId: row.stripeSessionId!, plan: "monthly" };
       expect(await asSite(() => handleStripeEvent(db, event(session(s, { payment_status: "unpaid" })), fakeStripe, NOW))).toBe("pending");
       expect((await rowOf(id)).status).toBe("pending");
+      const audited = await db.select().from(schema.auditLog).where(eq(schema.auditLog.action, "checkout.pending"));
+      expect(audited.filter((a) => a.entityId === id)).toHaveLength(1);
       expect(await asSite(() => readOffer(db, token))).toMatchObject({ state: "paid" });
       expect(await asSite(() => handleStripeEvent(db, event(session(s, { payment_status: "unpaid" }), "checkout.session.async_payment_failed"), fakeStripe, NOW))).toBe("payment_failed");
       expect(cancelled).toEqual([`sub_${id.slice(0, 8)}`]);

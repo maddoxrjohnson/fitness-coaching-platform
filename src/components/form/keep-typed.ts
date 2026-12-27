@@ -51,7 +51,8 @@ const tabStore = (): Store => window.sessionStorage;
 
 /**
  * Keeps a form's fields in this browser tab only. The ask and checkout forms do it across the reload they ask for after a
- * failed send (then takeKept removes it); the intake form all along, until it is sent (src/components/intake/draft.ts).
+ * failed send (then takeKept removes it), the checkout form also while the visitor is on Stripe's page
+ * (src/components/checkout/kept-details.ts); the intake form all along, until it is sent (src/components/intake/draft.ts).
  * Without storage a reload loses them, as it would without this.
  */
 export function keepInTab(key: string, values: Record<string, unknown>, store = tabStore): void {

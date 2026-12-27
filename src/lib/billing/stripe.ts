@@ -2,6 +2,7 @@ import Stripe from "stripe";
 import type { StripeCalls } from "./event-types";
 import type { CoachStripe } from "./link-history";
 import type { OfferStripe } from "./offer";
+import { idOf } from "./stripe-objects";
 
 /**
  * A Stripe client on Stripe's fetch-based HTTP client (which works in any runtime with fetch), pinned to the API version
@@ -80,8 +81,17 @@ export function coachStripe(): CoachStripe {
 }
 
 /**
- * The Stripe calls the webhook's handlers make, on the client from getStripe (made at the first call). Retrieving a
- * subscription Stripe does not have gives null.
+ * The customer a payment intent belongs to, for naming a disputed payment's client (PaymentCustomer, ./payment-reports), on
+ * the client from STRIPE_COACH_KEY. Null when it has none or Stripe has no such payment. One short try, as the alerts
+ * email waits for it.
+ */
+export async function paymentCustomer(paymentIntent: string): Promise<string | null> {
+  return idOf((await orNull(getCoachStripe().paymentIntents.retrieve(paymentIntent, {}, { timeout: 4000, maxNetworkRetries: 0 })))?.customer);
+}
+
+/**
+ * The Stripe calls the webhook's handlers and the daily renewal job (./move-renewal) make, on the client from getStripe
+ * (made at the first call). Retrieving a subscription Stripe does not have gives null.
  */
 export function billingStripe(): StripeCalls {
   return {
@@ -90,6 +100,9 @@ export function billingStripe(): StripeCalls {
     },
     async cancelSubscription(id) {
       await getStripe().subscriptions.cancel(id);
+    },
+    async setTrialEnd(id, at) {
+      await getStripe().subscriptions.update(id, { trial_end: Math.floor(at.getTime() / 1000), proration_behavior: "none" });
     },
   };
 }

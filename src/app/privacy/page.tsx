@@ -8,7 +8,7 @@ export const metadata: Metadata = {
 
 export default function PrivacyPage() {
   return (
-    <LegalPage title="Privacy Policy" updated="21 December 2026">
+    <LegalPage title="Privacy Policy" updated="22 December 2026">
       <h2>Who I am</h2>
       <p>
         I am Maddox Johnson, a sole proprietor in Virginia, USA, doing business as 777 Training and Nutrition. I run this site
@@ -119,6 +119,11 @@ export default function PrivacyPage() {
       <p>
         If the payment or question form cannot be sent and asks you to reload, what you typed is kept in that browser tab so
         you do not have to type it again. It stays on your device and is removed once the form has loaded again.
+      </p>
+      <p>
+        When you continue to payment, your name, email address, phone number and time zone are kept in that browser tab in the
+        same way, so going back from Stripe&apos;s page does not lose them. They are removed when the payment form or the
+        intake form opens, or when you close the tab, though some browsers bring them back if you reopen it.
       </p>
       <p>
         While you fill in the intake form, your answers, health answers included, are kept in that browser tab so a reload

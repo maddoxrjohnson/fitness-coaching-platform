@@ -14,7 +14,7 @@ export default function SiteError({ retry }: { error: unknown; retry: () => void
         {/* Full loads, not Links, here and below: on the home page's own error a Link to "/" goes nowhere. */}
         {/* eslint-disable-next-line @next/next/no-html-link-for-pages */}
         <a href="/" aria-label="777 Training and Nutrition, home">
-          <Image src="/brand/logo-wordmark-on-dark.svg" alt="" width={225} height={44} className="site-logo" loading="eager" />
+          <Image src="/brand/logo-wordmark-on-dark.svg" alt="" width={216} height={44} className="site-logo" loading="eager" />
         </a>
       </header>
       <section className="surface-panel sign-in-panel">

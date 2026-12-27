@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1000 560" width="1000" height="560" role="img" aria-labelledby="title desc">
   <title id="title">From commit to production</title>
-  <desc id="desc">Every commit is pushed to the dev branch. CI runs on two self-hosted runners, a Mac mini that is always on and a gaming PC when it is on; either one takes the run, which scans for secrets and runs lint, types and every test. Vercel builds dev into two dev copies behind its login, on the Neon trial branch and Stripe's test mode. A release happens only when the owner asks: after a checklist (CI green, both dev copies checked by script, migrations additive and applied to production first), main is fast-forwarded to dev; a pre-push hook refuses main without a green run. Vercel then builds main into production: the public site with live Stripe and the coach app with live data. Each is checked by script, and any failure is rolled back at once. A failed build never goes live, and the database is never rolled back, so every migration goes first and must work with the code already live.</desc>
+  <desc id="desc">Every commit is pushed to the dev branch. CI runs on a self-hosted runner, a Mac mini that is always on: it scans for secrets and runs lint, types and every test. Vercel builds dev into two dev copies behind its login, on the Neon trial branch and Stripe's test mode. A release happens only when the owner asks: after a checklist (CI green, both dev copies checked by script, migrations additive and applied to production first), main is fast-forwarded to dev; a pre-push hook refuses main without a green run. Vercel then builds main into production: the public site with live Stripe and the coach app with live data. Each is checked by script, and any failure is rolled back at once. A failed build never goes live, and the database is never rolled back, so every migration goes first and must work with the code already live.</desc>
   <defs>
     <style>
       text { font-family: -apple-system, 'Segoe UI', Helvetica, Arial, sans-serif; }
@@ -75,8 +75,8 @@
   <rect x="744" y="72" width="232" height="208" rx="14" fill="#fdf1f3" stroke="#f3c6cf"/>
   <text class="zone" x="760" y="96" fill="#d6455d">RELEASE</text>
   <text class="zone-s" x="828" y="96">when the owner asks</text>
-  <rect x="224" y="104" width="256" height="160" rx="12" fill="#fbfcff" stroke="#c3d3f1" stroke-dasharray="5 4"/>
-  <text class="zone" x="240" y="128" fill="#3b6fd8">SELF-HOSTED RUNNERS</text>
+  <rect x="224" y="104" width="256" height="120" rx="12" fill="#fbfcff" stroke="#c3d3f1" stroke-dasharray="5 4"/>
+  <text class="zone" x="240" y="128" fill="#3b6fd8">SELF-HOSTED RUNNER</text>
   <rect x="24" y="304" width="440" height="168" rx="14" fill="#f3faf9" stroke="#d2ebe7"/>
   <text class="zone" x="40" y="328" fill="#0f8a7e">DEV COPIES</text>
   <text class="zone-s" x="133" y="328">Vercel builds dev, behind its login</text>
@@ -85,10 +85,8 @@
   <text class="zone-s" x="597" y="328">Vercel builds main</text>
 
   <!-- connectors -->
-  <path class="wire" d="M168,176 C204,176 204,166 234,166" marker-end="url(#arrow)"/>
-  <path class="wire" d="M168,176 C204,176 204,222 234,222" marker-end="url(#arrow)"/>
-  <path class="wire" d="M464,166 C482,166 482,176 498,176" marker-end="url(#arrow)"/>
-  <path class="wire" d="M464,222 C482,222 482,176 498,176" marker-end="url(#arrow)"/>
+  <path class="wire" d="M168,176 H234" marker-end="url(#arrow)"/>
+  <path class="wire" d="M464,176 H498" marker-end="url(#arrow)"/>
   <path class="wire" d="M704,176 H754" marker-end="url(#arrow)"/>
   <path class="wire" d="M604,212 V230" stroke-dasharray="3 3"/>
   <path class="wire" d="M104,204 V302" marker-end="url(#arrow)"/>
@@ -106,20 +104,13 @@
   <use xlink:href="#i-commit" class="ico" stroke="#64748b" transform="translate(66,176)"/>
   <text class="t" x="90" y="172">Commit</text>
   <text class="s" x="90" y="187">pushed to dev</text>
-  <g transform="translate(240,142)" filter="url(#shadow)">
-    <rect width="224" height="48" rx="10" fill="#ffffff" stroke="#e5e7eb"/>
+  <g transform="translate(240,148)" filter="url(#shadow)">
+    <rect width="224" height="56" rx="10" fill="#ffffff" stroke="#e5e7eb"/>
   </g>
-  <rect x="252" y="152" width="28" height="28" rx="7" fill="#e8effc"/>
-  <use xlink:href="#i-server" class="ico" stroke="#3b6fd8" transform="translate(266,166)"/>
-  <text class="t" x="290" y="162">Mac mini</text>
-  <text class="s" x="290" y="177">always on</text>
-  <g transform="translate(240,198)" filter="url(#shadow)">
-    <rect width="224" height="48" rx="10" fill="#ffffff" stroke="#e5e7eb"/>
-  </g>
-  <rect x="252" y="208" width="28" height="28" rx="7" fill="#e8effc"/>
-  <use xlink:href="#i-server" class="ico" stroke="#3b6fd8" transform="translate(266,222)"/>
-  <text class="t" x="290" y="218">Gaming PC</text>
-  <text class="s" x="290" y="233">when it's on; either takes the run</text>
+  <rect x="252" y="162" width="28" height="28" rx="7" fill="#e8effc"/>
+  <use xlink:href="#i-server" class="ico" stroke="#3b6fd8" transform="translate(266,176)"/>
+  <text class="t" x="290" y="172">Mac mini</text>
+  <text class="s" x="290" y="187">always on, one job at a time</text>
   <g transform="translate(504,140)" filter="url(#shadow)">
     <rect width="200" height="72" rx="10" fill="#ffffff" stroke="#e5e7eb"/>
   </g>

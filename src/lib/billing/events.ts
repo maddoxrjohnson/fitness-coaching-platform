@@ -2,6 +2,7 @@ import type Stripe from "stripe";
 import { auditLog, stripeEvents } from "../../db/schema";
 import type { Db } from "../../db/types";
 import type { EventOutcome, StripeCalls } from "./event-types";
+import { paymentReported } from "./payment-reports";
 import { LostCheckoutError, sessionExpired, sessionPaid, sessionPaymentFailed } from "./session-events";
 import { invoiceFailed, invoicePaid, subscriptionChanged } from "./subscription-events";
 
@@ -43,6 +44,10 @@ function handleInTransaction(db: Db, event: Stripe.Event, stripe: StripeCalls, n
       case "customer.subscription.updated":
       case "customer.subscription.deleted":
         return subscriptionChanged(tx, event.data.object, event.type === "customer.subscription.deleted", new Date(event.created * 1000), now);
+      case "charge.dispute.created":
+        return paymentReported(tx, "payment.disputed", event.data.object);
+      case "radar.early_fraud_warning.created":
+        return paymentReported(tx, "payment.fraud_warning", event.data.object);
       default:
         return "ignored";
     }

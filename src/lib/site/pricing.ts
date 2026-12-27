@@ -19,6 +19,9 @@ export const formatPrice = (n: number, currency: string = PRICING.currency): str
 /** What one term costs in full. */
 export const termTotal = (p: Pricing, term: Term): number => p.perMonth[term] * term;
 
+/** What one term saves against paying the 1 month price for as long; 0 when it saves nothing. */
+export const termSaving = (p: Pricing, term: Term): number => Math.max(0, p.perMonth[1] * term - termTotal(p, term));
+
 /** "1 month", "3 months". */
 export const monthsLabel = (n: number): string => plural(n, "month");
 

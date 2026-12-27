@@ -5,7 +5,7 @@ import { isUuid } from "../../db/uuid";
 import type { InboxStatus } from "../checkins/inbox-status";
 import type { GoogleApi } from "./google-api-type";
 import { errorFields } from "../log/error-fields";
-import { GoogleTokenExpired, errorReason } from "./google-api";
+import { GoogleTokenExpired, errorReason, googleStatus } from "./google-api";
 import { parseTrackerRows, TRACKER_RANGE, type TrackerDay } from "./tracker";
 
 /**
@@ -67,7 +67,7 @@ export async function readTracker(db: Db, connect: () => Promise<GoogleApi>, cli
     if (e instanceof GoogleTokenExpired) throw e;
     // The cron pass only counts a refusal, so its log line is the one place that says why. The status alone (see
     // apiWithToken): Google's own text can name the file's owner.
-    const status = e instanceof Error ? / -> (\d{3})\b/.exec(e.message)?.[1] : undefined;
+    const status = googleStatus(e);
     console.error("tracker not read from Google", { ...errorFields(e), ...(status && { status }) });
     return { ok: false, message: `The tracker could not be read, so the last numbers stay (${errorReason(e)}).` };
   }

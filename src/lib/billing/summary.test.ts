@@ -203,6 +203,8 @@ describe("getBillingPanel", () => {
       price: null,
       stripeAction: "link",
       renewing: [],
+      endedStage: null,
+      start: null,
     });
     expect(await getBillingPanel(db, "00000000-0000-4000-8000-000000000000", NOW)).toBeNull();
   });
@@ -225,6 +227,18 @@ describe("getBillingPanel", () => {
         { id: "sub_second", paidOn: "2026-11-12", url: link("sub_second"), shown: true, failing: false },
       ]);
       await status("sub_first", c.id, "ended");
+      expect(await renewing(c.id)).toEqual([]);
+    });
+
+    it("lists the one plan shown too once the client is at Lapsed or Archived, until it is set to cancel", async () => {
+      const c = await client("Left Coaching", { paidThrough: "2026-12-14" });
+      await pay(c.id, "monthly", new Date("2026-11-10T18:00:00Z"), { stripeSubscriptionId: "sub_left" });
+      expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ renewing: [], endedStage: null });
+      for (const stage of ["lapsed", "archived"] as const) {
+        await db.update(schema.clients).set({ status: stage }).where(eq(schema.clients.id, c.id));
+        expect(await getBillingPanel(db, c.id, NOW)).toMatchObject({ renewing: [{ id: "sub_left", shown: true }], endedStage: stage });
+      }
+      await status("sub_left", c.id, "cancelling");
       expect(await renewing(c.id)).toEqual([]);
     });
 

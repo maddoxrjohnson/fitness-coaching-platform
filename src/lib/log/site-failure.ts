@@ -13,8 +13,9 @@ import type { Db } from "../../db/types";
 import { errorFields } from "./error-fields";
 
 /**
- * What failed: starting a checkout, paying for an offered spot, sending a question or an intake, a Stripe event, or one of
- * the daily purges (src/lib/cron-purge.ts).
+ * What failed: starting a checkout, paying for an offered spot, sending a question or an intake, a Stripe event, moving a
+ * plan's renewal to follow the start date the coach entered (src/lib/billing/move-renewal.ts), or one of the daily purges
+ * (src/lib/cron-purge.ts).
  */
 export type SiteFailure =
   | "checkout"
@@ -22,6 +23,7 @@ export type SiteFailure =
   | "question"
   | "intake"
   | "webhook"
+  | "renewal_date"
   | "purge_checkouts"
   | "purge_applications"
   | "purge_questions"

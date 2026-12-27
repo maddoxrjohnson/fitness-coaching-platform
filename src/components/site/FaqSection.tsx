@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import Arrow from "./Arrow";
 import CheckinPhotos from "./CheckinPhotos";
 import Reveal from "./Reveal";
 import Words from "./Words";
@@ -24,25 +25,19 @@ const FAQ: { q: string; a: ReactNode }[] = [
         <div className="faq-photos">
           <CheckinPhotos sizes="120px" className="cph" />
         </div>
+        <p>I only use your photos to coach you. They are never posted without your written permission.</p>
       </>
     ),
   },
   {
     q: "What if you can't take me on?",
-    a: "Every client gets the attention they need, so I keep a hard limit on how many I coach at once. If my spots are full when you apply, I'll let you know and add you to the waitlist, and I'll reach out as soon as a spot opens. If I review your application and don't think my coaching is the best fit for you, I'll tell you and refund you in full if you've already paid.",
+    a: "Every client gets the attention they need, so I keep a hard limit on how many I coach at once. If I read your form and don't think my coaching is the best fit for you, I'll tell you and refund you in full.",
   },
   {
     q: "How do I reach you?",
     a: (
       <>
-        <p>To start, pick a plan.</p>
-        <a className="btn" href="#pricing">
-          See pricing
-        </a>
-        <p>Still have a question? Ask me directly.</p>
-        <a className="btn" href="/ask">
-          Ask a question
-        </a>
+        <p>Before you sign up, send me a question or request a free 15-minute call, and I&apos;ll reply by email. Once you&apos;re a client, message me on WhatsApp.</p>
       </>
     ),
   },
@@ -60,7 +55,7 @@ export default function FaqSection() {
               <span>FAQ</span>
             </p>
             <h2 className="display display-section sd-w">
-              <Words text="Before you apply." />
+              <Words text="Before you sign up." />
             </h2>
           </div>
           <div className="c s8">
@@ -71,6 +66,18 @@ export default function FaqSection() {
                   <div className="faq-a">{typeof f.a === "string" ? <p>{f.a}</p> : f.a}</div>
                 </details>
               ))}
+            </div>
+          </div>
+          <div className="c s12 faq-go">
+            <p className="cred">Ready, or still not sure?</p>
+            <div className="ctas">
+              <a className="btn btn-p" href="#pricing">
+                See plans
+                <Arrow />
+              </a>
+              <a className="btn" href="/ask">
+                Ask a question
+              </a>
             </div>
           </div>
         </div>

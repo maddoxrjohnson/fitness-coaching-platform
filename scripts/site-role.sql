@@ -20,7 +20,7 @@
 --   - both of those, for a paid checkout's intake: site_link_intake (drizzle/0024_site_link_intake.sql), which links
 --     the intake to its client and seeds the client's first check-in schedule as the owner
 --   - the question page's action: insertQuestion (src/lib/questions/store.ts)
---   - the pricing section, the checkout page and its action: whether the spots are full, through site_capacity
+--   - the checkout page's action: whether the spots are full, through site_capacity
 --     (drizzle/0033_offer_spot.sql), which returns that alone; while full, the action saves a waitlist entry
 --     (joinWaitlist, src/lib/billing/waitlist.ts) unless the email is a current client's (isCountedClient)
 --   - a waitlist entry's pay link (/checkout/offer, its page and Pay action): readOffer and payOffer
@@ -28,7 +28,8 @@
 --     the webhook then moves the entry through site_offer_pending, site_offer_paid and site_offer_session_ended
 --   - the daily cron: purgeUnpaidCheckouts (with site_release_stale_offers, drizzle/0033_offer_spot.sql), purgeOldApplications (src/lib/people/purge.ts), purgeOldQuestions
 --     (src/lib/questions/store.ts) through site_purge_questions (drizzle/0031_questions.sql), and purgeWaitlist
---     (src/lib/billing/waitlist.ts) through site_purge_waitlist (drizzle/0033_offer_spot.sql)
+--     (src/lib/billing/waitlist.ts) through site_purge_waitlist (drizzle/0033_offer_spot.sql); and moveRenewals
+--     (src/lib/billing/move-renewal.ts), which reads the start date the coach typed and marks the renewal moved
 --
 -- How to run it, as the owner role, on each Neon branch (main and trial), after the schema is there (restore or
 -- migrate) and after the role exists:
@@ -130,11 +131,12 @@ GRANT UPDATE (status, client_id) ON applications TO site_public;
 -- trigger (checkouts_site_guard, drizzle/0029_site_checkout_guard.sql, 0032_waitlist.sql and 0033_offer_spot.sql)
 -- stops this role moving a paid checkout off paid or changing a client or paid time once set, inserting anything but
 -- an open checkout or a waitlist entry (dated by the database), or changing anything on a row that is or was a waitlist
--- entry but intake_needed: those moves go through the offer functions below. SELECT includes session_started_at, when a
--- waitlist entry's offer session was made, which the webhook times its events from (awaitCheckout).
-GRANT SELECT (id, name, email, phone, timezone, plan, months, amount_cents, currency, stripe_session_id, stripe_customer_id, stripe_subscription_id, status, client_id, created_at, paid_at, intake_token_hash, intake_token_at, intake_needed, waitlisted_at, session_started_at) ON checkouts TO site_public;
+-- entry but intake_needed or renewal_moved_at: those moves go through the offer functions below. SELECT includes session_started_at, when a
+-- waitlist entry's offer session was made, which the webhook times its events from (awaitCheckout), and starts_on, which
+-- only the coach sets. UPDATE includes renewal_moved_at, which the daily cron sets once Stripe's next charge follows it.
+GRANT SELECT (id, name, email, phone, timezone, plan, months, amount_cents, currency, stripe_session_id, stripe_customer_id, stripe_subscription_id, status, client_id, created_at, paid_at, intake_token_hash, intake_token_at, intake_needed, waitlisted_at, session_started_at, starts_on, renewal_moved_at) ON checkouts TO site_public;
 GRANT INSERT (name, email, phone, timezone, plan, months, amount_cents, currency, intake_token_hash, status, waitlisted_at, intake_needed) ON checkouts TO site_public;
-GRANT UPDATE (stripe_session_id, status, client_id, paid_at, stripe_customer_id, stripe_subscription_id, intake_needed) ON checkouts TO site_public;
+GRANT UPDATE (stripe_session_id, status, client_id, paid_at, stripe_customer_id, stripe_subscription_id, intake_needed, renewal_moved_at) ON checkouts TO site_public;
 
 -- No DELETE on checkouts: deleting one deletes its intake and signed waiver with it, so it deletes only through these
 -- two functions (drizzle/0029_site_checkout_guard.sql), which run as the owner and delete open or pending checkouts

@@ -128,7 +128,7 @@ GRANT EXECUTE ON FUNCTION site_link_intake(uuid, timestamptz) TO coach_app;
 REVOKE EXECUTE ON FUNCTION site_purge_questions(timestamptz) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION site_purge_questions(timestamptz) TO coach_app;
 
--- The waitlist on the Questions page: whether the site shows full (site_capacity) and the waitlist purge as the page
+-- The waitlist on the Questions page: whether new sign-ups join it (site_capacity) and the waitlist purge as the page
 -- loads (site_purge_waitlist), both from drizzle/0033_offer_spot.sql, through the same functions as the public site. The
 -- REVOKEs repeat the migration's, as above.
 REVOKE EXECUTE ON FUNCTION site_capacity() FROM PUBLIC;

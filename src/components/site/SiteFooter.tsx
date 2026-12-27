@@ -32,7 +32,7 @@ export default function SiteFooter() {
   return (
     <footer className="surface-panel site-footer">
       <div className="site-wrap site-footer-inner">
-        <Image src="/brand/logo-wordmark-on-dark.svg" alt="777 Training and Nutrition" width={225} height={44} className="site-logo" />
+        <Image src="/brand/logo-wordmark-on-dark.svg" alt="777 Training and Nutrition" width={216} height={44} className="site-logo" />
         <FooterLinks />
       </div>
     </footer>

@@ -13,6 +13,7 @@ const OK: CoachPassResult = {
   ran: true,
   inbox: { state: "ok", imported: 2, waiting: 1, stoppedEarly: false, notConnected: false },
   trackers: { read: 3, notStarted: 0, refused: 0, failed: 0, notTried: 0, signInExpired: false },
+  sheets: { looked: 3, refused: 0, failed: 0, notTried: 0, signInExpired: false },
   alerts: { outcome: "sent", items: 2 },
 };
 

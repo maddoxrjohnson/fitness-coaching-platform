@@ -6,7 +6,7 @@ import { postgresUrl } from "./url";
 describe("postgresUrl", () => {
   const base = "postgresql://user:p%40ss@example.com/app"; // trufflehog:ignore (fixture urls)
 
-  it("refuses a URL with a fragment, which could hide the host or the sslmode", () => {
+  it("refuses a URL with a fragment, which could hide the sslmode", () => {
     expect(() => postgresUrl("postgres://u:p@example.com#@localhost/db")).toThrow(/#/); // trufflehog:ignore
     expect(() => postgresUrl(`${base}#x`)).toThrow(/#/);
   });
@@ -16,8 +16,15 @@ describe("postgresUrl", () => {
       "postgres://user:fake/pa?ss@example.com/app", // trufflehog:ignore
       "postgres://user:fakepass@example.com:54x/app", // trufflehog:ignore
       "db.example.com/app?x=fakepass",
-      // Readable as written, but not once a parameter follows the space, or the host is decoded, as postgres.js does.
-      "postgres://user:fakepass@example.com:5432 ", // trufflehog:ignore
+      "postgres://user:fakepass@example.com:54 32", // trufflehog:ignore
+      // postgres.js would take what stands before the first "/" or "?" as hosts: a piece of the password.
+      "postgres://user:x@fake/rest@example.com/app", // trufflehog:ignore
+      "postgres://user:x@fake?rest@example.com/app", // trufflehog:ignore
+      "postgres://user:12/fake@example.com/app", // trufflehog:ignore
+      // The same, where the piece with the "@" is in a parameter that is dropped.
+      "postgres://user:x@localhost?channel_binding=fake@example.com/app", // trufflehog:ignore
+      // Blank, not empty: postgres.js would open localhost, or PGHOST.
+      "  ",
       "postgres://user:x@fake,z%21:w/rest@example.com/app", // trufflehog:ignore
     ];
     for (const url of unreadable) {
@@ -60,6 +67,37 @@ describe("postgresUrl", () => {
       "postgres://u:p@localhost:5432,db.example.com:5432/app?sslmode=verify-full", // trufflehog:ignore
     );
     expect(postgresUrl("")).toBe("");
+  });
+
+  it("treats a URL with a host parameter as remote, since postgres.js connects to that host", async () => {
+    const { default: postgres } = await import("postgres");
+    for (const key of ["host", "%68ost", "ho\tst"]) {
+      const url = postgresUrl(`postgres://u:p@localhost:5433/coach?sslmode=disable&${key}=db.example.com`); // trufflehog:ignore
+      const sql = postgres(url, { max: 1 });
+      expect(sql.options).toMatchObject({ host: ["db.example.com"], ssl: "verify-full" });
+      await sql.end();
+    }
+    expect(postgresUrl("postgres://u:p@localhost:5433/coach?application_name=host")).toBe("postgres://u:p@localhost:5433/coach?application_name=host"); // trufflehog:ignore
+  });
+
+  it("reads the hosts as postgres.js does", async () => {
+    const { default: postgres } = await import("postgres");
+    const read = async (url: string) => {
+      const sql = postgres(postgresUrl(url), { max: 1 });
+      await sql.end();
+      return sql.options.host;
+    };
+    expect(await read("postgres://u:p@ss@example.com/app")).toEqual(["example.com"]); // trufflehog:ignore
+    expect(await read("postgres://u:p@example.com:1,db.example.com:2/app")).toEqual(["example.com", "db.example.com"]); // trufflehog:ignore
+    expect(await read("postgres://u:p@[::1]:5433/coach")).toEqual(["::1"]); // trufflehog:ignore
+    // An "@" in the password: the host is after the last one, for the TLS decision too.
+    expect(postgresUrl("postgres://u:p@s:s@localhost:5433/coach")).toBe("postgres://u:p@s:s@localhost:5433/coach"); // trufflehog:ignore
+    expect(postgresUrl("postgres://u:x@localhost:1@example.com/app")).toBe("postgres://u:x@localhost:1@example.com/app?sslmode=verify-full"); // trufflehog:ignore
+  });
+
+  it("drops whitespace around the URL, and a dropped parameter however its name is encoded", () => {
+    expect(postgresUrl(` ${base}\n`)).toBe(`${base}?sslmode=verify-full`);
+    expect(postgresUrl(`${base}?%73slrootcert=/ca.pem&channel%5Fbinding=require`)).toBe(`${base}?sslmode=verify-full`);
   });
 
   it("gives postgres.js verify-full and sends no TLS parameter to the server as a setting", async () => {

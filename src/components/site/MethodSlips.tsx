@@ -5,7 +5,7 @@ import { COUNT_STATE, STRIP_LABELS } from "./motion";
 
 /** The Sign up slip: the intake form's answers. */
 const INTAKE = [
-  ["Goal", "Contest prep"],
+  ["Goal", "Fat loss"],
   ["Training", "5 days a week"],
   ["Schedule", "Lifts at 6 am"],
   ["Check-in day", "Monday"],

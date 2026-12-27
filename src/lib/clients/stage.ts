@@ -3,9 +3,7 @@ import { auditLog, clients } from "../../db/schema";
 import type { Db } from "../../db/types";
 import { isUuid } from "../../db/uuid";
 import { localDate } from "../checkins/schedule";
-import { ENDED, type Stage, STAGES } from "./stage-labels";
-
-const hasEnded = (stage: string) => (ENDED as readonly string[]).includes(stage);
+import { type Stage, STAGES, hasEnded } from "./stage-labels";
 
 const isStage = (v: unknown): v is Stage => typeof v === "string" && (STAGES as readonly string[]).includes(v);
 

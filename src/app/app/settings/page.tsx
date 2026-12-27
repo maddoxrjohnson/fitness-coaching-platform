@@ -133,9 +133,9 @@ function AlertsPanel({ mode, state }: { mode: GoogleMode; state: AlertsState | "
       ) : (
         <>
           <p className="dash-muted m-0 max-w-[60ch]">
-            After each check, one email lists anything new: missed, overdue or incomplete check-ins, payments, paid-once terms ending within a week, new intakes, inbox
-            problems, failed checkouts, offers, questions, intakes, Stripe updates or daily clean-ups on the website (each kind about 4 times a day at most), each sign-in, repeated sign-in attempts with the right password but a wrong code, and clients due for deletion under the privacy policy (each once, linked to Delete this person). It goes from the connected Google account to itself, never to a client. While alerts are off, new items are
-            recorded but not sent.
+            After each check, one email lists anything new: missed, overdue or incomplete check-ins, payments (one by bank when it starts, and a renewal charged to a lapsed or archived client, too), disputes and fraud warnings on a payment, each client deleted, paid-once terms ending within a week, new intakes, inbox
+            problems, a client&apos;s Google sheet that is in the trash, shared too widely or can&apos;t be opened (looked at once a day), failed checkouts, offers, questions, intakes, Stripe updates or daily clean-ups on the website (each kind about 4 times a day at most), each sign-in, repeated sign-in attempts with the right password but a wrong code, and clients due for deletion under the privacy policy (each once, linked to Delete this person). It goes from the connected Google account to itself, never to a client. While alerts are off, new items are
+            recorded but not sent; turning them off sends one last email that says so.
           </p>
           <p className="dash-muted m-0 max-w-[60ch]">
             Clients who become due for deletion while alerts are off are not emailed later, but they stay on the Pipeline&apos;s Due for deletion list.

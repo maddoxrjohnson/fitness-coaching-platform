@@ -1,26 +1,29 @@
 import Stripe from "stripe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// Every coach client made in this file has its customers.retrieve replaced, so no request leaves the test.
+// Every client made in this file has its customers.retrieve and paymentIntents.retrieve replaced, so no request leaves the test.
 const retrieve = vi.hoisted(() => vi.fn());
+const retrievePayment = vi.hoisted(() => vi.fn());
 vi.mock("stripe", async (importOriginal) => {
   const Real = ((await importOriginal()) as { default: typeof Stripe }).default;
   class Fake extends Real {
     constructor(...args: ConstructorParameters<typeof Real>) {
       super(...args);
       (this.customers as unknown as { retrieve: typeof retrieve }).retrieve = retrieve;
+      (this.paymentIntents as unknown as { retrieve: typeof retrievePayment }).retrieve = retrievePayment;
     }
   }
   return { default: Fake };
 });
 
-const { coachStripe, expireSession, getStripe } = await import("./stripe");
+const { coachStripe, expireSession, getStripe, paymentCustomer } = await import("./stripe");
 
 const missing = () => Stripe.errors.StripeError.generate({ type: "invalid_request_error", code: "resource_missing", message: "No such customer" });
 
 beforeEach(() => {
   vi.stubEnv("STRIPE_COACH_KEY", "rk_test_placeholder"); // gitleaks:allow (fake key prefix)
   retrieve.mockReset();
+  retrievePayment.mockReset();
 });
 afterEach(() => vi.unstubAllEnvs());
 
@@ -42,6 +45,24 @@ describe("coachStripe().customerDeleted", () => {
   it("throws any other Stripe error", async () => {
     retrieve.mockRejectedValueOnce(Stripe.errors.StripeError.generate({ type: "api_error", message: "down" }));
     await expect(coachStripe().customerDeleted("cus_X")).rejects.toBeInstanceOf(Stripe.errors.StripeError);
+  });
+});
+
+describe("paymentCustomer", () => {
+  it("gives the payment's customer, sent as an id or whole, in one short try", async () => {
+    retrievePayment.mockResolvedValueOnce({ id: "pi_1", customer: "cus_1" }).mockResolvedValueOnce({ id: "pi_1", customer: { id: "cus_1", object: "customer" } });
+    expect(await paymentCustomer("pi_1")).toBe("cus_1");
+    expect(await paymentCustomer("pi_1")).toBe("cus_1");
+    expect(retrievePayment).toHaveBeenCalledWith("pi_1", {}, { timeout: 4000, maxNetworkRetries: 0 });
+  });
+
+  it("is null for a guest's payment and for one Stripe does not have, and passes any other failure on", async () => {
+    retrievePayment.mockResolvedValueOnce({ id: "pi_1", customer: null }).mockRejectedValueOnce(missing());
+    expect(await paymentCustomer("pi_1")).toBeNull();
+    expect(await paymentCustomer("pi_never")).toBeNull();
+    const down = Stripe.errors.StripeError.generate({ type: "api_error", message: "down" });
+    retrievePayment.mockRejectedValueOnce(down);
+    await expect(paymentCustomer("pi_1")).rejects.toBe(down);
   });
 });
 

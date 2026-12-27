@@ -4,6 +4,7 @@ import type { Db } from "../../db/types";
 import { isUniqueViolation } from "../../db/unique-violation";
 import { LinkError, type StripeHistory } from "./link-history";
 import { type LinkPlan, planLink } from "./link-plan";
+import { type CountedFrom, countedFrom } from "./start-date";
 import { MAX_MONTHS } from "./stripe-objects";
 import { applySubscriptionState, currentSubscription, isProblem, lockedClient } from "./subscription-state";
 
@@ -14,6 +15,23 @@ async function refuseLinkedElsewhere(db: Db, customerId: string, clientId: strin
     .from(clients)
     .where(and(eq(clients.stripeCustomerId, customerId), ne(clients.id, clientId)));
   if (other) throw new LinkError(`That Stripe customer is already linked to ${other.name}.`);
+}
+
+/**
+ * The history as it counts for a client with a start date the coach entered (./start-date): without the $0 invoice Stripe
+ * made when their renewal was moved (moveRenewal, ./move-renewal), as nothing was bought with it, and with the
+ * subscriptions whose payments still count from that date, not by Stripe's periods. Anyone else's is as Stripe has it.
+ */
+async function withStartDates(db: Db, clientId: string, history: StripeHistory): Promise<{ history: StripeHistory; counting: Map<string, CountedFrom> }> {
+  const dated = new Map<string, CountedFrom>();
+  for (const id of new Set(history.invoices.map((i) => i.subscriptionId))) {
+    const start = await countedFrom(db, clientId, id);
+    if (start) dated.set(id, start);
+  }
+  return {
+    history: { ...history, invoices: history.invoices.filter((i) => !(i.movedRenewal && dated.has(i.subscriptionId))) },
+    counting: new Map([...dated].filter(([, start]) => start.waiting)),
+  };
 }
 
 /**
@@ -37,18 +55,19 @@ async function alreadyIn(db: Db, clientId: string, history: StripeHistory) {
 export async function previewLink(
   db: Db,
   clientId: string,
-  history: StripeHistory,
+  read: StripeHistory,
   months: Readonly<Record<string, number>>,
   monthlyCents: number,
 ): Promise<{ plan: LinkPlan; months: Record<string, number>; currentPaidThrough: string | null; timezone: string; recordedElsewhere: boolean } | null> {
   const [client] = await db.select({ timezone: clients.timezone, paidThrough: clients.paidThrough }).from(clients).where(eq(clients.id, clientId));
   if (!client) return null;
+  const { history, counting } = await withStartDates(db, clientId, read);
   if (history.customerId) await refuseLinkedElsewhere(db, history.customerId, clientId);
   const { recorded, elsewhere, own } = await alreadyIn(db, clientId, history);
-  const asked = planLink(history, recorded, client, own, months, monthlyCents);
+  const asked = planLink(history, recorded, client, own, months, monthlyCents, counting);
   const used: Record<string, number> = { ...months };
   for (const n of asked.needsMonths) used[n.id] = n.guess;
-  const plan = asked.needsMonths.length > 0 ? planLink(history, recorded, client, own, used, monthlyCents) : asked;
+  const plan = asked.needsMonths.length > 0 ? planLink(history, recorded, client, own, used, monthlyCents, counting) : asked;
   for (const id of Object.keys(used)) if (!plan.add.some((p) => p.stripeObjectId === id)) delete used[id];
   return { plan, months: used, currentPaidThrough: client.paidThrough, timezone: client.timezone, recordedElsewhere: elsewhere };
 }
@@ -106,7 +125,7 @@ export async function applyLink(db: Db, link: LinkToSave): Promise<LinkResult> {
   }
 }
 
-async function linkInTransaction(tx: Db, { clientId, customerId, history, months, now, readAt, replaceCustomerId }: LinkToSave): Promise<LinkResult> {
+async function linkInTransaction(tx: Db, { clientId, customerId, history: read, months, now, readAt, replaceCustomerId }: LinkToSave): Promise<LinkResult> {
   const [client] = await tx
     .select({ id: clients.id, timezone: clients.timezone, paidThrough: clients.paidThrough, billingLapsed: clients.billingLapsed, customer: clients.stripeCustomerId })
     .from(clients)
@@ -124,9 +143,10 @@ async function linkInTransaction(tx: Db, { clientId, customerId, history, months
     await refuseLinkedElsewhere(tx, customerId, clientId);
   }
 
+  const { history, counting } = await withStartDates(tx, clientId, read);
   const { ids, recorded, elsewhere, own } = await alreadyIn(tx, clientId, history);
   if (elsewhere) throw new LinkError("A payment from Stripe is already recorded for another client, or kept for a deleted person.");
-  const plan = planLink(history, recorded, client, own, months, null);
+  const plan = planLink(history, recorded, client, own, months, null, counting);
   if (plan.needsMonths.length > 0) throw new LinkError("Enter the months covered for every one-off payment.");
 
   let added = 0;

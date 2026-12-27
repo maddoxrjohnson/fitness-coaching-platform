@@ -152,16 +152,21 @@ export async function sessionPaymentFailed(tx: Db, stripe: StripeCalls, session:
  * Whether the payer is asked for the intake is decided once, here or in sessionPaid, under the checkout's lock and
  * before a payment changes any client, and kept from pending to paid (src/lib/intake/submit.ts reads it). A waitlist
  * entry's intake decision was made when it joined (asked for the form, which it sent), so only its status moves.
+ * Either move is audited (`checkout.pending`), so the coach is told a spot is held for days (../alerts/collect).
  */
 async function sessionSettling(tx: Db, session: Stripe.Checkout.Session, checkout: LockedCheckout | null): Promise<EventOutcome> {
   if (checkout?.waitlistedAt && checkout.status === "waitlist") {
     await moveEntry(tx, sql`select site_offer_pending(${checkout.id}::uuid, ${session.id}) as ok`, "waitlist entry did not move to pending");
+    await auditPending(tx, checkout.id);
     return "pending";
   }
   if (checkout?.status !== "open") return "ignored";
   await tx.update(checkouts).set({ status: "pending", intakeNeeded: await intakeNeededFor(tx, checkout) }).where(eq(checkouts.id, checkout.id));
+  await auditPending(tx, checkout.id);
   return "pending";
 }
+
+const auditPending = (tx: Db, checkoutId: string) => tx.insert(auditLog).values({ action: "checkout.pending", entity: "checkout", entityId: checkoutId, meta: {} });
 
 const sameEmail = (email: string) => sql`lower(${clients.email}) = lower(${email})`;
 

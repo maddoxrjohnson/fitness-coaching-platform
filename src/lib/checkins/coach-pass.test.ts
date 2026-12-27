@@ -80,15 +80,25 @@ function fakeDrive() {
   return { client, add, calls, setOnDownload: (f: () => void) => (onDownload = f) };
 }
 
-/** Sheets that answer every tracker read with an empty tab (not a tracker, so each read counts as refused). `onRead` runs before each read. */
-function fakeSheets(onRead: () => Promise<void> | void = () => {}) {
+/**
+ * Sheets that answer every tracker read with an empty tab (not a tracker, so each read counts as refused), and every
+ * look at the file itself (a Drive GET) with a private one, not in the trash. `onRead` runs before each tracker read,
+ * `onLook` before each look.
+ */
+function fakeSheets(onRead: () => Promise<void> | void = () => {}, onLook: () => Promise<void> | void = () => {}) {
   let reads = 0;
-  const api: GoogleApi = async () => {
+  let looks = 0;
+  const api: GoogleApi = async (_method, url) => {
+    if (url.startsWith("https://www.googleapis.com/drive/")) {
+      looks++;
+      await onLook();
+      return { trashed: false, permissions: [{ type: "user", role: "owner", emailAddress: "coach@example.com" }] };
+    }
     reads++;
     await onRead();
     return { valueRanges: [{ values: [] }] };
   };
-  return { api, reads: () => reads };
+  return { api, reads: () => reads, looks: () => looks };
 }
 
 describe("runCoachPass", () => {
@@ -129,6 +139,7 @@ describe("runCoachPass", () => {
     sheets = fakeSheets();
     now = START;
     await db.delete(schema.siteSettings);
+    await db.delete(schema.coachSettings);
     await db.delete(schema.checkinImports);
   });
 
@@ -137,16 +148,20 @@ describe("runCoachPass", () => {
     await pg.close();
   });
 
-  it("reads the inbox, then every tracker, and releases the lease", async () => {
+  it("reads the inbox, then every tracker, looks at every sheet once a day, and releases the lease", async () => {
     const r = await runCoachPass(deps());
     expect(r).toEqual({
       ran: true,
       inbox: { state: "ok", imported: 0, waiting: 0, stoppedEarly: false, notConnected: false },
       trackers: { read: 0, notStarted: 0, refused: 2, failed: 0, notTried: 0, signInExpired: false },
+      sheets: { looked: 2, refused: 0, failed: 0, notTried: 0, signInExpired: false },
       alerts: null,
     });
     expect(drive.calls).toContain("list");
-    expect(sheets.reads()).toBe(2);
+    expect([sheets.reads(), sheets.looks()]).toEqual([2, 2]);
+    now = new Date(START.getTime() + 15 * 60_000);
+    expect(await runCoachPass(deps({ deadline: new Date(now.getTime() + 60_000) }))).toMatchObject({ trackers: { refused: 2 }, sheets: { looked: 0, notTried: 0 } });
+    expect([sheets.reads(), sheets.looks()]).toEqual([4, 2]);
     expect(await getInboxStatus(db)).toMatchObject({ state: "ok" });
     expect(await lockRows()).toHaveLength(0);
   });
@@ -155,8 +170,8 @@ describe("runCoachPass", () => {
     const logged = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const r = await runCoachPass(deps({ connectDrive: async () => (await pg.exec("alter table clients rename to clients_away"), drive.client) }));
-      expect(r).toMatchObject({ ran: true, inbox: { state: "ok" }, trackers: null });
-      expect(logged.mock.calls).toEqual([["tracker reads failed", { error: expect.any(String), code: "42P01" }]]);
+      expect(r).toMatchObject({ ran: true, inbox: { state: "ok" }, trackers: null, sheets: null });
+      expect(logged.mock.calls).toEqual(["tracker reads failed", "sheet looks failed"].map((what) => [what, { error: expect.any(String), code: "42P01" }]));
     } finally {
       logged.mockRestore();
       await pg.exec("alter table clients_away rename to clients");
@@ -210,7 +225,7 @@ describe("runCoachPass", () => {
     const deadline = new Date(START.getTime() + 60_000);
     drive.setOnDownload(() => (now = new Date(deadline.getTime() + 1)));
     const r = await runCoachPass(deps({ deadline }));
-    expect(r).toEqual({ ran: true, inbox: { state: "ok", imported: 0, waiting: 2, stoppedEarly: true, notConnected: false }, trackers: null, alerts: null });
+    expect(r).toEqual({ ran: true, inbox: { state: "ok", imported: 0, waiting: 2, stoppedEarly: true, notConnected: false }, trackers: null, sheets: null, alerts: null });
     expect(drive.calls.filter((c) => c === "download")).toHaveLength(1);
     expect(sheets.reads()).toBe(0);
     expect(await lockRows()).toHaveLength(0);
@@ -220,8 +235,8 @@ describe("runCoachPass", () => {
     const deadline = new Date(START.getTime() + 60_000);
     sheets = fakeSheets(() => void (now = new Date(deadline.getTime() + 1)));
     const r = await runCoachPass(deps({ deadline }));
-    expect(r).toMatchObject({ ran: true, inbox: { state: "ok", stoppedEarly: false }, trackers: { refused: 1, notTried: 1 } });
-    expect(sheets.reads()).toBe(1);
+    expect(r).toMatchObject({ ran: true, inbox: { state: "ok", stoppedEarly: false }, trackers: { refused: 1, notTried: 1 }, sheets: null });
+    expect([sheets.reads(), sheets.looks()]).toEqual([1, 0]);
   });
 
   it("records a zip over the server's limit with a fixed reason and never downloads it", async () => {
@@ -243,6 +258,7 @@ describe("runCoachPass", () => {
       ran: true,
       inbox: { state: "signin_expired", imported: 0, waiting: 0, stoppedEarly: false, notConnected: true },
       trackers: null,
+      sheets: null,
       alerts: null,
     });
     expect(await runCoachPass(deps({ connectDrive: async () => { throw new GoogleTokenExpired("db"); } }))).toMatchObject({
@@ -274,8 +290,8 @@ describe("runCoachPass", () => {
         return drive.client;
       },
     }));
-    expect(r).toMatchObject({ ran: true, inbox: { state: "ok" }, trackers: null });
-    expect(sheets.reads()).toBe(0);
+    expect(r).toMatchObject({ ran: true, inbox: { state: "ok" }, trackers: null, sheets: null });
+    expect([sheets.reads(), sheets.looks()]).toEqual([0, 0]);
     // The other holder's lease is not released.
     expect((await lockRows())[0].value).toEqual({ holder: "took-over", until: "2099-01-01T00:00:00Z" });
   });
@@ -292,7 +308,7 @@ describe("runCoachPass", () => {
 
   it("runs the alerts last, under the renewed lease, and a failing alert run does not fail the pass", async () => {
     const order: string[] = [];
-    sheets = fakeSheets(() => void order.push("tracker"));
+    sheets = fakeSheets(() => void order.push("tracker"), () => void order.push("look"));
     const r = await runCoachPass(deps({
       alerts: async (alertDb, at) => {
         expect(alertDb).toBe(db);
@@ -304,7 +320,7 @@ describe("runCoachPass", () => {
       },
     }));
     expect(r).toMatchObject({ ran: true, trackers: { refused: 2 }, alerts: { outcome: "sent", items: 2 } });
-    expect(order).toEqual(["tracker", "tracker", "alerts"]);
+    expect(order).toEqual(["tracker", "tracker", "look", "look", "alerts"]);
 
     const errors: unknown[][] = [];
     const log = console.error;
@@ -321,6 +337,19 @@ describe("runCoachPass", () => {
     expect(errors.at(-1)).toEqual(["coach alerts failed", { error: "Error" }]);
     expect(await getAlertsState(db)).toMatchObject({ lastError: { at: START.toISOString(), message: "the alerts check failed" } });
     expect(await lockRows()).toHaveLength(0);
+  });
+
+  it("does not look at the sheets when the sign-in expired during the trackers, and a look past the deadline leaves the rest", async () => {
+    const expired = async (): Promise<GoogleApi> => { throw new GoogleTokenExpired("db"); };
+    const r = await runCoachPass(deps({ connectSheets: expired }));
+    expect(r).toMatchObject({ ran: true, trackers: { signInExpired: true }, sheets: null });
+
+    const deadline = new Date(START.getTime() + 60_000);
+    let alertsRan = false;
+    sheets = fakeSheets(() => {}, () => void (now = new Date(deadline.getTime() + 1)));
+    const late = await runCoachPass(deps({ deadline, alerts: async () => ((alertsRan = true), { outcome: "nothing", items: 0 }) }));
+    expect(late).toMatchObject({ ran: true, trackers: { refused: 2 }, sheets: { looked: 1, notTried: 1 }, alerts: null });
+    expect(alertsRan).toBe(false);
   });
 
   it("does not run the alerts past the deadline or after another pass took the lease", async () => {
@@ -353,7 +382,7 @@ describe("runCoachPass", () => {
 
 describe("checkNowText", () => {
   const ok = (over: Partial<{ imported: number; waiting: number; stoppedEarly: boolean }> = {}) =>
-    ({ ran: true, inbox: { state: "ok", imported: 2, waiting: 1, stoppedEarly: false, notConnected: false, ...over }, trackers: null, alerts: null }) as const;
+    ({ ran: true, inbox: { state: "ok", imported: 2, waiting: 1, stoppedEarly: false, notConnected: false, ...over }, trackers: null, sheets: null, alerts: null }) as const;
 
   it("gives the counts, and says when the pass stopped early", () => {
     expect(checkNowText(ok())).toEqual({ ok: true, text: "Checked: 2 imported, 1 waiting." });
@@ -362,7 +391,7 @@ describe("checkNowText", () => {
 
   it("says when a check is already running, or Google needs connecting", () => {
     expect(checkNowText({ ran: false })).toEqual({ ok: false, text: "A check is already running. Try again in a few minutes." });
-    const signIn = (notConnected: boolean) => checkNowText({ ran: true, inbox: { state: "signin_expired", imported: 0, waiting: 0, stoppedEarly: false, notConnected }, trackers: null, alerts: null });
+    const signIn = (notConnected: boolean) => checkNowText({ ran: true, inbox: { state: "signin_expired", imported: 0, waiting: 0, stoppedEarly: false, notConnected }, trackers: null, sheets: null, alerts: null });
     expect(signIn(true)).toEqual({ ok: false, text: NOT_CONNECTED_MESSAGE });
     expect(signIn(false)).toEqual({ ok: false, text: "The Google connection has expired or was removed. Reconnect Google on Settings." });
   });

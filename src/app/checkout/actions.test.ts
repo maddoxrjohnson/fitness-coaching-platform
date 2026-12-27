@@ -313,9 +313,9 @@ describe("startCheckoutAction", () => {
       await db.delete(schema.siteSettings);
     });
 
-    it("saves a waitlist entry with no Stripe session and sends the visitor to its intake form, whatever the page showed", async () => {
-      for (const waitlist of ["1", ""]) {
-        await expect(startCheckoutAction({ status: "idle" }, form({ waitlist }))).rejects.toThrow(/^redirect:\/intake\?t=[A-Za-z0-9_-]{43}$/);
+    it("saves a waitlist entry with no Stripe session and sends the visitor to its intake form", async () => {
+      for (const billing of ["renew", "once"]) {
+        await expect(startCheckoutAction({ status: "idle" }, form({ billing }))).rejects.toThrow(/^redirect:\/intake\?t=[A-Za-z0-9_-]{43}$/);
       }
       expect(create).not.toHaveBeenCalled();
       expect(checkBotId).toHaveBeenCalledTimes(2);
@@ -325,10 +325,10 @@ describe("startCheckoutAction", () => {
     });
 
     it("saves no second entry for an email already queued with its intake, and says they are on the waitlist", async () => {
-      await expect(startCheckoutAction({ status: "idle" }, form({ waitlist: "1" }))).rejects.toThrow("redirect:/intake?t=");
+      await expect(startCheckoutAction({ status: "idle" }, form())).rejects.toThrow("redirect:/intake?t=");
       const [row] = await db.select({ id: schema.checkouts.id }).from(schema.checkouts);
       await db.insert(schema.intakes).values({ checkoutId: row.id, formVersion: 1, answers: {}, checkinWeekday: 1, waiverVersion: 1, waiverSha256: "x", signedName: "Avery Test", signedAt: new Date() });
-      expect(await startCheckoutAction({ status: "idle" }, form({ email: "AVERY@example.com", waitlist: "1" }))).toEqual({ status: "waitlisted" });
+      expect(await startCheckoutAction({ status: "idle" }, form({ email: "AVERY@example.com" }))).toEqual({ status: "waitlisted" });
       expect(await db.select({ id: schema.checkouts.id }).from(schema.checkouts)).toHaveLength(1);
       expect(create).not.toHaveBeenCalled();
     });
@@ -338,46 +338,26 @@ describe("startCheckoutAction", () => {
       await db.insert(schema.checkouts).values(
         Array.from({ length: 50 }, (_, i) => ({ name: "Waiter Test", email: `waiter${i}@example.com`, phone: "(555) 555-0100", timezone: "UTC", plan: "monthly" as const, months: 1, amountCents: 20000, currency: "USD", status: "waitlist" as const, intakeNeeded: true, waitlistedAt: new Date() })),
       );
-      expect(await startCheckoutAction({ status: "idle" }, form({ waitlist: "1" }))).toEqual({ status: "error", message: "The waitlist is full right now. Try again in a few days.", errors: {} });
+      expect(await startCheckoutAction({ status: "idle" }, form())).toEqual({ status: "error", message: "My spots and the waitlist are full right now. Nothing was charged. Try again in a few days.", errors: {} });
       expect(await db.select().from(schema.checkouts)).toHaveLength(50);
       expect(create).not.toHaveBeenCalled();
     });
 
     it("lets a client already taking a spot pay, whatever the email's case", async () => {
-      await expect(startCheckoutAction({ status: "idle" }, form({ email: "Client@Example.com", waitlist: "1" }))).rejects.toThrow("redirect:https://checkout.stripe.example/");
+      await expect(startCheckoutAction({ status: "idle" }, form({ email: "Client@Example.com" }))).rejects.toThrow("redirect:https://checkout.stripe.example/");
       expect(create).toHaveBeenCalledTimes(1);
       expect(await db.select({ status: schema.checkouts.status }).from(schema.checkouts)).toEqual([{ status: "open" }]);
     });
 
-    it("asks such a client how to pay when their page showed the waitlist, and only then opens Stripe", async () => {
-      const waiting = { email: "client@example.com", waitlist: "1" };
-      expect(await startCheckoutAction({ status: "idle" }, form({ ...waiting, billing: "" }))).toEqual({
-        status: "error",
-        message: "Fix the highlighted fields.",
-        errors: { billing: "Choose Renew automatically or Pay once." },
-      });
-      // A page from before the choice has no field to show the error on: it reloads.
-      const old = form(waiting);
-      old.delete("billing");
-      expect(await startCheckoutAction({ status: "idle" }, old)).toMatchObject({ message: "Payment could not start. Reload the page and try again.", errors: {} });
-      expect(create).not.toHaveBeenCalled();
-      expect(await db.select().from(schema.checkouts)).toHaveLength(0);
-      await expect(startCheckoutAction({ status: "idle" }, form({ ...waiting, billing: "renew" }))).rejects.toThrow("redirect:https://checkout.stripe.example/");
-      expect(create).toHaveBeenCalledTimes(1);
-    });
-
-    it("joins the waitlist without a way to pay, from a page of before the choice too", async () => {
-      for (const old of [false, true]) {
-        const f = form({ waitlist: "1", billing: "", email: `waiter-${old}@example.com` });
-        if (old) f.delete("billing");
-        await expect(startCheckoutAction({ status: "idle" }, f)).rejects.toThrow("redirect:/intake?t=");
+    it("asks a page from when the waitlist was shown how to pay, full or not, and saves and charges nothing until then", async () => {
+      for (const max of [1, 2]) {
+        await saveMaxClients(db, max);
+        expect(await startCheckoutAction({ status: "idle" }, form({ waitlist: "1", billing: "" }))).toEqual({
+          status: "error",
+          message: "Fix the highlighted fields.",
+          errors: { billing: "Choose Renew automatically or Pay once." },
+        });
       }
-      expect((await db.select().from(schema.checkouts)).map((r) => [r.status, r.plan, r.months])).toEqual([["waitlist", "upfront", 3], ["waitlist", "upfront", 3]]);
-    });
-
-    it("says a spot just opened when the page showed the waitlist but the site is no longer full", async () => {
-      await saveMaxClients(db, 2);
-      expect(await startCheckoutAction({ status: "idle" }, form({ waitlist: "1" }))).toEqual({ status: "error", message: "A spot just opened. Reload the page to pay.", errors: {} });
       expect(create).not.toHaveBeenCalled();
       expect(await db.select().from(schema.checkouts)).toHaveLength(0);
     });

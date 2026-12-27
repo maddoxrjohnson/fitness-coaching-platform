@@ -65,6 +65,18 @@ describe("validateCheckout", () => {
     expect(r.ok ? [] : Object.keys(r.errors).sort()).toEqual(["email", "name", "phone", "timezone"]);
   });
 
+  it("asks for the whole phone number, by the time zone picked too", () => {
+    const phone = (number: string, timezone = "America/New_York") => {
+      const r = validateCheckout({ ...FORM, phone: number, timezone }, PRICING);
+      return r.ok ? r.value.phone : (r.errors.phone ?? "").slice(0, 27);
+    };
+    expect(phone("555-0100")).toBe("Enter your full number with");
+    expect(phone("9876543210", "Asia/Kolkata")).toBe("Start with + and your count");
+    expect(phone("+44 7700 900123", "Europe/London")).toBe("+44 7700 900123");
+    // Copied from a contact card: direction marks around it and non-breaking hyphens in it.
+    expect(phone("\u202A+1 (555) 555\u20110100\u202C")).toBe("+1 (555) 555-0100");
+  });
+
   it("refuses a term not on offer", () => {
     expect(validateCheckout({ ...FORM, months: "5" }, PRICING)).toEqual({ ok: false, errors: { plan: expect.any(String) } });
   });
@@ -75,9 +87,6 @@ describe("validateCheckout", () => {
     }
     const once = validateCheckout({ ...FORM, billing: "once" }, PRICING);
     expect(once.ok && once.value).toMatchObject({ billing: "once", months: 1 });
-    // Joining the waitlist charges nothing: it is asked when a spot is offered.
-    const waiting = validateCheckout({ ...FORM, billing: "", waitlist: "1" }, PRICING);
-    expect(waiting.ok && waiting.value.billing).toBeNull();
   });
 
   it("does not read a plan from the form, so an old link's cannot pick the way to pay", () => {
@@ -117,7 +126,7 @@ describe("sessionParams", () => {
       client_reference_id: "chk-1",
       allow_promotion_codes: true,
       success_url: `https://site.example/intake?t=${TOKEN}`,
-      cancel_url: "https://site.example/#pricing",
+      cancel_url: "https://site.example/checkout?months=3&back=1",
       expires_at: Date.parse("2026-12-18T12:35:00Z") / 1000,
       custom_text: { submit: { message: note.replace(LINK, `[Manage or cancel your plan](${LINK})`) } },
       subscription_data: { metadata: { checkoutId: "chk-1" }, description: note, invoice_settings: { description: note } },

@@ -15,6 +15,11 @@ export type InboxAlertKind = "signin_expired" | "error" | "waiting";
 export type AlertsState = {
   /** Off: new items are recorded as sent but not emailed, so turning alerts back on does not send a backlog. */
   enabled: boolean;
+  /**
+   * ISO time alerts were turned off, until the pass has emailed that they are (so someone else turning them off, with a
+   * copied session, is noticed); null once it has, and while they are on.
+   */
+  offToTell: string | null;
   /** ISO time of the first run, which records what is already true without sending; null before it. */
   baselinedAt: string | null;
   /** ISO time of the newest payment audit row seen; the next run looks back from an hour before it. */
@@ -49,6 +54,7 @@ function parseAlertsState(value: unknown): AlertsState {
   const count = v.lastSentCount;
   return {
     enabled: v.enabled !== false,
+    offToTell: isoOrNull(v.offToTell),
     baselinedAt: isoOrNull(v.baselinedAt),
     auditCursor: isoOrNull(v.auditCursor),
     inboxEpisodes: episodes,
@@ -81,12 +87,14 @@ export async function patchAlertsState(db: Db, patch: Partial<AlertsState>, now:
 
 /**
  * Turns alerts on or off, with an audit row. Turning them on from off drops an old failure, so its notice does not come
- * back; saving with alerts already on keeps a current one.
+ * back; saving with alerts already on keeps a current one. Turning them off from on leaves the pass one last email to
+ * send, saying so.
  */
 export async function setAlertsEnabled(db: Db, enabled: boolean, now: Date): Promise<void> {
   await db.transaction(async (tx) => {
     const wasOn = (await getAlertsState(tx)).enabled;
-    await patchAlertsState(tx, enabled && !wasOn ? { enabled, lastError: null } : { enabled }, now);
+    const change: Partial<AlertsState> = enabled === wasOn ? {} : enabled ? { lastError: null, offToTell: null } : { offToTell: now.toISOString() };
+    await patchAlertsState(tx, { enabled, ...change }, now);
     await tx.insert(auditLog).values({ at: now, action: "settings.alerts", entity: "site", meta: { enabled } });
   });
 }

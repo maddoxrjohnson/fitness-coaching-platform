@@ -2,6 +2,7 @@ import type Stripe from "stripe";
 import { addMonths, localDate } from "../checkins/schedule";
 import type { Pricing } from "../site/pricing";
 import type { HistoryInvoice, HistoryOneOff, StripeHistory } from "./link-history";
+import type { CountedFrom } from "./start-date";
 import { MAX_MONTHS, invoicePaidThrough } from "./stripe-objects";
 
 /** The months a one-off of this amount likely covers at this monthly price: at least 1, at most 48. */
@@ -51,7 +52,8 @@ type RecordedPayment = { paidAt: Date; paidThrough: string };
  * What a link records, worked out without touching anything. Payments are walked oldest first, each dated from the
  * time paid for by the payments made before it (those already recorded for the client and those added before it here),
  * so an older payment added on a later Refresh is not stacked on time paid for after it. A subscription invoice covers
- * up to its lines' latest period end, as the webhook dates a renewal. A one-off starts at the later of the day it was
+ * up to its lines' latest period end, as the webhook dates a renewal; one on a subscription in `counting` (a start date
+ * Stripe does not follow yet) covers its months counted from that date, as the webhook does then too. A one-off starts at the later of the day it was
  * paid and the time already paid for then, and covers its months from there, as a term paid once and bought early does.
  * The client's current paid-through is a floor on the result: it never moves back. A one-off without months is listed
  * in needsMonths and left out of the rest.
@@ -63,6 +65,7 @@ export function planLink(
   recorded: readonly RecordedPayment[],
   monthsById: Readonly<Record<string, number>>,
   monthlyCents: number | null,
+  counting: ReadonlyMap<string, CountedFrom> = new Map(),
 ): LinkPlan {
   type Item = { kind: "invoice"; inv: HistoryInvoice } | { kind: "oneoff"; one: HistoryOneOff };
   const items: Item[] = [...history.invoices.map((inv) => ({ kind: "invoice" as const, inv })), ...history.oneOffs.map((one) => ({ kind: "oneoff" as const, one }))];
@@ -73,6 +76,7 @@ export function planLink(
   const timeline: RecordedPayment[] = [...recorded];
   /** The latest date paid for by payments made at or before this time. */
   const paidThroughAt = (at: Date) => timeline.filter((p) => p.paidAt.getTime() <= at.getTime()).reduce<string | null>((max, p) => later(max, p.paidThrough), null);
+  const monthsOn = new Map([...counting].map(([id, c]) => [id, c.months]));
   const plan: LinkPlan = { add: [], alreadyRecorded: [], subscriptions: history.subscriptions, paidThrough: client.paidThrough, needsMonths: [] };
   for (const item of items) {
     const id = item.kind === "invoice" ? item.inv.id : item.one.id;
@@ -85,7 +89,10 @@ export function planLink(
       const before = paidThroughAt(inv.paidAt);
       // invoicePaidThrough reads only the lines' period ends.
       const lines = { data: inv.lineEnds.map((end) => ({ period: { end } })) } as unknown as Stripe.Invoice["lines"];
-      const paidThrough = later(before, invoicePaidThrough({ lines }, client.timezone, before, inv.paidAt, inv.months ?? 1))!;
+      const start = counting.get(inv.subscriptionId);
+      if (start) monthsOn.set(inv.subscriptionId, monthsOn.get(inv.subscriptionId)! + (inv.months ?? start.term));
+      const covers = start ? addMonths(start.startsOn, monthsOn.get(inv.subscriptionId)!) : invoicePaidThrough({ lines }, client.timezone, before, inv.paidAt, inv.months ?? 1);
+      const paidThrough = later(before, covers)!;
       timeline.push({ paidAt: inv.paidAt, paidThrough });
       plan.add.push({ stripeObjectId: inv.id, kind: "monthly", amountCents: inv.amountCents, currency: inv.currency, subscriptionId: inv.subscriptionId, paidAt: inv.paidAt, paidThrough, months: inv.months });
       continue;

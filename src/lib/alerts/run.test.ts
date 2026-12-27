@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/pglite";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { applyMigrations } from "../../db/migrate-sql";
 import * as schema from "../../db/schema";
 import { testPg } from "../../db/test-pg";
@@ -8,6 +8,7 @@ import type { Db } from "../../db/types";
 import { recordSignIn } from "../auth/session-epoch";
 import { recordWrongCode } from "../auth/wrong-code";
 import { GoogleNotConnected, GoogleTokenExpired } from "../sheets/google-api";
+import { lookAtSheets } from "../sheets/sheet-looks";
 import { runAlerts } from "./run";
 import { ALERTS_CHECK_FAILED, type AlertEmail, googleAlertSender, testAlertEmail } from "./send";
 import { alertsFailure, getAlertsState, patchAlertsState, setAlertsEnabled } from "./state";
@@ -26,7 +27,16 @@ describe("runAlerts", () => {
     if (failWith) throw failWith;
     sent.push(email);
   };
-  const run = (now: Date) => runAlerts({ db, now, send, origin: ORIGIN });
+  // A fake Stripe: the customer of each payment intent it knows, every one asked for, and a failure to answer with.
+  let customers: Record<string, string>;
+  let asked: string[];
+  let stripeDown: Error | null;
+  const paymentCustomer = async (intent: string) => {
+    asked.push(intent);
+    if (stripeDown) throw stripeDown;
+    return customers[intent] ?? null;
+  };
+  const run = (now: Date) => runAlerts({ db, now, send, origin: ORIGIN, paymentCustomer });
   const sentKeys = async () => (await db.select().from(schema.coachAlertsSent)).map((r) => r.key).sort();
 
   /** An active client on a Monday schedule (UTC, due by noon, unless `o` says other days) whose export reaches `coveredUntil`. */
@@ -65,6 +75,9 @@ describe("runAlerts", () => {
   beforeEach(async () => {
     sent = [];
     failWith = null;
+    customers = {};
+    asked = [];
+    stripeDown = null;
     await db.delete(schema.coachAlertsSent);
     await db.delete(schema.coachSettings);
     await db.delete(schema.siteSettings);
@@ -182,6 +195,13 @@ describe("runAlerts", () => {
     expect(await sentKeys()).toContain(`audit:${failed}`);
   });
 
+  it("says when a client's renewal could not be moved", async () => {
+    await run(MON_3PM);
+    await audit("site.failed", new Date(MON_3PM.getTime() + 60_000), { entity: "site", meta: { what: "renewal_date", error: "StripeConnectionError" } });
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body).toContain("Website: a client's next payment could not be moved in Stripe to follow their start date. It tries again every day (StripeConnectionError)  ");
+  });
+
   it("lists each daily clean-up that failed", async () => {
     await run(MON_3PM);
     const at = new Date(MON_3PM.getTime() + 60_000);
@@ -223,6 +243,173 @@ describe("runAlerts", () => {
     await inbox({ state: "ok", waiting: 1, checkedAt: at(60).toISOString() });
     expect(await run(at(60))).toEqual({ outcome: "sent", items: 1 });
     expect(await sentKeys()).toEqual([`inbox:signin_expired:${at(30).toISOString()}`, `inbox:waiting:${at(0).toISOString()}`, `inbox:waiting:${at(60).toISOString()}`]);
+  });
+
+  it("tells the coach once a term when a sign-up's paid time ends within a week with no start date entered", async () => {
+    const co = { name: "Payer Example", email: "payer@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "monthly" as const, months: 1, amountCents: 15000, currency: "USD", status: "paid" as const };
+    async function signUp(name: string, over: Partial<typeof schema.checkouts.$inferInsert> = {}, status: "active" | "lapsed" = "active") {
+      const paidAt = new Date("2026-11-01T12:00:00Z");
+      const [c] = await db.insert(schema.clients).values({ displayName: name, timezone: "UTC", status, paidThrough: "2026-12-01" }).returning();
+      const sub = `sub_${c.id}`;
+      await db.insert(schema.checkouts).values({ ...co, clientId: c.id, paidAt, stripeSubscriptionId: sub, ...over });
+      await db.insert(schema.payments).values({ clientId: c.id, stripeObjectId: `in_${c.id}`, kind: "monthly", months: 1, amountCents: 15000, currency: "USD", stripeSubscriptionId: sub, paidAt, paidThrough: "2026-12-01", source: "checkout" });
+      return c.id;
+    }
+    await run(MON_3PM);
+    const riley = await signUp("Riley Example");
+    // Neither of these: a date entered, or moved to lapsed.
+    await signUp("Dated Example", { startsOn: "2026-11-01" });
+    await signUp("Lapsed Example", {}, "lapsed");
+    expect(await run(new Date("2026-11-23T15:15:00Z"))).toEqual({ outcome: "nothing", items: 0 });
+    expect(await run(new Date("2026-11-24T00:15:00Z"))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body.split("\n")[0]).toBe(`Tue 24 Nov  Riley Example: no start date entered, and their paid time ends 1 Dec 2026. Enter it under Billing on their page, so the time counts from the day they start  ${ORIGIN}/app?client=${riley}#billing`);
+    expect(await sentKeys()).toEqual([`startdate:${riley}:2026-12-01`]);
+    expect(await run(new Date("2026-11-28T09:00:00Z"))).toEqual({ outcome: "nothing", items: 0 });
+  });
+
+  it("says a sign-up is paying by bank while the payment settles, and nothing of one already paid or failed", async () => {
+    await run(MON_3PM);
+    const co = { email: "riley@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "monthly" as const, months: 1, amountCents: 15000, currency: "USD" };
+    const [settling] = await db.insert(schema.checkouts).values({ ...co, name: "Riley Example", status: "pending" }).returning();
+    const [paid] = await db.insert(schema.checkouts).values({ ...co, name: "Casey Example", status: "paid" }).returning();
+    const at = new Date(MON_3PM.getTime() + 60_000);
+    for (const entityId of [settling.id, paid.id, "00000000-0000-4000-8000-0000000000aa", null]) await audit("checkout.pending", at, { entity: "checkout", entityId });
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body.split("\n")[0]).toMatch(/^Mon 23 Nov {2}Riley Example: is paying by bank\. It can take days to settle, and a new client holds a spot until then/);
+    expect(sent[0].body).not.toMatch(/riley@example|150/);
+    expect(await run(new Date(MON_3PM.getTime() + 30 * 60_000))).toEqual({ outcome: "nothing", items: 0 });
+  });
+
+  it("says it once for a waitlist entry whose first bank payment failed and whose second is settling", async () => {
+    await run(MON_3PM);
+    const [entry] = await db
+      .insert(schema.checkouts)
+      .values({ name: "Riley Example", email: "riley@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "monthly", months: 1, amountCents: 15000, currency: "USD", status: "pending", waitlistedAt: MON_3PM })
+      .returning();
+    for (const minutes of [1, 5]) await audit("checkout.pending", new Date(MON_3PM.getTime() + minutes * 60_000), { entity: "checkout", entityId: entry.id });
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+    expect(await run(new Date(MON_3PM.getTime() + 30 * 60_000))).toEqual({ outcome: "nothing", items: 0 });
+  });
+
+  describe("a disputed payment or a fraud warning", () => {
+    const at = (minutes: number) => new Date(MON_3PM.getTime() + minutes * 60_000);
+    const payment = { kind: "upfront" as const, months: 3, amountCents: 40000, currency: "USD", paidAt: new Date("2026-11-01T12:00:00Z"), paidThrough: "2027-02-01" };
+    const co = { name: "Payer Example", email: "payer@example.com", phone: "(555) 555-0100", timezone: "UTC", plan: "monthly" as const, months: 1, amountCents: 15000, currency: "USD", status: "paid" as const };
+    const add = async (displayName: string, stripeCustomerId: string | null = null) =>
+      (await db.insert(schema.clients).values({ displayName, timezone: "UTC", status: "active", stripeCustomerId }).returning())[0].id;
+    const report = (action: string, minute: number, meta: Record<string, unknown>) => audit(action, at(minute), { entity: "payment", meta });
+    const lines = (email: AlertEmail) => email.body.split("\n--")[0].trim().split("\n");
+
+    it("is told once, naming the client only when it is certain", async () => {
+      await run(MON_3PM);
+      // Paid once: by the payment, whoever Stripe's customer is. A renewal: by the client's customer, before a checkout's.
+      const once = await add("Riley Example");
+      await db.insert(schema.payments).values({ ...payment, clientId: once, stripeObjectId: "pi_once" });
+      const renews = await add("Casey Example", "cus_casey");
+      const again = await add("Jordan Fictional", "cus_jordan_first");
+      await db.insert(schema.checkouts).values([
+        { ...co, clientId: again, stripeCustomerId: "cus_jordan_second" },
+        { ...co, clientId: again, stripeCustomerId: "cus_casey" },
+      ]);
+      // A deleted person's payment is kept with no client.
+      await db.insert(schema.payments).values({ ...payment, clientId: null, stripeObjectId: "pi_deleted" });
+      customers = { pi_once: "cus_casey", pi_renewal: "cus_casey", pi_second: "cus_jordan_second", pi_deleted: "cus_gone" };
+
+      await report("payment.disputed", 1, { report: "du_1", charge: "ch_1", paymentIntent: "pi_once" });
+      await report("payment.disputed", 2, { report: "du_2", charge: "ch_2", paymentIntent: "pi_renewal" });
+      await report("payment.fraud_warning", 3, { report: "issfr_1", charge: "ch_3", paymentIntent: "pi_second" });
+      await report("payment.fraud_warning", 4, { report: "issfr_2", charge: "ch_4", paymentIntent: "pi_deleted" });
+      // A bank debit's charge with no payment intent, and ids not in Stripe's shape.
+      await report("payment.disputed", 5, { report: "du_3", charge: "py_5", paymentIntent: null });
+      await report("payment.disputed", 6, { report: "du_4", charge: "not an id", paymentIntent: 7 });
+
+      expect(await run(at(15))).toEqual({ outcome: "sent", items: 6 });
+      expect(lines(sent[0])).toEqual([
+        `Mon 23 Nov  Riley Example: a payment of theirs was disputed. Stop work until you have looked at it in Stripe (payment pi_once)  ${ORIGIN}/app?client=${once}#billing`,
+        `Mon 23 Nov  Casey Example: a payment of theirs was disputed. Stop work until you have looked at it in Stripe (payment pi_renewal)  ${ORIGIN}/app?client=${renews}#billing`,
+        `Mon 23 Nov  Jordan Fictional: a payment of theirs got a fraud warning from the card's bank. Stop work until you have looked at it in Stripe (payment pi_second)  ${ORIGIN}/app?client=${again}#billing`,
+        `Mon 23 Nov  A payment got a fraud warning from the card's bank. Stop work until you have looked at it in Stripe (payment pi_deleted)  ${ORIGIN}/app/pipeline`,
+        `Mon 23 Nov  A payment was disputed. Stop work until you have looked at it in Stripe (payment py_5)  ${ORIGIN}/app/pipeline`,
+        `Mon 23 Nov  A payment was disputed. Stop work until you have looked at it in Stripe  ${ORIGIN}/app/pipeline`,
+      ]);
+      // Stripe is asked only where the payment itself names no client, and never again about one already told.
+      expect(asked).toEqual(["pi_renewal", "pi_second", "pi_deleted"]);
+      expect(await run(at(30))).toEqual({ outcome: "nothing", items: 0 });
+      expect(asked).toHaveLength(3);
+    });
+
+    it("is told without a name when Stripe does not answer, which is asked once", async () => {
+      await run(MON_3PM);
+      await add("Casey Example", "cus_casey");
+      const once = await add("Riley Example");
+      await db.insert(schema.payments).values({ ...payment, clientId: once, stripeObjectId: "pi_once" });
+      stripeDown = Object.assign(new Error("Casey Example's payment"), { type: "StripePermissionError" });
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        await report("payment.disputed", 1, { report: "du_1", charge: "ch_1", paymentIntent: "pi_renewal" });
+        await report("payment.disputed", 2, { report: "du_2", charge: "ch_2", paymentIntent: "pi_another" });
+        await report("payment.disputed", 3, { report: "du_3", charge: "ch_3", paymentIntent: "pi_once" });
+        expect(await run(at(15))).toEqual({ outcome: "sent", items: 3 });
+        expect(warn.mock.calls).toEqual([["stripe payment not read, so a report on it may name no client", { error: "StripePermissionError" }]]);
+      } finally {
+        warn.mockRestore();
+      }
+      expect(asked).toEqual(["pi_renewal"]);
+      expect(lines(sent[0]).map((l) => l.slice("Mon 23 Nov  ".length).split(".")[0])).toEqual(["A payment was disputed", "A payment was disputed", "Riley Example: a payment of theirs was disputed"]);
+    });
+  });
+
+  it("emails once that alerts were turned off, and hides nothing until that is sent", async () => {
+    await run(MON_3PM);
+    await setAlertsEnabled(db, false, new Date(MON_3PM.getTime() + 60_000));
+    // Saving with alerts already off does not ask for another.
+    await setAlertsEnabled(db, false, new Date(MON_3PM.getTime() + 120_000));
+    const deleted = await audit("person.delete", new Date(MON_3PM.getTime() + 180_000));
+    const pass = (n: number) => new Date(MON_3PM.getTime() + n * 15 * 60_000);
+    failWith = new Error("Gmail refused the alert (500 INTERNAL).");
+    expect(await run(pass(1))).toEqual({ outcome: "failed", items: 1 });
+    expect(await sentKeys()).toEqual([]);
+    failWith = null;
+    expect(await run(pass(2))).toEqual({ outcome: "off", items: 1 });
+    expect(sent.map((e) => e.body.split("\n")[0])).toEqual([
+      `Mon 23 Nov, 15:01  Alerts were turned off, so nothing more is emailed until you turn them on again. If it was not you, use Sign out everywhere on Settings and change the password  ${ORIGIN}/app/settings#alerts`,
+    ]);
+    expect(await sentKeys()).toEqual([`audit:${deleted}`]);
+    expect(await getAlertsState(db)).toMatchObject({ enabled: false, offToTell: null, lastError: null });
+    expect(await run(pass(3))).toEqual({ outcome: "off", items: 0 });
+    expect(sent).toHaveLength(1);
+  });
+
+  it("sends what came in when alerts are turned off and on again between two passes", async () => {
+    await run(MON_3PM);
+    await setAlertsEnabled(db, false, new Date(MON_3PM.getTime() + 60_000));
+    await audit("person.delete", new Date(MON_3PM.getTime() + 120_000));
+    await setAlertsEnabled(db, true, new Date(MON_3PM.getTime() + 180_000));
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body).toContain("A client was deleted");
+  });
+
+  it("says when Stripe renews the plan of a client at Lapsed or Archived, and nothing of any other renewal", async () => {
+    const id = await client("Jordan Fictional", null);
+    await run(MON_3PM);
+    const at = new Date(MON_3PM.getTime() + 60_000);
+    const amounts = { amountCents: 15000, currency: "USD", paidThrough: "2026-12-23", lapsedCleared: false };
+    await audit("invoice.paid", at, { entityId: id, meta: { ...amounts, stage: "archived" } });
+    await audit("invoice.paid", at, { entityId: id, meta: amounts });
+    await audit("invoice.paid", at, { entity: "payment", entityId: "00000000-0000-4000-8000-0000000000aa", meta: { amountCents: 15000, currency: "USD", unlinked: true } });
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body.split("\n")[0]).toBe(
+      `Mon 23 Nov  Jordan Fictional: Stripe renewed their plan and charged them, but they are at Archived. Cancel the plan in Stripe, and refund it there if you need to  ${ORIGIN}/app?client=${id}#billing`,
+    );
+  });
+
+  it("says with its time that a client was deleted, naming no one", async () => {
+    await run(MON_3PM);
+    await audit("person.delete", new Date(MON_3PM.getTime() + 60_000), { entityId: "00000000-0000-4000-8000-0000000000aa", meta: { photos: 3 } });
+    expect(await run(new Date(MON_3PM.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
+    expect(sent[0].body.split("\n")[0]).toBe(
+      `Mon 23 Nov, 15:01  A client was deleted from the coach dashboard. If it was not you, use Sign out everywhere on Settings and change the password  ${ORIGIN}/app/settings#sessions`,
+    );
   });
 
   it("says when a client paid again while another plan still renews", async () => {
@@ -317,19 +504,19 @@ describe("runAlerts", () => {
     const whileOff = await audit("checkout.paid", new Date(MON_3PM.getTime() + 60_000), { entity: "checkout", meta: { clientId: id } });
     const t1 = new Date(MON_3PM.getTime() + 15 * 60_000);
     expect(await run(t1)).toEqual({ outcome: "off", items: 1 });
-    expect(sent).toEqual([]);
+    expect(sent.map((e) => e.body.split("\n")[0])).toEqual([expect.stringContaining("Alerts were turned off")]);
     expect(await sentKeys()).toEqual([`audit:${whileOff}`]);
 
     await setAlertsEnabled(db, true, t1);
     expect(await run(new Date(t1.getTime() + 15 * 60_000))).toEqual({ outcome: "nothing", items: 0 });
-    expect(sent).toEqual([]);
+    expect(sent).toHaveLength(1);
     const auditRows = await db.select().from(schema.auditLog);
     expect(auditRows.filter((r) => r.action === "settings.alerts").map((r) => r.meta)).toEqual([{ enabled: false }, { enabled: true }]);
   });
 
   it("keeps the enabled switch when a pass saves its state, and reads a damaged state as defaults", async () => {
     await db.insert(schema.coachSettings).values({ key: "alerts", value: "not an object" });
-    expect(await getAlertsState(db)).toEqual({ enabled: true, baselinedAt: null, auditCursor: null, inboxEpisodes: {}, lastSentAt: null, lastSentCount: 0, lastError: null });
+    expect(await getAlertsState(db)).toEqual({ enabled: true, offToTell: null, baselinedAt: null, auditCursor: null, inboxEpisodes: {}, lastSentAt: null, lastSentCount: 0, lastError: null });
     await setAlertsEnabled(db, false, MON_3PM);
     await run(MON_3PM);
     expect(await getAlertsState(db)).toMatchObject({ enabled: false, baselinedAt: MON_3PM.toISOString() });
@@ -441,7 +628,7 @@ describe("runAlerts", () => {
       },
     });
     const t1 = new Date(MON_3PM.getTime() + 15 * 60_000);
-    await expect(runAlerts({ db: failing, now: t1, send, origin: ORIGIN })).rejects.toThrow("database gone");
+    await expect(runAlerts({ db: failing, now: t1, send, origin: ORIGIN, paymentCustomer })).rejects.toThrow("database gone");
     expect(sent).toHaveLength(1);
     expect(await sentKeys()).toEqual([]);
     expect(await run(new Date(t1.getTime() + 15 * 60_000))).toEqual({ outcome: "sent", items: 1 });
@@ -475,6 +662,75 @@ describe("runAlerts", () => {
     expect(alertsFailure(await getAlertsState(db))).toBe(ALERTS_CHECK_FAILED);
     expect(await run(t1)).toEqual({ outcome: "nothing", items: 0 });
     expect((await getAlertsState(db)).lastError).toBeNull();
+  });
+
+  describe("the clients' Google sheets", () => {
+    const DAY = 86_400_000;
+    const owner = { type: "user", role: "owner", emailAddress: "coach@example.com" };
+    const fine = { trashed: false, permissions: [owner, { type: "user", role: "writer", emailAddress: "client@example.com" }] };
+    /** A pass on day `day`: the look at the sheets (Drive answers `file`, or refuses with a 404), then the alerts. */
+    const pass = async (day: number, file: unknown) => {
+      const at = new Date(MON_3PM.getTime() + day * DAY);
+      const api = async () => {
+        if (file === 404) throw new Error("GET https://example.test/files/<id> -> 404 not found");
+        return file;
+      };
+      await lookAtSheets(db, async () => api, { allowedEmails: [], clock: () => at });
+      return run(at);
+    };
+    async function withSheet(name: string) {
+      const id = await client(name);
+      await db.delete(schema.checkinSchedules); // no check-in alerts in these tests
+      await db.update(schema.clients).set({ sheetFileId: "sheet-file-0000000001" }).where(eq(schema.clients.id, id));
+      return id;
+    }
+
+    it("tells each problem once while it lasts, and again when it comes back", async () => {
+      const id = await withSheet("Jordan Fictional");
+      const link = `${ORIGIN}/app?client=${id}`;
+      const line = (i: number) => sent[i].body.split("\n")[0];
+      expect(await pass(0, fine)).toMatchObject({ outcome: "baseline" });
+      expect(await pass(1, { ...fine, trashed: true })).toEqual({ outcome: "sent", items: 1 });
+      expect(line(0)).toBe(`Tue 24 Nov  Jordan Fictional: their Google sheet is in the Drive trash. Restore it before 22 Dec 2026, or Google deletes it for good  ${link}`);
+      expect(await pass(2, { ...fine, trashed: true })).toEqual({ outcome: "nothing", items: 0 });
+      expect(await pass(3, fine)).toEqual({ outcome: "nothing", items: 0 });
+      expect(await pass(4, { ...fine, trashed: true })).toEqual({ outcome: "sent", items: 1 });
+
+      // Refused: nothing on the first day, then once.
+      expect(await pass(5, 404)).toEqual({ outcome: "nothing", items: 0 });
+      expect(await pass(6, 404)).toEqual({ outcome: "sent", items: 1 });
+      expect(line(2)).toBe(`Sat 28 Nov  Jordan Fictional: their Google sheet could not be opened for over a day. Check that it is still in the coaching Drive  ${link}`);
+      expect(await pass(7, 404)).toEqual({ outcome: "nothing", items: 0 });
+    });
+
+    it("says how a sheet is shared, never with whom, and gives no date it cannot know", async () => {
+      await withSheet("Jordan Fictional");
+      await patchAlertsState(db, { baselinedAt: MON_3PM.toISOString() }, MON_3PM);
+      const permissions = [...fine.permissions, { type: "user", role: "reader", emailAddress: "friend@example.com" }, { type: "anyone", role: "reader" }, { type: "domain", role: "reader", domain: "example.org" }, { type: "group", role: "reader", emailAddress: "club@example.com" }];
+      expect(await pass(0, { trashed: true, permissions })).toEqual({ outcome: "sent", items: 5 });
+      const whats = sent[0].body.split("\n").slice(0, 5).map((l) => l.split("  ")[1]);
+      expect(whats).toEqual([
+        "Jordan Fictional: their Google sheet is in the Drive trash. Restore it now: Google deletes it for good 30 days after it was put there",
+        "Jordan Fictional: their Google sheet is open to anyone who has the link. Change that under Share in the sheet",
+        "Jordan Fictional: their Google sheet is shared with a whole organization. Change that under Share in the sheet",
+        "Jordan Fictional: their Google sheet is shared with a Google group, so everyone in it can open it. Check it under Share in the sheet",
+        "Jordan Fictional: their Google sheet is shared with more than one person besides you. Check who under Share in the sheet",
+      ]);
+      expect(sent[0].body).not.toMatch(/friend@|client@|club@|example\.org|sheet-file/);
+    });
+
+    it("keeps a problem's key past 180 days while it lasts, and prunes it once it is over", async () => {
+      const id = await withSheet("Jordan Fictional");
+      await patchAlertsState(db, { baselinedAt: MON_3PM.toISOString() }, MON_3PM);
+      const open = { trashed: false, permissions: [owner, { type: "anyone", role: "reader" }] };
+      expect(await pass(0, open)).toEqual({ outcome: "sent", items: 1 });
+      const key = `sheet:${id}:anyone:${MON_3PM.toISOString()}`;
+      expect(await pass(200, open)).toEqual({ outcome: "nothing", items: 0 });
+      expect(await sentKeys()).toEqual([key]);
+      expect(await pass(201, open)).toEqual({ outcome: "nothing", items: 0 });
+      expect(await pass(202, fine)).toEqual({ outcome: "nothing", items: 0 });
+      expect(await sentKeys()).toEqual([]);
+    });
   });
 
   it("keeps the key of an inbox problem still going past 180 days, and prunes ended ones", async () => {
@@ -564,7 +820,7 @@ describe("runAlerts", () => {
       expect(await run(pass(1))).toEqual({ outcome: "off", items: 1 });
       await setAlertsEnabled(db, true, pass(1));
       expect(await run(pass(2))).toEqual({ outcome: "nothing", items: 0 });
-      expect(sent).toEqual([]);
+      expect(sent.map((e) => e.subject)).toEqual(["777 coach: 1 new thing"]); // that alerts were turned off
       expect(await sentKeys()).toEqual([`retention:${first}:ended:2025-11-01`, `retention:${second}:ended:2025-10-01`].sort());
     });
 

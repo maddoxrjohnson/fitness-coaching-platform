@@ -7,6 +7,7 @@ import type { BillingPanel as Panel } from "@/lib/billing/summary";
 
 // The actions are stand-ins: a static render never calls them.
 vi.mock("@/app/app/billing-link-actions", () => ({ findStripeAction: vi.fn(), previewStripeLinkAction: vi.fn(), saveStripeLinkAction: vi.fn() }));
+vi.mock("@/app/app/start-date-actions", () => ({ saveStartDateAction: vi.fn() }));
 
 const { default: BillingPanel } = await import("./BillingPanel");
 const { CustomerChoices, GuestChoices } = await import("./billing/StripeLinkFlow");
@@ -25,6 +26,8 @@ const panel = (over: Partial<Panel> = {}): Panel => ({
   price: null,
   stripeAction: "link",
   renewing: [],
+  endedStage: null,
+  start: null,
   ...over,
 });
 const render = (over: Partial<Panel> = {}) => renderToStaticMarkup(<BillingPanel clientId={ID} billing={panel(over)} />);
@@ -79,6 +82,36 @@ describe("the Billing panel", () => {
     const failing = render({ plan: "monthly", renewing: [plan("sub_A", "2026-12-18", false, true)] });
     expect(failing).toContain("but its last renewal payment failed. Check it in Stripe.");
     expect(failing).not.toContain("Nothing to do");
+  });
+
+  it("says to cancel every plan that still renews once the client is at Lapsed or Archived", () => {
+    const plan = (id: string, shown: boolean) => ({ id, paidOn: "2026-12-18", shown, failing: false, url: `https://dashboard.stripe.com/test/subscriptions/${id}` });
+    const one = render({ plan: "monthly", endedStage: "archived", renewing: [plan("sub_A", true)] });
+    expect(one).toContain("They are at Archived, but Stripe still renews their plan.");
+    expect(one).toContain("Cancel it in Stripe, or they are charged again.");
+    expect(one).toContain('href="https://dashboard.stripe.com/test/subscriptions/sub_A"');
+    expect(one).not.toContain("Nothing to do");
+    const two = render({ plan: "monthly", endedStage: "lapsed", renewing: [plan("sub_A", true), plan("sub_B", false)] });
+    expect(two).toContain("They are at Lapsed, but Stripe still renews 2 plans for them.");
+    expect(two).toContain("Cancel them in Stripe, or they are charged again.");
+    expect(render({ endedStage: "archived" })).not.toContain("still renews");
+  });
+
+  it("has a start date field only for a sign-up that can have one, empty and with no date offered until one is saved", () => {
+    expect(render()).not.toContain("Start date");
+    const field = (html: string) => /<input[^>]*type="date"[^>]*>/.exec(html)?.[0];
+    const empty = render({ start: { paidOn: "2026-12-22", startsOn: null, renewal: null } });
+    expect(field(empty)).toBe('<input class="dash-input" type="date" name="startsOn" value=""/>');
+    expect(empty).toContain("Until you enter a date, paid time counts from the day they paid, Dec 22, 2026. Nothing is sent to the client.");
+    expect(empty).toContain("Save start date");
+    expect(empty).not.toContain("next payment");
+    const saved = render({ start: { paidOn: "2026-12-22", startsOn: "2027-01-04", renewal: "waiting" } });
+    expect(field(saved)).toContain('value="2027-01-04"');
+    expect(saved).toContain("Paid time counts from this date. Nothing is sent to the client.");
+    expect(saved).toContain("next payment has not moved yet. It moves overnight.");
+    expect(render({ start: { paidOn: "2026-12-22", startsOn: "2027-01-04", renewal: "moved" } })).toContain("next payment has moved to match.");
+    const failing = render({ state: { kind: "payment_problem", retrying: true }, start: { paidOn: "2026-12-22", startsOn: "2027-01-04", renewal: "waiting" } });
+    expect(failing).toContain("It moves the night after the failed payment is paid.");
   });
 
   it("offers no Stripe button in the demo, which has no Stripe behind it", () => {

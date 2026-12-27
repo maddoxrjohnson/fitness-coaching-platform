@@ -1,6 +1,6 @@
 /**
  * The server's check-in pass (coach project; `/api/cron/coach` every 15 minutes, and "Check inbox now"): the Drive
- * inbox, then every client's Daily Tracker, then the coach alerts email, the whole pass under the inbox lease, so the cron and the button never
+ * inbox, then every client's Daily Tracker, then a daily look at each sheet itself, then the coach alerts email, the whole pass under the inbox lease, so the cron and the button never
  * run at once. Google and the folder ids come from the database (`googleStore` "db"); photos go to this copy's photo
  * store. Returns counts only, never a name, file or id. The local runner (`scripts/checkin-inbox.ts`) is separate.
  */
@@ -9,12 +9,14 @@ import type { Db } from "../../db/types";
 import { type AlertsOutcome, runAlerts } from "../alerts/run";
 import { ALERTS_CHECK_FAILED, googleAlertSender } from "../alerts/send";
 import { patchAlertsState } from "../alerts/state";
+import { paymentCustomer } from "../billing/stripe";
 import { coachOrigin } from "../google/env";
 import { errorFields } from "../log/error-fields";
 import { openPhotoStore } from "../photos/open-store";
 import type { PhotoStore } from "../photos/store";
 import type { GoogleApi } from "../sheets/google-api-type";
 import { GoogleTokenExpired, NOT_CONNECTED_MESSAGE, accessToken, loadGoogleApi, serviceAccountEmails } from "../sheets/google-api";
+import { type SheetLookPass, lookAtSheets } from "../sheets/sheet-looks";
 import { type TrackerPass, readAllTrackers, shouldReadTrackers } from "../sheets/tracker-read";
 import { type DriveClient, driveWithToken } from "./drive-client";
 import { type InboxFolders, SERVER_MAX_ZIP_BYTES, loadInboxFolders, pollInbox } from "./drive-inbox";
@@ -26,7 +28,7 @@ export type CoachPassDeps = {
   photoStore: PhotoStore;
   /** Signs in to Drive; throws `GoogleTokenExpired` (or `GoogleNotConnected`) when there is no usable connection. */
   connectDrive: () => Promise<DriveClient>;
-  /** Signs in for the tracker reads, called only once there is a sheet to read. */
+  /** Signs in for the tracker reads, and again for the daily look at the sheets; called only once there is a sheet to read. */
   connectSheets: () => Promise<GoogleApi>;
   /** Null when the folder ids are not set up yet. */
   folders: InboxFolders | null;
@@ -52,6 +54,8 @@ export type CoachPassResult =
       inbox: { state: InboxState; imported: number; waiting: number; stoppedEarly: boolean; notConnected: boolean };
       /** Null when the trackers were not read this pass (sign-in expired, stopped at the deadline, or a database error). */
       trackers: TrackerPass | null;
+      /** Null when the sheets were not looked at (for the trackers' reasons); all zeros when none was due today. */
+      sheets: SheetLookPass | null;
       /** Null when the alerts did not run (none configured, stopped at the deadline, lease lost, or they failed). */
       alerts: AlertsOutcome | null;
     };
@@ -76,7 +80,7 @@ export async function serverPassDeps(db: Db, opts: { deadline: Date; until: Date
     deadline: opts.deadline,
     retryNow: opts.retryNow,
     // The origin is read here, so a missing COACH_URL fails only the alerts (logged), not the pass.
-    alerts: (alertDb, now) => runAlerts({ db: alertDb, now, send: googleAlertSender(alertDb, limits), origin: coachOrigin() }),
+    alerts: (alertDb, now) => runAlerts({ db: alertDb, now, send: googleAlertSender(alertDb, limits), origin: coachOrigin(), paymentCustomer }),
   };
 }
 
@@ -116,6 +120,14 @@ export async function runCoachPass(deps: CoachPassDeps): Promise<CoachPassResult
         return null;
       });
     }
+    let sheets: SheetLookPass | null = null;
+    // Before the alerts, which tell what it found. As the trackers: the lease is renewed first, and after a failure the next pass tries again.
+    if (shouldReadTrackers(status, shouldStop()) && !trackers?.signInExpired && (await takeLease(db, holder, clock(), SERVER_LEASE_MS))) {
+      sheets = await lookAtSheets(db, deps.connectSheets, { allowedEmails: deps.allowedEmails, clock, shouldStop }).catch((err: unknown) => {
+        console.error("sheet looks failed", errorFields(err));
+        return null;
+      });
+    }
     let alerts: AlertsOutcome | null = null;
     if (deps.alerts && !shouldStop()) {
       // As the trackers: the lease is renewed first. A failure never fails the pass; the next one tries again.
@@ -138,6 +150,7 @@ export async function runCoachPass(deps: CoachPassDeps): Promise<CoachPassResult
         notConnected: status.state === "signin_expired" && status.message === NOT_CONNECTED_MESSAGE,
       },
       trackers,
+      sheets,
       alerts,
     };
   } finally {

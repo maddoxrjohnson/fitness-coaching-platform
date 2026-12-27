@@ -12,7 +12,7 @@ export default function TermsPage() {
   // Read at build, like the contact email: the page is prerendered.
   const portal = portalLoginUrl();
   return (
-    <LegalPage title="Terms of Service" updated="21 December 2026">
+    <LegalPage title="Terms of Service" updated="22 December 2026">
       <h2>Who these terms are with</h2>
       <p>
         These terms are an agreement between you and me, Maddox Johnson, a sole proprietor in Virginia, USA, doing business as
@@ -44,6 +44,10 @@ export default function TermsPage() {
         </li>
         <li>Pay once: one payment for one term. It does not renew, and you are not charged again.</li>
       </ul>
+      <p>
+        Your first term starts on the day your coaching starts, not the day you pay. I choose that day by when your plan can
+        be ready, and I message it to you.
+      </p>
       <p>
         If you pay again while you still have time left, a plan that renews starts the day you pay, and the days you have
         left are not added to it. A term paid once is added to the time you have left.

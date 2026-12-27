@@ -698,6 +698,14 @@ export const checkouts = pgTable(
      * webhook and the unpaid-checkout purge measure such a row's payment from this, not from when it joined.
      */
     sessionStartedAt: timestamp("session_started_at", { withTimezone: true }),
+    /**
+     * The day this client's coaching starts, client-local, as the coach typed it (saveStartDate,
+     * src/lib/billing/start-date.ts); the paid time counts from it. Null until he types one: nothing works it out, and
+     * it is never shown or sent to the client.
+     */
+    startsOn: date("starts_on"),
+    /** When Stripe's next charge was found or set to follow `startsOn` (moveRenewal, src/lib/billing/move-renewal.ts); null while it waits. */
+    renewalMovedAt: timestamp("renewal_moved_at", { withTimezone: true }),
   },
   (t) => [
     uniqueIndex("checkouts_stripe_session_id_uq").on(t.stripeSessionId),

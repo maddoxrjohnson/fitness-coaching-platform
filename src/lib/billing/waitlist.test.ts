@@ -73,25 +73,26 @@ describe("validateMaxClients", () => {
 
 describe("capacityLine", () => {
   it("reads as the Questions page shows it", () => {
-    expect(capacityLine({ max: 10, taken: 9, offered: 1, waiting: 3, full: true })).toBe("Spots: 9 of 10 taken, 1 offered, 3 waiting. The site shows: full.");
-    expect(capacityLine({ max: 10, taken: 2, offered: 0, waiting: 0, full: false })).toBe("Spots: 2 of 10 taken, 0 offered, 0 waiting. The site shows: not full.");
+    expect(capacityLine({ max: 6, taken: 5, offered: 1, waiting: 3, full: true })).toBe("Spots: 5 of 6 taken, 1 offered, 3 waiting. New sign-ups join the waitlist.");
+    expect(capacityLine({ max: 6, taken: 2, offered: 0, waiting: 0, full: false })).toBe("Spots: 2 of 6 taken, 0 offered, 0 waiting. New sign-ups can pay.");
     expect(capacityLine({ max: null, taken: 4, offered: 0, waiting: 1, full: false })).toBe("Spots: 4 taken, 0 offered, 1 waiting. No limit set.");
-    expect(capacityLine({ max: 10, taken: 10, offered: 0, waiting: 2, full: true })).toBe("Spots: 10 of 10 taken, 0 offered, 2 waiting. The site shows: full.");
-    expect(capacityLine({ max: 1, taken: 12, offered: 0, waiting: 0, full: true })).toBe("Spots: 12 taken, 11 over the max of 1, 0 offered, 0 waiting. The site shows: full.");
+    expect(capacityLine({ max: 6, taken: 6, offered: 0, waiting: 2, full: true })).toBe("Spots: 6 of 6 taken, 0 offered, 2 waiting. New sign-ups join the waitlist.");
+    expect(capacityLine({ max: 6, taken: 5, offered: 0, waiting: 0, full: null })).toBe("Spots: 5 of 6 taken, 0 offered, 0 waiting. Could not check whether new sign-ups can pay.");
+    expect(capacityLine({ max: 1, taken: 12, offered: 0, waiting: 0, full: true })).toBe("Spots: 12 taken, 11 over the max of 1, 0 offered, 0 waiting. New sign-ups join the waitlist.");
   });
 });
 
 describe("the max clients setting", () => {
   it("saves with an audit row of the old and new values, and says when nothing changed", async () => {
     expect(await getMaxClients(db)).toBeNull();
-    expect(await saveMaxClients(db, 10)).toBe(true);
-    expect(await saveMaxClients(db, 10)).toBe(false);
+    expect(await saveMaxClients(db, 6)).toBe(true);
+    expect(await saveMaxClients(db, 6)).toBe(false);
     expect(await saveMaxClients(db, null)).toBe(true);
     expect(await getMaxClients(db)).toBeNull();
     const audits = await db.select({ action: schema.auditLog.action, meta: schema.auditLog.meta }).from(schema.auditLog);
     expect(audits).toEqual([
-      { action: "capacity.update", meta: { before: null, after: 10 } },
-      { action: "capacity.update", meta: { before: 10, after: null } },
+      { action: "capacity.update", meta: { before: null, after: 6 } },
+      { action: "capacity.update", meta: { before: 6, after: null } },
     ]);
   });
 });

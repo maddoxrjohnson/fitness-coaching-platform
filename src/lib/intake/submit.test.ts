@@ -26,6 +26,7 @@ const fakeStripe: StripeCalls = {
     return null;
   },
   async cancelSubscription() {},
+  async setTrialEnd() {},
 };
 
 beforeAll(async () => {
@@ -67,6 +68,9 @@ function event(row: typeof schema.checkouts.$inferSelect, type: string, paymentS
 
 const paid = (row: typeof schema.checkouts.$inferSelect) => handleStripeEvent(db, event(row, "checkout.session.completed", "paid"), fakeStripe, NOW);
 const settling = (row: typeof schema.checkouts.$inferSelect) => handleStripeEvent(db, event(row, "checkout.session.completed", "unpaid"), fakeStripe, NOW);
+
+/** The day a link made at NOW stops working, for PAYER. */
+const LAST_DAY = new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", timeZone: PAYER.timezone }).format(new Date(NOW.getTime() + INTAKE_LINK_TTL_MS));
 
 const intakeRows = () => db.select().from(schema.intakes);
 const scheduleRows = () => db.select().from(schema.checkinSchedules);
@@ -268,9 +272,9 @@ describe("a waitlist entry's intake", () => {
     // A current client with the same email: the intake still waits, unlinked, as nothing is paid.
     await client("active");
     const { row, token } = await waitlisted();
-    expect(await intakeLink(db, token, NOW)).toEqual({ state: "form", waitlist: true });
+    expect(await intakeLink(db, token, NOW)).toEqual({ state: "form", payment: "waitlist", lastDay: LAST_DAY });
     expect(await submitIntake(db, token, ANSWERS, NOW)).toEqual({ ok: true, waitlisted: true });
-    expect(await intakeLink(db, token, NOW)).toEqual({ state: "waitlisted", waitlist: true });
+    expect(await intakeLink(db, token, NOW)).toEqual({ state: "waitlisted", payment: "waitlist", lastDay: LAST_DAY });
     expect(await intakeLinkState(db, token, new Date(NOW.getTime() + INTAKE_LINK_TTL_MS + 1))).toBe("waitlisted");
     expect(await submitIntake(db, token, ANSWERS, NOW)).toEqual({ ok: false, state: "waitlisted" });
     expect((await intakeRows()).map((i) => ({ checkoutId: i.checkoutId, clientId: i.clientId }))).toEqual([{ checkoutId: row.id, clientId: null }]);
@@ -284,7 +288,30 @@ describe("a waitlist entry's intake", () => {
 
   it("is never a payment link: an ordinary link says nothing of the waitlist", async () => {
     const { token } = await checkout();
-    expect(await intakeLink(db, token, NOW)).toEqual({ state: "confirming", waitlist: false });
+    expect(await intakeLink(db, token, NOW)).toEqual({ state: "confirming", payment: null, lastDay: null });
+  });
+});
+
+describe("what the form says about the payment", () => {
+  it("says a bank payment is on its way, then that it went through, and the day the link stops working", async () => {
+    const { row, token } = await checkout({ intakeTokenAt: NOW });
+    await settling(row);
+    expect(await intakeLink(db, token, NOW)).toEqual({ state: "form", payment: "settling", lastDay: LAST_DAY });
+    expect(await handleStripeEvent(db, event(row, "checkout.session.async_payment_succeeded", "paid"), fakeStripe, NOW)).toBe("paid");
+    expect(await intakeLink(db, token, NOW)).toEqual({ state: "form", payment: "paid", lastDay: LAST_DAY });
+  });
+
+  it("gives that day by the payer's own calendar", async () => {
+    // 3 AM UTC on 20 November 14 days later: still the 19th in New York, the 20th in Tokyo.
+    const intakeTokenAt = new Date("2026-11-06T03:00:00Z");
+    for (const [timezone, day] of [["America/New_York", "November 19"], ["Asia/Tokyo", "November 20"]]) {
+      const { token } = await checkout({ status: "waitlist", stripeSessionId: null, waitlistedAt: NOW, intakeTokenAt, timezone, email: `${day.replace(" ", "")}@example.com` });
+      expect((await intakeLink(db, token, intakeTokenAt)).lastDay, timezone).toBe(day);
+    }
+  });
+
+  it("says nothing for a link nobody has", async () => {
+    expect(await intakeLink(db, "nope", NOW)).toEqual({ state: "invalid", payment: null, lastDay: null });
   });
 });
 

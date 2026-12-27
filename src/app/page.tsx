@@ -9,7 +9,6 @@ import Reveal from "@/components/site/Reveal";
 import { FooterLinks } from "@/components/site/SiteFooter";
 import SmoothScroll from "@/components/site/SmoothScroll";
 import StableViewport from "@/components/site/StableViewport";
-import Tape from "@/components/site/Tape";
 import Tick from "@/components/site/Tick";
 import Words from "@/components/site/Words";
 import { SITE_OPEN_GRAPH } from "@/lib/site/open-graph";
@@ -32,11 +31,11 @@ export default function Home() {
       <HidingHeader>
         <div className="wrap hd-in">
           <a href="#top" aria-label="777 Training and Nutrition, top of page">
-            <Image src="/brand/logo-wordmark-on-dark.svg" alt="" width={225} height={44} className="site-logo" loading="eager" />
+            <Image src="/brand/logo-wordmark-on-dark.svg" alt="" width={216} height={44} className="site-logo" loading="eager" />
           </a>
           <nav className="hd-nav" aria-label="Main">
             <a className="btn btn-p" href="#pricing">
-              Apply
+              See plans
               <Arrow />
             </a>
             <a className="nl" href="#how-it-works">
@@ -45,8 +44,8 @@ export default function Home() {
             <a className="nl" href="#about">
               About
             </a>
-            <a className="nl" href="#pricing">
-              Pricing
+            <a className="nl" href="#faq">
+              FAQ
             </a>
           </nav>
         </div>
@@ -68,19 +67,15 @@ export default function Home() {
                   fetchPriority="high"
                   className="cimg"
                 />
-                <p className="lbl">
-                  <span>
-                    Maddox Johnson, <span className="whitespace-nowrap">Natural Pro Bodybuilder</span>
-                  </span>
-                </p>
                 <div className="cin-in">
                   <h1 className="display display-hero">
                     <Words text="Hit your goals." />
                   </h1>
+                  <p className="offer">1-on-1 online coaching</p>
                 </div>
               </div>
               <div className="c s12 hero-go">
-                <p className="cred">Every program is tailored to your needs.</p>
+                <p className="cred">Training and meals written for you, adjusted as your body responds.</p>
                 <div className="ctas">
                   <a className="btn btn-p" href="#pricing">
                     See plans
@@ -103,16 +98,19 @@ export default function Home() {
           </div>
         </section>
 
-        <Tape />
-
         <MethodSection />
-        {/* The header's text links are hidden on phones, so About has this way in too; outside the hold, so phones keep it. */}
+        {/* The way on from the process; outside the hold, so phones keep it. The header's text links are hidden there, so
+            About has this way in too. */}
         <div className="wrap">
-          <p className="story-about">
-            <a className="text-link" href="#about">
+          <div className="ctas story-go">
+            <a className="btn btn-p" href="#pricing">
+              See plans
+              <Arrow />
+            </a>
+            <a className="btn" href="#about">
               About your coach
             </a>
-          </p>
+          </div>
         </div>
 
         <section className="sec" id="about">
@@ -151,7 +149,7 @@ export default function Home() {
         <div className="wrap">
           <div className="g">
             <div className="c s12 ft-logo-c">
-              <Image src="/brand/logo-wordmark-on-dark.svg" alt="777 Training and Nutrition" width={225} height={44} className="ft-logo" />
+              <Image src="/brand/logo-wordmark-on-dark.svg" alt="777 Training and Nutrition" width={216} height={44} className="ft-logo" />
             </div>
             <div className="c s12">
               <FooterLinks />

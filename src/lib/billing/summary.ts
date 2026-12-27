@@ -2,9 +2,10 @@ import { and, desc, eq, gt, gte, inArray, isNotNull, isNull, not, or } from "dri
 import { clients, payments, subscriptions } from "../../db/schema";
 import type { Db } from "../../db/types";
 import { addDays, localDate } from "../checkins/schedule";
-import { ONBOARDING } from "../clients/stage-labels";
+import { ONBOARDING, hasEnded } from "../clients/stage-labels";
 import { type BillingInput, type BillingState, billingStateAt, endedOrCancelling } from "./state";
 import { renewingPlans } from "./renewing";
+import { type StartDate, startDateOf } from "./start-date";
 import { stripeCustomerUrl, stripeSubscriptionUrl } from "./stripe";
 import { linkedOneOff } from "./subscription-state";
 
@@ -239,9 +240,14 @@ export type BillingPanel = {
   /**
    * Set when Stripe still renews a plan other than the one shown: every plan that still renews, oldest payment
    * first. More than one, or one behind a plan paid once, means the client pays twice. Just one, while the renewing plan
-   * shown is set to cancel, is the plan they have left (shown itself once the other has ended). Empty otherwise.
+   * shown is set to cancel, is the plan they have left (shown itself once the other has ended). For a client at Lapsed or
+   * Archived, every plan that still renews, the one shown too (see `endedStage`). Empty otherwise.
    */
   renewing: { id: string; paidOn: string; url: string | null; shown: boolean; failing: boolean }[];
+  /** The stage, when it says coaching has ended: a plan in `renewing` then charges someone the coach no longer coaches. */
+  endedStage: "lapsed" | "archived" | null;
+  /** The start date the coach may enter for their sign-up (./start-date); null for a client who gets no such field. */
+  start: StartDate | null;
 };
 
 /**
@@ -251,7 +257,7 @@ export type BillingPanel = {
  */
 export async function getBillingPanel(db: Db, clientId: string, now: Date): Promise<BillingPanel | null> {
   const [c] = await db
-    .select({ id: clients.id, paidThrough: clients.paidThrough, billingLapsed: clients.billingLapsed, timezone: clients.timezone, customer: clients.stripeCustomerId })
+    .select({ id: clients.id, paidThrough: clients.paidThrough, billingLapsed: clients.billingLapsed, timezone: clients.timezone, customer: clients.stripeCustomerId, stage: clients.status })
     .from(clients)
     .where(eq(clients.id, clientId));
   if (!c) return null;
@@ -293,6 +299,7 @@ export async function getBillingPanel(db: Db, clientId: string, now: Date): Prom
     shown: p.subscription === subscription,
     failing: p.failing,
   }));
+  const endedStage = hasEnded(c.stage) ? c.stage : null;
   return {
     plan,
     paidThrough: c.paidThrough,
@@ -305,6 +312,8 @@ export async function getBillingPanel(db: Db, clientId: string, now: Date): Prom
         ? { amountCents: last.amountCents, currency: last.currency, everyMonths: last.months ?? 1 }
         : { amountCents: last.amountCents, currency: last.currency, months: last.months },
     stripeAction: c.customer || linked ? "refresh" : "link",
-    renewing: renewing.some((p) => !p.shown) ? renewing : [],
+    renewing: endedStage || renewing.some((p) => !p.shown) ? renewing : [],
+    endedStage,
+    start: await startDateOf(db, c, now),
   };
 }

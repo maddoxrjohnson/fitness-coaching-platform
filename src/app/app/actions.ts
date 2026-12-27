@@ -106,16 +106,15 @@ export type MaxClientsFormState = { status: "idle" | "saved" | "error"; message?
 /** The max clients (a whole number, or empty for no limit), on its own form under the prices. */
 export const saveMaxClientsAction = safeAction("saveMaxClientsAction", async (_prev: MaxClientsFormState, formData: FormData): Promise<MaxClientsFormState> => {
   await requireCoach();
-  // The demo is shared and its public page reads the same database, as for the prices.
+  // The demo is shared, so visitors must not change it for the next one.
   if (isDemo()) return { status: "error", message: "Max clients cannot be changed in the shared demo." };
   const checked = validateMaxClients(formData.get("maxClients"));
   if (!checked.ok) return { status: "error", message: "Fix the highlighted field.", error: checked.error };
   const changed = await saveMaxClients(await getDb(), checked.value);
-  revalidatePath("/");
   revalidatePath("/app/pricing");
   revalidatePath("/app/questions");
   if (!changed) return { status: "saved", message: "No changes to save." };
-  return { status: "saved", message: checked.value === null ? "Saved. There is no limit now, so the website never shows full." : `Saved. The max is ${checked.value} ${checked.value === 1 ? "client" : "clients"}.` };
+  return { status: "saved", message: checked.value === null ? "Saved. There is no limit now, so new sign-ups can always pay." : `Saved. The max is ${checked.value} ${checked.value === 1 ? "client" : "clients"}.` };
 });
 
 export const saveStandardTextDefaultsAction = safeAction("saveStandardTextDefaultsAction", async (_prev: SettingsFormState, formData: FormData): Promise<SettingsFormState> => {

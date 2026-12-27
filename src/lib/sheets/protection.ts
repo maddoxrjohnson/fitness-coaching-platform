@@ -159,15 +159,25 @@ export class NotFileOwner extends Error {
   }
 }
 
+/** Thrown by `fileOwnerEmail` for a file in the Drive trash: a write there would look fine and be deleted with the file. */
+export class FileInTrash extends Error {
+  constructor() {
+    super("the file is in the coaching Drive's trash");
+    this.name = "FileInTrash";
+  }
+}
+
 /**
  * The email of the account the token acts as, read as the file's owner: one Drive GET of the file's owners. Refuses
  * (throws `NotFileOwner`) unless that account owns the file, as linking a sheet already requires, since only it can
- * be the sole editor of every rule. The message names no account.
+ * be the sole editor of every rule; and (`FileInTrash`) a file in the trash, as linking does too. Neither message
+ * names an account.
  */
 export async function fileOwnerEmail(api: GoogleApi, fileId: string): Promise<string> {
-  const file = (await api("GET", `${DRIVE}/${fileId}?supportsAllDrives=true&fields=${encodeURIComponent("owners(emailAddress,me)")}`)) as { owners?: { emailAddress?: string; me?: boolean }[] };
+  const file = (await api("GET", `${DRIVE}/${fileId}?supportsAllDrives=true&fields=${encodeURIComponent("owners(emailAddress,me),trashed")}`)) as { owners?: { emailAddress?: string; me?: boolean }[]; trashed?: boolean };
   const me = (file.owners ?? []).find((o) => o.me === true);
   if (!me?.emailAddress) throw new NotFileOwner();
+  if (file.trashed) throw new FileInTrash();
   return me.emailAddress;
 }
 

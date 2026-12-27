@@ -8,9 +8,10 @@ import { zoneGroups } from "@/lib/site/time-zones";
 let current: CheckoutState = { status: "idle" };
 vi.mock("react", async (original) => ({ ...(await original<typeof import("react")>()), useActionState: () => [current, () => {}, false] }));
 
+const { default: BackNote } = await import("./BackNote");
 const { default: CheckoutForm, NOT_SENT } = await import("./CheckoutForm");
 
-const render = (waitlist = false) => renderToStaticMarkup(<CheckoutForm action={async (s) => s} months={3} total="$420" demo={false} zones={zoneGroups()} waitlist={waitlist} />);
+const render = () => renderToStaticMarkup(<CheckoutForm action={async (s) => s} months={3} total="$420" demo={false} zones={zoneGroups()} />);
 
 describe("CheckoutForm", () => {
   it("renders the submit button disabled until hydration, so nothing is sent without the BotID headers", () => {
@@ -43,7 +44,7 @@ describe("Renew automatically or Pay once", () => {
       expect(r).not.toContain("checked");
     }
     // In the option's own label, so a screen reader hears the terms with it.
-    expect(html).toMatch(/<label[^>]*><input[^>]*value="renew"[^>]*\/?>(<span[^>]*>)+Renew automatically<\/span><span>Renews every 3 months at \$420 until you cancel\. The first term starts the day you pay\. You can cancel online any time\.<\/span>/);
+    expect(html).toMatch(/<label[^>]*><input[^>]*value="renew"[^>]*\/?>(<span[^>]*>)+Renew automatically<\/span><span>Renews every 3 months at \$420 until you cancel\. The first term starts on the day your coaching starts, which I&#x27;ll message you\. If you still have paid time left, it starts the day you pay\. You can cancel online any time\.<\/span>/);
     expect(html).toMatch(/<label[^>]*><input[^>]*value="once"[^>]*\/?>(<span[^>]*>)+Pay once<\/span><span>One payment of \$420 for 3 months\. It does not renew\.<\/span>/);
   });
 
@@ -54,15 +55,23 @@ describe("Renew automatically or Pay once", () => {
     expect(html).toMatch(/<fieldset role="radiogroup"[^>]*aria-invalid="true"[^>]*aria-describedby="billing-err"[^>]*tabindex="-1"/i);
     expect(html).toContain('<span id="billing-err" class="apply-err">Choose Renew automatically or Pay once.</span>');
   });
+});
 
-  it("is not asked to join the waitlist, until the action says this client can pay now", () => {
-    expect(radios(render(true))).toHaveLength(0);
-    expect(render(true)).toContain("Continue to the intake form");
-    current = { status: "error", message: "Fix the highlighted fields.", errors: { billing: "Choose Renew automatically or Pay once." } };
-    const html = render(true);
-    current = { status: "idle" };
-    expect(radios(html)).toHaveLength(2);
-    expect(html).toContain("Continue to payment");
+describe("what is said around the payment button", () => {
+  const after = (h: string) => h.slice(h.indexOf("</button>"));
+
+  it("says where the card goes, what comes next and the refund, with a way to ask in a new tab", () => {
+    const h = after(render());
+    expect([...h.matchAll(/<\/svg>([^<]*)<\/li>/g)].map((m) => m[1])).toEqual([
+      "Card details are entered on Stripe&#x27;s secure page.",
+      "Next: a form about your goals, food and health, where you pick your check-in day and sign a health waiver.",
+      "Full refund if I can&#x27;t take you on.",
+    ]);
+    expect(h).toMatch(/Question first\? <a [^>]*href="\/ask" target="_blank" rel="noopener">Ask me<span class="sr-only"> \(opens in a new tab\)<\/span><\/a>/);
+  });
+
+  it("never says nothing was charged from the address alone: a payer can come back to it too", () => {
+    expect(renderToStaticMarkup(<BackNote />)).toBe("");
   });
 });
 

@@ -25,11 +25,18 @@ export type EventOutcome =
    * A paid (or free) session our site made whose checkout row is gone: nothing changed, the event is not recorded, and
    * one audit row per session lists it for the coach (LostCheckoutError).
    */
-  | "lost";
+  | "lost"
+  /** A dispute or a fraud warning on a payment: one audit row for the coach alerts, and nothing else changed (./payment-reports). */
+  | "reported";
 
 /** The Stripe calls events make; the real ones go to Stripe (`billingStripe` in ./stripe), tests pass fakes. */
 export type StripeCalls = {
   /** The subscription with its items, or null when Stripe has no such subscription. */
   retrieveSubscription(id: string): Promise<Stripe.Subscription | null>;
   cancelSubscription(id: string): Promise<void>;
+  /**
+   * Moves a running subscription's next charge, and the day its later periods count from, to `at`, charging nothing now.
+   * Stripe calls the time until then a trial.
+   */
+  setTrialEnd(id: string, at: Date): Promise<void>;
 };

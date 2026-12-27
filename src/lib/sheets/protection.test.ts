@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { gridRange } from "./a1";
 import { CLIENT_TABS } from "./client-file";
 import type { GoogleApi } from "./google-api-type";
-import { CLIENT_PROTECTION, CLIENT_PROTECTION_DESCRIPTION, type ClientTab, NotFileOwner, type ProtectedRange, type TabProtection, fileOwnerEmail, gridRangeA1, protectionProblems, protectionRequests, withoutOwner } from "./protection";
+import { CLIENT_PROTECTION, CLIENT_PROTECTION_DESCRIPTION, type ClientTab, FileInTrash, NotFileOwner, type ProtectedRange, type TabProtection, fileOwnerEmail, gridRangeA1, protectionProblems, protectionRequests, withoutOwner } from "./protection";
 import { appProtectionRule, asReadBack } from "./test-grid";
 
 const OWNER = "coach@example.com";
@@ -163,7 +163,7 @@ describe("fileOwnerEmail", () => {
   it("reads the file's owners with one Drive GET and gives the coaching account's address", async () => {
     const { api, calls } = answering({ owners: [{ emailAddress: OWNER, me: true }] });
     expect(await fileOwnerEmail(api, "file1")).toBe(OWNER);
-    expect(calls).toEqual([{ method: "GET", url: "https://www.googleapis.com/drive/v3/files/file1?supportsAllDrives=true&fields=owners(emailAddress%2Cme)" }]);
+    expect(calls).toEqual([{ method: "GET", url: "https://www.googleapis.com/drive/v3/files/file1?supportsAllDrives=true&fields=owners(emailAddress%2Cme)%2Ctrashed" }]);
   });
 
   it("refuses a file the coaching account does not own, naming no account", async () => {
@@ -171,6 +171,13 @@ describe("fileOwnerEmail", () => {
       await expect(fileOwnerEmail(answering(body).api, "file1")).rejects.toThrow(NotFileOwner);
       await expect(fileOwnerEmail(answering(body).api, "file1")).rejects.toThrow(/^the coaching account does not own the file, so the app cannot set its protection$/);
     }
+  });
+
+  it("refuses a file in the Drive trash, naming no account", async () => {
+    const owners = [{ emailAddress: OWNER, me: true }];
+    await expect(fileOwnerEmail(answering({ owners, trashed: true }).api, "file1")).rejects.toThrow(FileInTrash);
+    await expect(fileOwnerEmail(answering({ owners, trashed: true }).api, "file1")).rejects.toThrow(/^the file is in the coaching Drive's trash$/);
+    expect(await fileOwnerEmail(answering({ owners, trashed: false }).api, "file1")).toBe(OWNER);
   });
 });
 

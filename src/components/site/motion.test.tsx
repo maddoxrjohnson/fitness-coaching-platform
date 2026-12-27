@@ -23,7 +23,6 @@ import {
   timeMs,
   tweenAt,
 } from "./motion";
-import TapeStrip from "./TapeStrip";
 import Words from "./Words";
 
 const text = (html: string) => html.replace(/<[^>]+>/g, "");
@@ -165,25 +164,6 @@ describe("headline words", () => {
     expect(text(h)).toBe("Hit your numbers.");
     expect(h).toContain('<span class="w"><span class="wi" style="--i:0">Hit</span></span> ');
     expect(h).toContain('<span class="wi" style="--i:2">numbers.</span>');
-  });
-});
-
-describe("the tape", () => {
-  it("keeps the strip hidden from screen readers and gives its stop button a name", () => {
-    const h = renderToStaticMarkup(
-      <TapeStrip>
-        <span>Chicken breast 180 g</span>
-      </TapeStrip>,
-    );
-    expect(h).toContain('<div class="tape" aria-hidden="true"><span>Chicken breast 180 g</span></div>');
-    expect(h).toMatch(/<button type="button" class="tape-btn">Pause<span class="sr-only"> the moving strip<\/span><\/button>/);
-    expect(h.indexOf("<button")).toBeGreaterThan(h.indexOf("</div>"));
-  });
-
-  it("shows the stop button only with keyboard focus, and lets taps through to the strip", () => {
-    const css = stylesheet();
-    expect(/\n\.tape-btn \{[^}]*\}/.exec(css)?.[0]).toMatch(/opacity: 0;\s+pointer-events: none;/);
-    expect(/\n\.tape-btn:focus-visible \{[^}]*\}/.exec(css)?.[0]).toContain("opacity: 1;");
   });
 });
 
@@ -487,14 +467,14 @@ describe("the frozen small viewport (--sv)", () => {
       expect(at).toBeGreaterThan(-1);
       return css.slice(at, css.indexOf("}", at));
     };
-    expect(rule(".hero-cin")).toContain("min-height: min(86 * var(--sv, 1svh), 840px);");
+    expect(rule(".hero-cin")).toContain("min-height: clamp(420px, 100 * var(--sv, 1svh) - 220px, 760px);");
     expect(rule(".hero-cin", css.indexOf("@media (max-width: 900px) {\n  .hero-cin {"))).toContain(
-      "min-height: clamp(240px, 100 * var(--sv, 1svh) - 108px, 760px);",
+      "min-height: clamp(240px, 100 * var(--sv, 1svh) - 250px, 620px);",
     );
     const phone = css.indexOf("@supports (height: 100svh) {\n    @media (max-width: 999.98px) {");
     expect(phone).toBeGreaterThan(-1);
-    expect(rule(".m.sv-tall .story", phone)).toContain("height: calc((100 + 4 * 75) * var(--sv, 1svh));");
-    expect(rule(".m.sv-tall .ph-len", phone)).toContain("height: calc(75 * var(--sv, 1svh));");
+    expect(rule(".m.sv-tall .story", phone)).toContain("height: calc((100 + 4 * 50) * var(--sv, 1svh));");
+    expect(rule(".m.sv-tall .ph-len", phone)).toContain("height: calc(50 * var(--sv, 1svh));");
     expect(rule(".m.sv-tall .pin", phone)).toContain("height: calc(100 * var(--sv, 1svh));");
     // Outside comments, svh appears only as the fallback, the @supports test, the hosted demo's body (which holds the
     // sign-in and dashboard pages below its notice), and those two pages.
@@ -556,7 +536,7 @@ describe("the held method", () => {
       else if (css[i] === "}" && --depth === 0) end = i;
     }
     expect(end).toBeGreaterThan(at);
-    expect(css).toContain("height: calc((100 + 4 * 75) * var(--sv, 1svh));");
+    expect(css).toContain("height: calc((100 + 4 * 50) * var(--sv, 1svh));");
     // Every selector in the phone hold carries sv-tall: no rule of it applies on a short frozen height.
     const selectors = block.split("\n").filter((l) => /^\s+\.m[.\s]/.test(l));
     expect(selectors.length).toBeGreaterThan(30);

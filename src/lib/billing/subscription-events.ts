@@ -3,8 +3,11 @@ import type Stripe from "stripe";
 import { auditLog, checkouts, clients, payments, subscriptions } from "../../db/schema";
 import type { Db } from "../../db/types";
 import { isUuid } from "../../db/uuid";
+import { hasEnded } from "../clients/stage-labels";
+import { addMonths } from "../checkins/schedule";
 import type { EventOutcome } from "./event-types";
-import { idOf, invoiceMonths, invoicePaidThrough, invoiceSubscription } from "./stripe-objects";
+import { countedFrom } from "./start-date";
+import { idOf, invoiceMonths, invoicePaidThrough, invoiceSubscription, isMovedRenewalInvoice } from "./stripe-objects";
 import { applySubscription, applySubscriptionState, currentSubscription, isProblem, lockedClient } from "./subscription-state";
 import { OPEN_CHECKOUT_TTL_MS, PENDING_CHECKOUT_TTL_MS } from "./unpaid-checkouts";
 
@@ -35,7 +38,7 @@ async function lockClientFor(tx: Db, subscription: string | null, customer: stri
   }
   const match = clientId ? eq(clients.id, clientId) : customer ? eq(clients.stripeCustomerId, customer) : null;
   if (!match) return null;
-  const [row] = await tx.select(lockedClient).from(clients).where(match).for("update");
+  const [row] = await tx.select({ ...lockedClient, stage: clients.status }).from(clients).where(match).for("update");
   return row ?? null;
 }
 
@@ -120,7 +123,10 @@ async function subscriptionMonths(tx: Db, subscription: string): Promise<number>
  * (never back), and clears a failed renewal: a past-due or unpaid subscription is active again and, when it is the
  * client's current subscription, the lapsed flag is cleared (unless a newer failure on it is already recorded). The first invoice is recorded by the checkout,
  * so it is skipped here, by its subscription's paid checkout or else by the unique invoice id, as is any invoice
- * already recorded. Stages are never changed.
+ * already recorded, and the $0 one Stripe sends when a renewal is moved to follow a start date (one the coach made himself, by
+ * extending another client's plan in Stripe, is recorded and moves paid-through on). A renewal charged before Stripe follows
+ * the start date covers its months counted from that date, not to Stripe's period end. Stages are never changed; one
+ * that took money while the client is at Lapsed or Archived is audited with that stage, so the coach is told (../alerts/collect).
  */
 export async function invoicePaid(tx: Db, invoice: Stripe.Invoice, paidAt: Date, now: Date): Promise<EventOutcome> {
   const subscription = invoiceSubscription(invoice);
@@ -139,8 +145,10 @@ export async function invoicePaid(tx: Db, invoice: Stripe.Invoice, paidAt: Date,
       .limit(1);
     if (first) return "ignored";
   }
+  const start = await countedFrom(tx, client.id, subscription);
+  if (start && isMovedRenewalInvoice(invoice)) return "ignored";
   const months = invoiceMonths(invoice) ?? (await subscriptionMonths(tx, subscription));
-  const computed = invoicePaidThrough(invoice, client.timezone, client.paidThrough, paidAt, months);
+  const computed = start?.waiting ? addMonths(start.startsOn, start.months + months) : invoicePaidThrough(invoice, client.timezone, client.paidThrough, paidAt, months);
   const paidThrough = client.paidThrough && client.paidThrough > computed ? client.paidThrough : computed;
   const amountCents = invoice.amount_paid;
   const currency = invoice.currency.toUpperCase();
@@ -175,7 +183,7 @@ export async function invoicePaid(tx: Db, invoice: Stripe.Invoice, paidAt: Date,
     action: "invoice.paid",
     entity: "client",
     entityId: client.id,
-    meta: { amountCents, currency, paidThrough, lapsedCleared },
+    meta: { amountCents, currency, paidThrough, lapsedCleared, ...(amountCents > 0 && hasEnded(client.stage) ? { stage: client.stage } : {}) },
   });
   return "renewed";
 }

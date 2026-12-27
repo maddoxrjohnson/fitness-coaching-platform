@@ -1,6 +1,6 @@
 /**
  * What the coach alerts could say this pass (run.ts sends them): check-ins missed, overdue or incomplete, payment
- * events, terms paid once that are about to end, failures on the public site, new intakes, new questions from the site, new waitlist entries, inbox problems, sign-in events and clients due for deletion, each
+ * events, deleted clients, terms paid once that are about to end, sign-ups still without a start date, failures on the public site, new intakes, new questions from the site, new waitlist entries, inbox problems, problems with a client's Google sheet, sign-in events and clients due for deletion, each
  * with a stable key so it is sent once. Items already in coach_alerts_sent are left out. Lines hold a client's (or an
  * asker's) name, fixed words and dates only: no health data, amounts, messages, question text, email addresses, file
  * names or reasons text.
@@ -14,16 +14,20 @@ import { listClients } from "../dashboard/queries";
 import { CALL } from "../intake/questions";
 import type { ClientStatus } from "../dashboard/status";
 import { WRONG_CODE_ALERT_AT, getWrongCode } from "../auth/wrong-code";
+import { type PaymentCustomer, REPORT_ACTIONS, type ReportAction, auditKey, isReport, reportedClients } from "../billing/payment-reports";
+import { startDatesMissing } from "../billing/start-date";
 import { termsEnding } from "../billing/summary";
+import { STAGE_LABELS, hasEnded } from "../clients/stage-labels";
 import type { SiteFailure } from "../log/site-failure";
 import { type DueForDeletion, clientsDueForDeletion } from "../people/purge";
 import { plural } from "../plural";
+import { type SheetFinding, type SheetProblem, sheetFindings } from "../sheets/sheet-looks";
 import type { AlertsState, InboxAlertKind, InboxEpisodes } from "./state";
 
 export type AlertItem = {
   /** For example `checkin:<client id>:<day>:missed` or `audit:<audit id>`; ids and dates only. */
   key: string;
-  kind: "checkin" | "payment" | "intake" | "question" | "waitlist" | "inbox" | "signin" | "retention" | "site";
+  kind: "checkin" | "payment" | "intake" | "question" | "waitlist" | "inbox" | "sheet" | "signin" | "retention" | "site" | "deletion";
   clientId: string | null;
   /** The client's name (an asker's, for a question; a waitlister's, for a waitlist entry), or a fixed phrase; null when the line names no one. */
   name: string | null;
@@ -40,7 +44,7 @@ export type AlertItem = {
 
 type Collected = {
   /**
-   * New items, not yet sent: check-ins, then payments and sign-ins, terms about to end, intakes, questions, waitlist entries, the inbox,
+   * New items, not yet sent: check-ins, then payments and sign-ins, terms about to end, missing start dates, intakes, questions, waitlist entries, the inbox, the clients' sheets,
    * wrong codes and deletions due.
    */
   items: AlertItem[];
@@ -48,6 +52,8 @@ type Collected = {
   maxAuditAt: Date | null;
   /** The inbox problems going on now, by kind, each kept from `state` while it lasts (see `nextInboxEpisodes`). */
   inboxEpisodes: InboxEpisodes;
+  /** The key of every problem going on now with a client's sheet, sent or not, so run.ts keeps those that were sent. */
+  sheetKeys: string[];
 };
 
 /** Payment and sign-in audit rows are looked at from this long before the cursor, for rows whose transaction committed late. */
@@ -77,7 +83,7 @@ const CHECKIN_WHAT: Record<ClientStatus["openDays"][number]["state"], string> = 
   incomplete: "check-in incomplete",
 };
 
-const PAYMENT_ACTIONS = ["checkout.paid", "checkout.payment_failed", "checkout.lost", "billing.lapsed", "subscription.status"] as const;
+const PAYMENT_ACTIONS = ["checkout.paid", "checkout.pending", "checkout.payment_failed", "checkout.lost", "billing.lapsed", "subscription.status", "invoice.paid", ...REPORT_ACTIONS] as const;
 /** The Stripe session id is an id, not a person's detail; one not in Stripe's shape is left out of the line. */
 const LOST_CHECKOUT_WHAT = (session: unknown) =>
   `A sign-up's checkout was already deleted when Stripe reported it paid: look up ${
@@ -88,6 +94,36 @@ const ALSO_RENEWING_WHAT = new Map<unknown, string>([
   [true, "paid again while another plan is still renewing. Billing on their page lists the plans: cancel or refund one in Stripe"],
   ["archived", "new paid client, but an archived client with the same email has a plan still renewing. Search their email in Stripe and cancel it if they don't want both"],
 ]);
+/** A checkout paid by bank: it can take days to settle, and one from someone new counts as a spot until then (site_capacity). */
+const PENDING_WHAT = "is paying by bank. It can take days to settle, and a new client holds a spot until then. You get another email when it is paid or fails. If you don't expect it, look at it in Stripe";
+/** Stripe took a renewal while the client's stage says coaching has ended (invoicePaid, src/lib/billing/subscription-events.ts). */
+const RENEWED_AFTER_END_WHAT = (stage: "lapsed" | "archived") =>
+  `Stripe renewed their plan and charged them, but they are at ${STAGE_LABELS[stage]}. Cancel the plan in Stripe, and refund it there if you need to`;
+/**
+ * A payment the bank disputed or warned about (../billing/payment-reports): `whose` starts the line, "a payment of theirs"
+ * after a client's name. The payment's Stripe id (its charge's, without one) finds it there; one not in Stripe's shape
+ * is left out.
+ */
+const REPORTED_WHAT = (action: ReportAction, whose: string, meta: Record<string, unknown>) => {
+  const id = [meta.paymentIntent, meta.charge].find((v) => typeof v === "string" && /^(pi|ch|py)_[A-Za-z0-9_]{1,255}$/.test(v));
+  const said = action === "payment.disputed" ? "was disputed" : "got a fraud warning from the card's bank";
+  return `${whose} ${said}. Stop work until you have looked at it in Stripe${id ? ` (payment ${id})` : ""}`;
+};
+/** "Delete this person" (src/lib/people/delete.ts), alerted each time so one that was not him is noticed. Nothing here names them. */
+const DELETED_ACTION = "person.delete";
+const DELETED_WHAT = "A client was deleted from the coach dashboard. If it was not you, use Sign out everywhere on Settings and change the password";
+/** The one email sent after alerts are turned off (run.ts); it is not part of a pass's items and has no sent key. */
+export const alertsOffItem = (at: Date): AlertItem => ({
+  key: `alerts:off:${at.toISOString()}`,
+  kind: "signin",
+  clientId: null,
+  name: null,
+  what: "Alerts were turned off, so nothing more is emailed until you turn them on again. If it was not you, use Sign out everywhere on Settings and change the password",
+  link: "/app/settings#alerts",
+  day: null,
+  at,
+  time: true,
+});
 /** Something failed on the public site, at most one row per kind in six hours (src/lib/log/site-failure.ts). */
 const SITE_FAILED_ACTION = "site.failed";
 const PURGE_FAILED = (what: string) => `Website: the daily clean-up could not delete ${what}. It tries again the next day`;
@@ -97,6 +133,7 @@ const SITE_FAILED: Record<SiteFailure, { what: string; link: string }> = {
   question: { what: "Website: a question could not be sent", link: "/app/questions" },
   intake: { what: "Website: an intake form could not be saved", link: "/app/pipeline" },
   webhook: { what: "Website: a payment update from Stripe could not be saved. Stripe keeps trying for about 3 days", link: "/app/pipeline" },
+  renewal_date: { what: "Website: a client's next payment could not be moved in Stripe to follow their start date. It tries again every day", link: "/app/pipeline" },
   purge_checkouts: { what: PURGE_FAILED("unpaid checkouts"), link: "/app/pipeline" },
   purge_applications: { what: PURGE_FAILED("applications over 12 months old"), link: "/app/pipeline" },
   purge_questions: { what: PURGE_FAILED("questions over 12 months old"), link: "/app/questions" },
@@ -129,6 +166,18 @@ const INBOX_WHAT = (kind: InboxAlertKind, waiting: number): string =>
       ? "Check-in inbox: a problem stopped the check (Settings says what)"
       : `Check-in inbox: ${plural(waiting, "export")} did not import yet`;
 
+/** What is wrong with a client's live Google sheet (../sheets/sheet-looks.ts): how it is shared, never with whom. */
+const SHEET_WHAT: Record<SheetProblem, (restoreBefore: string | null) => string> = {
+  trashed: (before) =>
+    `their Google sheet is in the Drive trash. ${before ? `Restore it before ${fmtDate(before)}, or Google deletes it for good` : "Restore it now: Google deletes it for good 30 days after it was put there"}`,
+  refused: () => "their Google sheet could not be opened for over a day. Check that it is still in the coaching Drive",
+  anyone: () => "their Google sheet is open to anyone who has the link. Change that under Share in the sheet",
+  domain: () => "their Google sheet is shared with a whole organization. Change that under Share in the sheet",
+  group: () => "their Google sheet is shared with a Google group, so everyone in it can open it. Check it under Share in the sheet",
+  people: () => "their Google sheet is shared with more than one person besides you. Check who under Share in the sheet",
+};
+const sheetKey = (f: Pick<SheetFinding, "clientId" | "problem" | "since">) => `sheet:${f.clientId}:${f.problem}:${f.since}`;
+
 const fmtDate = (day: string) =>
   new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" }).format(new Date(`${day}T12:00:00Z`));
 
@@ -140,7 +189,7 @@ const RETENTION_WHAT: Record<DueForDeletion["kind"], (date: string) => string> =
 
 const metaOf = (v: unknown): Record<string, unknown> => (typeof v === "object" && v !== null ? (v as Record<string, unknown>) : {});
 
-export async function collectAlerts(db: Db, now: Date, state: AlertsState): Promise<Collected> {
+export async function collectAlerts(db: Db, now: Date, state: AlertsState, customerOf: PaymentCustomer): Promise<Collected> {
   const items: AlertItem[] = [];
 
   // Check-ins: every open due day in the last week, not only the one the dashboard shows, so one export showing
@@ -151,18 +200,20 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
     }
   }
 
-  // Payments, sign-ins and site failures: audit rows from an hour before the cursor (before now on the first run); dedupe is by key.
+  // Payments, sign-ins, deleted clients and site failures: audit rows from an hour before the cursor (before now on the first run); dedupe is by key.
   const cursor = state.auditCursor ? new Date(state.auditCursor) : now;
   const from = new Date(Math.max(cursor.getTime() - AUDIT_OVERLAP_MS, now.getTime() - AUDIT_LOOKBACK_MS));
   const rows = await db
     .select({ id: auditLog.id, at: auditLog.at, action: auditLog.action, entityId: auditLog.entityId, meta: auditLog.meta })
     .from(auditLog)
-    .where(and(inArray(auditLog.action, [...PAYMENT_ACTIONS, SIGN_IN_ACTION, SITE_FAILED_ACTION]), gt(auditLog.at, from)))
+    .where(and(inArray(auditLog.action, [...PAYMENT_ACTIONS, SIGN_IN_ACTION, SITE_FAILED_ACTION, DELETED_ACTION]), gt(auditLog.at, from)))
     .orderBy(asc(auditLog.at), asc(auditLog.id));
   let maxAuditAt: Date | null = null;
   for (const r of rows) if (!maxAuditAt || r.at > maxAuditAt) maxAuditAt = r.at;
+  const reported = await reportedClients(db, rows.flatMap((r) => (isReport(r.action) ? [{ id: r.id, meta: metaOf(r.meta) }] : [])), customerOf);
   const clientOf = (r: (typeof rows)[number]): string | null => {
-    if (r.action === "checkout.payment_failed" || r.action === "checkout.lost" || r.action === SITE_FAILED_ACTION) return null; // never a client's id
+    if (isReport(r.action)) return reported.get(r.id) ?? null;
+    if (r.action === "checkout.pending" || r.action === "checkout.payment_failed" || r.action === "checkout.lost" || r.action === SITE_FAILED_ACTION) return null; // never a client's id
     const id = r.action === "checkout.paid" ? metaOf(r.meta).clientId : r.entityId;
     return typeof id === "string" && isUuid(id) ? id : null;
   };
@@ -170,8 +221,16 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
   const names = new Map(
     ids.length === 0 ? [] : (await db.select({ id: clients.id, name: clients.displayName }).from(clients).where(inArray(clients.id, ids))).map((c) => [c.id, c.name]),
   );
+  // A bank payment still settling is named from its checkout, the only place its payer is yet. One already paid or failed
+  // is left out: its own line says so.
+  const pendingIds = rows.flatMap((r) => (r.action === "checkout.pending" && r.entityId && isUuid(r.entityId) ? [r.entityId] : []));
+  const payers = new Map(
+    pendingIds.length === 0 ? [] : (await db.select({ id: checkouts.id, name: checkouts.name }).from(checkouts).where(and(inArray(checkouts.id, pendingIds), eq(checkouts.status, "pending")))).map((c) => [c.id, c.name]),
+  );
+  // Only the newest row of each: a waitlist entry whose bank payment failed can start another under the same checkout.
+  const newestPending = new Map(rows.flatMap((r) => (r.action === "checkout.pending" && r.entityId ? [[r.entityId, r.id] as const] : [])));
   for (const r of rows) {
-    const key = `audit:${r.id}`;
+    const key = auditKey(r.id);
     if (r.action === SIGN_IN_ACTION) {
       items.push({ key, kind: "signin", clientId: null, name: null, what: NEW_SIGN_IN_WHAT, link: "/app/settings#sessions", day: null, at: r.at, time: true });
       continue;
@@ -183,6 +242,16 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
       items.push({ key, kind: "site", clientId: null, name: null, what: `${failed.what}${errorText(meta)}`, link: failed.link, day: null, at: r.at, time: true });
       continue;
     }
+    if (r.action === DELETED_ACTION) {
+      items.push({ key, kind: "deletion", clientId: null, name: null, what: DELETED_WHAT, link: "/app/settings#sessions", day: null, at: r.at, time: true });
+      continue;
+    }
+    if (r.action === "checkout.pending") {
+      const payer = payers.get(r.entityId ?? "");
+      if (payer === undefined || newestPending.get(r.entityId ?? "") !== r.id) continue;
+      items.push({ key, kind: "payment", clientId: null, name: payer, what: PENDING_WHAT, link: "/app/questions", day: null, at: r.at });
+      continue;
+    }
     if (r.action === "checkout.payment_failed") {
       items.push({ key, kind: "payment", clientId: null, name: null, what: "A new sign-up's bank payment failed", link: "/app/pipeline", day: null, at: r.at });
       continue;
@@ -192,9 +261,30 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
       items.push({ key, kind: "payment", clientId: null, name: null, what: LOST_CHECKOUT_WHAT(metaOf(r.meta).session), link: "/app/pipeline", day: null, at: r.at });
       continue;
     }
+    // Named only when it is certain whose payment it is; otherwise the line gives the Stripe id alone.
+    if (isReport(r.action)) {
+      const clientId = clientOf(r);
+      const name = clientId ? names.get(clientId) : undefined;
+      items.push({
+        key,
+        kind: "payment",
+        clientId: name ? clientId : null,
+        name: name ?? null,
+        what: REPORTED_WHAT(r.action, name ? "a payment of theirs" : "A payment", metaOf(r.meta)),
+        link: name ? `/app?client=${clientId}#billing` : "/app/pipeline",
+        day: null,
+        at: r.at,
+      });
+      continue;
+    }
     let what: string;
     if (r.action === "checkout.paid") what = ALSO_RENEWING_WHAT.get(metaOf(r.meta).alsoRenewing) ?? "new paid client";
     else if (r.action === "billing.lapsed") what = "renewal payment failed";
+    else if (r.action === "invoice.paid") {
+      const stage = metaOf(r.meta).stage;
+      if (typeof stage !== "string" || !hasEnded(stage)) continue; // a renewal as it should be is not news
+      what = RENEWED_AFTER_END_WHAT(stage);
+    }
     else {
       const to = metaOf(r.meta).to;
       if (typeof to !== "string" || !SUBSCRIPTION_WHAT[to]) continue;
@@ -226,6 +316,21 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
       what:
         `coaching is paid through ${fmtDate(c.paidThrough)} and does not renew. Message them about what's next. ` +
         `A term paid once is added to the time left; a plan that renews starts the day they pay, so they should start one on ${fmtDate(c.paidThrough)}, not before`,
+      link: `/app?client=${c.id}#billing`,
+      day: null,
+      at: now,
+    });
+  }
+
+  // A sign-up that ends or renews within a week with no start date: until the coach types one, its paid time counts from
+  // the payment, and the terms promise it counts from the start. The date is in the key, so it is said again next term.
+  for (const c of await startDatesMissing(db, now)) {
+    items.push({
+      key: `startdate:${c.id}:${c.paidThrough}`,
+      kind: "payment",
+      clientId: c.id,
+      name: c.name,
+      what: `no start date entered, and their paid time ends ${fmtDate(c.paidThrough)}. Enter it under Billing on their page, so the time counts from the day they start`,
       link: `/app?client=${c.id}#billing`,
       day: null,
       at: now,
@@ -291,6 +396,12 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
     });
   }
 
+  // The clients' sheets: each problem keeps the look that first saw it, so it alerts once while it lasts.
+  const sheets = await sheetFindings(db, now);
+  for (const f of sheets.findings) {
+    items.push({ key: sheetKey(f), kind: "sheet", clientId: f.clientId, name: f.name, what: SHEET_WHAT[f.problem](f.restoreBefore), link: `/app?client=${f.clientId}`, day: null, at: new Date(f.since) });
+  }
+
   // Right password, wrong code: once per episode (auth/wrong-code.ts) when it reaches the threshold, dated from its start.
   const wrong = await getWrongCode(db);
   if (wrong && wrong.count >= WRONG_CODE_ALERT_AT) {
@@ -326,7 +437,7 @@ export async function collectAlerts(db: Db, now: Date, state: AlertsState): Prom
   const sent = new Set(
     keys.length === 0 ? [] : (await db.select({ key: coachAlertsSent.key }).from(coachAlertsSent).where(inArray(coachAlertsSent.key, keys))).map((r) => r.key),
   );
-  return { items: items.filter((i) => !sent.has(i.key)), maxAuditAt, inboxEpisodes };
+  return { items: items.filter((i) => !sent.has(i.key)), maxAuditAt, inboxEpisodes, sheetKeys: sheets.lasting.map(sheetKey) };
 }
 
 /**

@@ -2,7 +2,7 @@
 // client and are over 12 months old, questions from /ask over 12 months old, and waitlist entries (no intake after 24
 // hours, or 12 months on the waitlist), and counts the former clients due for deletion (those are deleted by hand from
 // their Check-in settings). Prints counts only, never names. The daily cron (`/api/cron/purge`) runs the same four
-// purges.
+// purges, and moves renewals in Stripe, which this does not.
 //   DATABASE_URL="$(scripts/local-db.sh url)" npx tsx scripts/purge.ts             # purge
 //   DATABASE_URL="$(scripts/local-db.sh url)" npx tsx scripts/purge.ts --dry-run   # count only
 import { countUnpaidCheckouts, purgeUnpaidCheckouts } from "../src/lib/billing/unpaid-checkouts";

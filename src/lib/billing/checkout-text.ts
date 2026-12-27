@@ -1,9 +1,6 @@
 import { monthsLabel } from "../site/pricing";
 
-// The checkout's fixed words, shared by the forms in the browser and the actions on the server.
-
-/** The checkout action's answer to a waitlist form sent once a spot is free. The form keeps its fields for the reload it asks for. */
-export const SPOT_OPENED = "A spot just opened. Reload the page to pay.";
+// The checkout's fixed words and its one time limit, shared by the forms in the browser and the actions on the server.
 
 /**
  * Shown when the call fails in the browser, and the actions' answer to a form from before the way to pay was asked (21
@@ -38,3 +35,11 @@ export const billingTerms = (billing: Billing, months: number, total: string): s
 /** What Stripe's page, receipts and invoices call it. */
 export const productName = (billing: Billing, months: number): string =>
   billing === "renew" ? `Coaching, renews ${every(months)}` : `Coaching, ${monthsLabel(months)}, paid once`;
+
+/**
+ * How long a checkout's Stripe page can be paid (Maddox, 18 Dec 2026; Stripe's default is 24 hours and its minimum 30
+ * minutes, so this leaves room for a slow call). An open checkout takes no spot (site_capacity), so everyone holding a
+ * payable page when the last spot goes can still pay: a short life keeps that few. A waitlist offer holds its spot, so
+ * its session keeps Stripe's 24 hours. The payment form keeps what was typed for as long (kept-details.ts).
+ */
+export const CHECKOUT_SESSION_MS = 35 * 60 * 1000;

@@ -1,5 +1,6 @@
 import { connection } from "next/server";
 import { getDb } from "@/db/client";
+import { billingStripe } from "@/lib/billing/stripe";
 import { cronPurge } from "@/lib/cron-purge";
 import { isCoachOnly, isDemo } from "@/lib/demo";
 
@@ -12,6 +13,7 @@ export async function GET(request: Request): Promise<Response> {
     isDemo: isDemo(),
     coachOnly: isCoachOnly(),
     getDb,
+    stripe: billingStripe(),
     now: new Date(),
   });
 }
