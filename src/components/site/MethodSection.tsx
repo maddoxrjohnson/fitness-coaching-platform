@@ -7,7 +7,7 @@ const CHAPTERS = [
   {
     word: "Sign up",
     title: "You sign up",
-    body: "Pick a plan and pay, then tell me about your goals, food, schedule and health on a form. If I can't take you on, you get a full refund.",
+    body: "Tell me about your goals, food, schedule and health on a form. If I can't take you on, you get a full refund.",
   },
   {
     word: "Nutrition",

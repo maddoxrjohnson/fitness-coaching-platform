@@ -12,7 +12,7 @@ Next.js 16 · React 19 · TypeScript · Postgres (Drizzle) · Stripe · Google D
 ([/app](https://fitness-coaching-platform-demo.vercel.app/app)) on fictional data. Nothing is saved and no payment is
 taken.
 
-![The public site's home page with its motion: the headline rises in, then a smooth scroll through how it works (the meal plan's numbers counting up), the coach, pricing and the FAQ](docs/screenshots/public-site.webp)
+![The public site's home page with its motion: the headline rises in, then a smooth scroll through pricing, how it works (the meal plan's numbers counting up), the coach and the FAQ](docs/screenshots/public-site.webp)
 
 | Coach dashboard | Plan editor |
 |---|---|

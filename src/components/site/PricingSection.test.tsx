@@ -64,8 +64,8 @@ describe("the home page's pricing section", () => {
     expect(h).toMatch(/class="btn btn-red" href="\/checkout\?months=6">Choose 6 months<span class="arw"/);
     expect(h.match(/class="arw"/g)).toHaveLength(3);
     expect(h).not.toContain("aria-label=");
-    expect(h).toContain("Renew automatically or pay once: you choose at checkout. Each term is paid up front. Stop renewing anytime, and your coaching runs to the end of the term you&#x27;ve paid for.</p>");
-    // What is included comes before the prices.
+    expect(h).toContain("Renew automatically or pay once. Each term is paid up front. Stop renewing anytime, and your coaching runs to the end of the term you&#x27;ve paid for.</p>");
+    // What is included comes under the prices, before the free call.
     expect(h).toContain('<h3 class="gets-h" id="included-heading">Every plan includes</h3>');
     const list = h.match(/<ul class="incl" role="list" aria-labelledby="included-heading">(.*?)<\/ul>/)?.[1] ?? "";
     expect([...list.matchAll(/<\/svg>([^<]*)<\/li>/g)].map((m) => m[1])).toEqual([
@@ -78,7 +78,8 @@ describe("the home page's pricing section", () => {
       "Plan changes by hand",
       "Direct line on WhatsApp",
     ]);
-    expect(h.indexOf('class="incl"')).toBeLessThan(h.indexOf('class="rcpts"'));
+    expect(h.indexOf('class="incl"')).toBeGreaterThan(h.indexOf(">Choose 6 months<"));
+    expect(h.indexOf('class="incl"')).toBeLessThan(h.indexOf('class="price-call"'));
     // What happens after paying, ending with the refund. No promised time.
     const after = h.slice(h.indexOf('<div class="after">'));
     expect([...after.matchAll(/<li><b>([^<]*)<\/b>/g)].map((m) => m[1])).toEqual(["You fill in a form", "I message you on WhatsApp", "I write your plan", "You check in every week"]);

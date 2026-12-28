@@ -20,7 +20,9 @@ describe("the home page", () => {
     expect(html).not.toContain("#method");
     expect(html).toContain('aria-label="Example nutrition plan, training day"');
     expect(html).toContain("You sign up");
-    expect(html).toContain("Pick a plan and pay, then tell me about your goals, food, schedule and health on a form. If I can&#x27;t take you on, you get a full refund.");
+    expect(html).toContain("<p>Tell me about your goals, food, schedule and health on a form. If I can&#x27;t take you on, you get a full refund.</p>");
+    // Pricing has just said it.
+    expect(html).not.toContain("Pick a plan and pay");
     expect(html).not.toContain("I read every one myself");
   });
 });
@@ -28,10 +30,10 @@ describe("the home page", () => {
 describe("the home page's About and FAQ", () => {
   const html = () => renderToStaticMarkup(<Home />);
 
-  it("has the About section, reachable from the header and from How it works (the header's links hide on phones)", () => {
+  it("has the About section, reachable from the header, right after How it works", () => {
     const h = html();
     expect(h).toContain('id="about"');
-    expect(h.match(/href="#about"/g)).toHaveLength(2);
+    expect(h.match(/href="#about"/g)).toHaveLength(1);
     // The headlines' words sit in masks for the motion; their text is still the sentence as written.
     const texts = (tag: string) => [...h.matchAll(new RegExp(`<${tag}[^>]*>(.*?)</${tag}>`, "g"))].map((m) => m[1].replace(/<[^>]+>/g, ""));
     expect(texts("h1")).toEqual(["Hit your goals."]);
@@ -50,16 +52,13 @@ describe("the home page's About and FAQ", () => {
     for (const gone of ["Fig. 1", ">02<", ">04<", "<span>About</span>", "<span>Questions</span>", "On stage, second from left", "ph-cap", "Natural Pro Bodybuilder", "Every program is tailored", "Cardio Targets", 'class="tape', "Contest prep and fitness coaching", "I coach natural physique"]) {
       expect(h, gone).not.toContain(gone);
     }
-    // About sits between How it works and Pricing, the FAQ after Pricing.
-    const at = (s: string) => h.indexOf(s);
-    expect(at('id="how-it-works"')).toBeLessThan(at('id="about"'));
-    expect(at('id="about"')).toBeLessThan(at('id="pricing"'));
-    expect(at('id="pricing"')).toBeLessThan(at('id="faq"'));
+    // Pricing right after the first screen, then How it works, About and the FAQ.
+    expect([...h.matchAll(/<section[^>]* id="([^"]+)"/g)].map((m) => m[1])).toEqual(["top", "pricing", "how-it-works", "about", "faq"]);
   });
 
   it("puts the credit above the bio in one full-width cell, See plans first in the header and the wordmark in the footer", () => {
     const h = html();
-    const about = h.slice(h.indexOf('id="about"'), h.indexOf('id="pricing"'));
+    const about = h.slice(h.indexOf('id="about"'), h.indexOf('id="faq"'));
     expect(about).toMatch(/<div class="c s12"><p class="cred">OCB Pro Bodybuilder<\/p><p class="bio sd">/);
     expect(about).not.toMatch(/class="c s[57]"/);
     // See plans comes first; the CSS hides only the .nl text links on phones, so it stays the one that shows.
@@ -240,8 +239,9 @@ describe("the home page's method", () => {
     // there but off, holding Nutrition's label and final numbers for the motion.
     const held = method.slice(method.indexOf('<div class="st-r">'));
     expect(method.indexOf('<div class="st-r">')).toBeGreaterThan(method.indexOf("</ol>", method.indexOf('<ol class="bw"')));
-    // See plans and "About your coach" sit just after the section, outside the phone hold.
+    // See plans and Ask a question sit just after the section, outside the phone hold.
     expect(method.indexOf('<div class="ctas story-go">')).toBeGreaterThan(method.indexOf("</section>"));
+    expect(method.slice(method.indexOf("</section>"))).toMatch(/<a class="btn btn-p" href="#pricing">See plans<.*?<a class="btn" href="\/ask">Ask a question<\/a>/);
     expect(held.match(/class="pl( on)?"/g)).toEqual(['class="pl on"', 'class="pl"', 'class="pl"', 'class="pl"']);
     expect(held).toMatch(/<div class="o-st off"><p class="o-sl">Meal 2 total<\/p><p class="o-sv" aria-hidden="true"><span><b>62<\/b>.*?<b>88<\/b>.*?<b>17<\/b>.*?<b>753<\/b>/);
     expect(held.match(/class="o-st/g)).toHaveLength(1);

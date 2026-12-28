@@ -289,6 +289,8 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
    below; 1svh until the script runs. */
 .hero {
   padding-top: clamp(16px, 2vw, 28px);
+  /* Pricing's felt comes next: black between it and the grid. */
+  padding-bottom: clamp(56px, 8vw, 110px);
 }
 .hero-cin {
   /* The screen less the header, the gap above and the row of buttons under it, so See plans is on a laptop's first
@@ -803,9 +805,9 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
   gap: 10px;
   margin-top: 26px;
 }
-/* What every plan includes, above the receipts. */
+/* What every plan includes, under the receipts. */
 .gets {
-  margin-top: clamp(20px, 3vw, 36px);
+  margin-top: clamp(48px, 6vw, 80px);
 }
 .gets-h {
   margin-bottom: 16px;
@@ -825,7 +827,7 @@ body:has(> .demo-banner) > :is(.sign-in, .dash) {
 .save {
   color: var(--color-text);
 }
-/* Under the receipts: the free call for people not ready to pay, then how renewing and stopping work. */
+/* Under the included list: the free call for people not ready to pay, then how renewing and stopping work. */
 .price-call {
   display: flex;
   flex-wrap: wrap;

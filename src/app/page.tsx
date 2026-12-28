@@ -98,17 +98,19 @@ export default function Home() {
           </div>
         </section>
 
+        {/* First after the hero: most visitors already know the coach, and come for what they get and what it costs. */}
+        <PricingSection />
+
         <MethodSection />
-        {/* The way on from the process; outside the hold, so phones keep it. The header's text links are hidden there, so
-            About has this way in too. */}
+        {/* The way on from the process; outside the hold, so phones keep it. */}
         <div className="wrap">
           <div className="ctas story-go">
             <a className="btn btn-p" href="#pricing">
               See plans
               <Arrow />
             </a>
-            <a className="btn" href="#about">
-              About your coach
+            <a className="btn" href="/ask">
+              Ask a question
             </a>
           </div>
         </div>
@@ -139,8 +141,6 @@ export default function Home() {
             </div>
           </Reveal>
         </section>
-
-        <PricingSection />
 
         <FaqSection />
       </main>

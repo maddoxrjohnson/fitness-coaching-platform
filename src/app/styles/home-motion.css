@@ -158,6 +158,8 @@ html.lenis {
      states on the same condition (HELD_MEDIA, with html.m). */
   @media (min-width: 1000px) and (min-height: 700px) {
     .m .story {
+      /* /#how-it-works lands on the hold itself, not 84 px above it on Pricing's felt. */
+      scroll-margin-top: -84px;
       height: calc(100vh + 3 * 66vh);
     }
     .m .pin {

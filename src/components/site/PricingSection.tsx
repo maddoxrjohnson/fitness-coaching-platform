@@ -7,7 +7,7 @@ import Reveal from "./Reveal";
 import Tick from "./Tick";
 import Words from "./Words";
 
-/** What every plan includes, listed above the prices so it is read before them. */
+/** What every plan includes, listed under the prices so that See plans lands on a whole receipt, even on a short phone. */
 const INCLUDED = [
   "Custom training program",
   "Custom meal plan",
@@ -53,19 +53,6 @@ export default async function PricingSection() {
         <h2 className="display display-section split">
           <Words text="Pricing" />
         </h2>
-        <div className="gets">
-          <h3 className="gets-h" id="included-heading">
-            Every plan includes
-          </h3>
-          <ul className="incl" role="list" aria-labelledby="included-heading">
-            {INCLUDED.map((item) => (
-              <li key={item}>
-                <Tick />
-                {item}
-              </li>
-            ))}
-          </ul>
-        </div>
         {/* Paper receipts on the felt: real prices, printed (they never count or roll). */}
         <div className="rcpts">
           {plans.map((p, i) => (
@@ -93,6 +80,19 @@ export default async function PricingSection() {
             </div>
           ))}
         </div>
+        <div className="gets">
+          <h3 className="gets-h" id="included-heading">
+            Every plan includes
+          </h3>
+          <ul className="incl" role="list" aria-labelledby="included-heading">
+            {INCLUDED.map((item) => (
+              <li key={item}>
+                <Tick />
+                {item}
+              </li>
+            ))}
+          </ul>
+        </div>
         <div className="price-call">
           <p>
             <b>Not sure yet?</b> Talk to me first. It&apos;s free.
@@ -103,7 +103,7 @@ export default async function PricingSection() {
         </div>
         {/* As /terms says it. */}
         <p className="price-cancel">
-          Renew automatically or pay once: you choose at checkout. Each term is paid up front. Stop renewing anytime, and your coaching runs to the end of the term you&apos;ve paid for.
+          Renew automatically or pay once. Each term is paid up front. Stop renewing anytime, and your coaching runs to the end of the term you&apos;ve paid for.
         </p>
         <div className="after">
           <h3 className="display display-step">After you pay</h3>
